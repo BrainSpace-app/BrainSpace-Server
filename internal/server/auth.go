@@ -149,7 +149,7 @@ var pages = template.Must(template.New("pages").Parse(`
 <form method="post" action="/register" class="form-grid">
   <input type="hidden" name="request" value="{{.Request}}">
   <label>Email<input name="email" type="email" autocomplete="email" required autofocus value="{{.Email}}"></label>
-  <label>User name<input name="username" autocomplete="nickname" autocapitalize="none" spellcheck="false" required value="{{.Name}}"></label>
+  <label><span>User name <span class="hint">· others enter it to share a deck with you</span></span><input name="username" autocomplete="nickname" autocapitalize="none" spellcheck="false" required value="{{.Name}}"></label>
   <label><span>Password <span class="hint">· at least 10 characters</span></span><input name="password" type="password" autocomplete="new-password" required minlength="10"></label>
   <label>Repeat the password<input name="repeat" type="password" autocomplete="new-password" required minlength="10"></label>
   <button class="primary">Create account</button>

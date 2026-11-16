@@ -148,6 +148,15 @@ paths:
       responses:
         "204": { description: Stored }
         "412": { description: The keys were changed meanwhile. }
+  /api/v1/users/{name}/key:
+    get:
+      summary: Another user's public key, to share a document with them
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: The key, content: { application/json: { schema: { type: object, properties: { name: { type: string }, publicKey: { type: string } } } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: The user has an account but has not set up sync in an app yet, so there is no key. }
   /api/v1/events:
     get:
       summary: Be told when a document changes (server-sent events)
@@ -241,4 +250,34 @@ paths:
       requestBody: { content: { application/json: { schema: { type: object, additionalProperties: { type: string } } } } }
       responses:
         "204": { description: Stored }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/docs/{doc}/members:
+    parameters:
+      - { $ref: "#/components/parameters/doc" }
+    get:
+      summary: Who has the document
+      responses:
+        "200": { description: The owner first, content: { application/json: { schema: { type: array, items: { type: object, properties: { name: { type: string }, role: { $ref: "#/components/schemas/Role" } } } } } } }
+  /api/v1/docs/{doc}/members/{name}:
+    parameters:
+      - { $ref: "#/components/parameters/doc" }
+      - { name: name, in: path, required: true, schema: { type: string } }
+    put:
+      summary: Share the document with a user, or change their role (owner only)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                role: { enum: [read, write] }
+                keys: { type: array, items: { $ref: "#/components/schemas/WrappedKey" }, description: The document's keys wrapped for that user. }
+      responses:
+        "204": { description: Shared }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { description: The user has a document of the same id already, e.g. their own copy of the deck. }
+    delete:
+      summary: End sharing with a user; a member can leave by naming themselves
+      responses:
+        "204": { description: Ended }
         "403": { $ref: "#/components/responses/Forbidden" }

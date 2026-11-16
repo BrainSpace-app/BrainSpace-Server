@@ -836,6 +836,51 @@ func (s *Store) Members(ctx context.Context, doc *Doc) ([]Member, error) {
 	return out, rows.Err()
 }
 
+// Share makes a user a member with a role and gives them their copies of the document's keys. ErrConflict when the
+// user has a document of that id already, e.g. their own copy of the same deck.
+func (s *Store) Share(ctx context.Context, doc *Doc, userID int64, role string, keys []DocKey) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		var other int64
+		err := s.row(ctx, tx, `SELECT doc_pk FROM doc_members WHERE user_id = ? AND doc_id = ?`, userID, doc.ID).Scan(&other)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			if _, err := s.exec(ctx, tx, `INSERT INTO doc_members (doc_pk, user_id, doc_id, role) VALUES (?, ?, ?, ?)`, doc.PK, userID, doc.ID, role); err != nil {
+				return err
+			}
+		case err != nil:
+			return err
+		case other != doc.PK:
+			return ErrConflict
+		default:
+			if _, err := s.exec(ctx, tx, `UPDATE doc_members SET role = ? WHERE doc_pk = ? AND user_id = ? AND role <> 'owner'`, role, doc.PK, userID); err != nil {
+				return err
+			}
+		}
+		at := now()
+		for _, k := range keys {
+			if err := s.putDocKey(ctx, tx, doc.PK, userID, k.ID, k.Wrapped, at); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// Unshare removes a member (never the owner) and their copies of the keys.
+func (s *Store) Unshare(ctx context.Context, doc *Doc, userID int64) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		n, err := s.exec(ctx, tx, `DELETE FROM doc_members WHERE doc_pk = ? AND user_id = ? AND role <> 'owner'`, doc.PK, userID)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		_, err = s.exec(ctx, tx, `DELETE FROM doc_keys WHERE doc_pk = ? AND user_id = ?`, doc.PK, userID)
+		return err
+	})
+}
+
 // MemberIDs lists the ids of the document's members, to tell them about changes.
 func (s *Store) MemberIDs(ctx context.Context, doc *Doc) ([]int64, error) {
 	members, err := s.Members(ctx, doc)

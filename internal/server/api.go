@@ -96,6 +96,20 @@ func (s *Server) putKeys(w http.ResponseWriter, r *http.Request, user *store.Use
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *Server) userKey(w http.ResponseWriter, r *http.Request, _ *store.User) {
+	other, err := s.store.UserByName(r.Context(), r.PathValue("name"))
+	if err != nil || other.Disabled {
+		fail(w, http.StatusNotFound, "there is no such user")
+		return
+	}
+	// an account that never connected an app: it has no key to share with yet
+	if other.PublicKey == "" {
+		fail(w, http.StatusConflict, "this user has not set up sync yet")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"name": other.Name, "publicKey": other.PublicKey})
+}
+
 // --- documents ---
 
 // doc finds the caller's document named in the path; it answers itself when there is none.
@@ -427,5 +441,98 @@ func (s *Server) putDocKey(w http.ResponseWriter, r *http.Request, user *store.U
 		return
 	}
 	s.changed(r, doc)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) getMembers(w http.ResponseWriter, r *http.Request, user *store.User) {
+	doc := s.doc(w, r, user, false)
+	if doc == nil {
+		return
+	}
+	members, err := s.store.Members(r.Context(), doc)
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	type entry struct {
+		Name string `json:"name"`
+		Role string `json:"role"`
+	}
+	out := []entry{}
+	for _, m := range members {
+		out = append(out, entry{Name: m.Name, Role: m.Role})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// putMember shares the document with a user, or changes their role. The body carries the role and the document's
+// keys wrapped for that user.
+func (s *Server) putMember(w http.ResponseWriter, r *http.Request, user *store.User) {
+	doc := s.doc(w, r, user, false)
+	if doc == nil {
+		return
+	}
+	if doc.Role != "owner" || doc.ID == "user" {
+		fail(w, http.StatusForbidden, "only the owner of a deck can share it")
+		return
+	}
+	data, ok := readBody(w, r, 4<<20)
+	if !ok {
+		return
+	}
+	var body struct {
+		Role string    `json:"role"`
+		Keys []wireKey `json:"keys"`
+	}
+	if err := json.Unmarshal(data, &body); err != nil || (body.Role != "read" && body.Role != "write") {
+		fail(w, http.StatusBadRequest, "the role must be read or write")
+		return
+	}
+	other, err := s.store.UserByName(r.Context(), r.PathValue("name"))
+	if err != nil || other.Disabled || other.ID == user.ID {
+		fail(w, http.StatusNotFound, "there is no such user")
+		return
+	}
+	keys := []store.DocKey{}
+	for _, k := range body.Keys {
+		raw, err := base64.StdEncoding.DecodeString(k.Wrapped)
+		if err != nil || !keyPattern.MatchString(k.ID) || len(raw) == 0 || len(raw) > maxKeysBytes {
+			fail(w, http.StatusBadRequest, "a key is not valid")
+			return
+		}
+		keys = append(keys, store.DocKey{ID: k.ID, Wrapped: raw})
+	}
+	if err := s.store.Share(r.Context(), doc, other.ID, body.Role, keys); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			fail(w, http.StatusConflict, "this user has a deck of their own with the same origin")
+			return
+		}
+		s.failStore(w, err)
+		return
+	}
+	s.hub.tell([]int64{other.ID}, doc.ID)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// deleteMember ends sharing with a user; a member can also leave by naming themselves.
+func (s *Server) deleteMember(w http.ResponseWriter, r *http.Request, user *store.User) {
+	doc := s.doc(w, r, user, false)
+	if doc == nil {
+		return
+	}
+	other, err := s.store.UserByName(r.Context(), r.PathValue("name"))
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	if doc.Role != "owner" && other.ID != user.ID {
+		fail(w, http.StatusForbidden, "only the owner can end sharing with others")
+		return
+	}
+	if err := s.store.Unshare(r.Context(), doc, other.ID); err != nil {
+		s.failStore(w, err)
+		return
+	}
+	s.hub.tell([]int64{other.ID}, doc.ID)
 	w.WriteHeader(http.StatusNoContent)
 }

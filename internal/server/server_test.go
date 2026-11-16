@@ -576,14 +576,14 @@ func TestDocuments(t *testing.T) {
 	}
 }
 
-func TestKeys(t *testing.T) {
+func TestKeysAndSharing(t *testing.T) {
 	for name, database := range databases(t) {
 		t.Run(name, func(t *testing.T) {
 			f := start(t, database, nil)
 			for _, user := range []string{"ada", "bob", "eve"} {
 				f.addUser(user, "password of "+user)
 			}
-			ada, bob := f.signIn("ada", "password of ada"), f.signIn("bob", "password of bob")
+			ada, bob, eve := f.signIn("ada", "password of ada"), f.signIn("bob", "password of bob"), f.signIn("eve", "password of eve")
 
 			// a user's keys: set once freely, replaced only by who has seen the current ones
 			ada.expect(404, "GET", "/keys", nil)
@@ -596,6 +596,11 @@ func TestKeys(t *testing.T) {
 			ada.expect(412, "PUT", "/keys", []byte(`{"publicKey":"other"}`))
 			ada.expect(204, "PUT", "/keys", []byte(`{"publicKey":"ada-public","vault":"rewrapped"}`), "If-Match", etag)
 			bob.expect(204, "PUT", "/keys", []byte(`{"publicKey":"bob-public"}`))
+			if got := string(ada.expect(200, "GET", "/users/Bob/key", nil)); !strings.Contains(got, `"publicKey":"bob-public"`) {
+				t.Fatalf("bob's public key: %s", got)
+			}
+			ada.expect(409, "GET", "/users/eve/key", nil) // has not set up sync
+			ada.expect(404, "GET", "/users/nobody/key", nil)
 
 			// ada's deck with a key of her own
 			b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
@@ -604,8 +609,72 @@ func TestKeys(t *testing.T) {
 			if got := string(ada.expect(200, "GET", "/docs/"+deck+"/keys", nil)); !strings.Contains(got, b64("key for ada")) {
 				t.Fatalf("ada's key: %s", got)
 			}
+
+			// shared with bob for reading: he reads, gets his copy of the key, cannot write or share
 			bob.expect(404, "GET", "/docs/"+deck+"/updates", nil)
-			bob.expect(404, "GET", "/docs/"+deck+"/keys", nil)
+			share := func(role string) []byte {
+				return []byte(`{"role":"` + role + `","keys":[{"id":"aaaaaaaaaaaaaaaa","wrapped":"` + b64("key for bob") + `"}]}`)
+			}
+			bob.expect(404, "PUT", "/docs/"+deck+"/members/eve", share("read"))
+			ada.expect(400, "PUT", "/docs/"+deck+"/members/bob", []byte(`{"role":"owner"}`))
+			ada.expect(404, "PUT", "/docs/"+deck+"/members/nobody", share("read"))
+			ada.expect(200, "POST", "/docs/user/updates", []byte("progress"))
+			ada.expect(403, "PUT", "/docs/user/members/bob", share("read"))
+			ada.expect(204, "PUT", "/docs/"+deck+"/members/bob", share("read"))
+			if got := bob.updates(deck, 0); got[1] != "card" {
+				t.Fatalf("bob reads: %v", got)
+			}
+			if got := string(bob.expect(200, "GET", "/docs/"+deck+"/keys", nil)); !strings.Contains(got, b64("key for bob")) || strings.Contains(got, b64("key for ada")) {
+				t.Fatalf("bob's key: %s", got)
+			}
+			if got := string(bob.expect(200, "GET", "/docs", nil)); !strings.Contains(got, `"role":"read","owner":"ada"`) {
+				t.Fatalf("bob's docs: %s", got)
+			}
+			bob.expect(403, "POST", "/docs/"+deck+"/updates", []byte("bob writes"))
+			bob.expect(403, "PUT", "/docs/"+deck+"/media/"+strings.Repeat("ab", 32), []byte("x"))
+			bob.expect(403, "PUT", "/docs/"+deck+"/members/eve", share("read"))
+			eve.expect(404, "GET", "/docs/"+deck+"/updates", nil)
+			if got := string(bob.expect(200, "GET", "/docs/"+deck+"/members", nil)); !strings.Contains(got, `{"name":"ada","role":"owner"},{"name":"bob","role":"read"}`) {
+				t.Fatalf("members: %s", got)
+			}
+
+			// for writing
+			ada.expect(204, "PUT", "/docs/"+deck+"/members/bob", share("write"))
+			bob.expect(200, "POST", "/docs/"+deck+"/updates", []byte("bob writes"))
+			if got := ada.updates(deck, 1); got[2] != "bob writes" {
+				t.Fatalf("ada reads bob's update: %v", got)
+			}
+			// a member adds a copy of a key for themselves only
+			bob.expect(403, "PUT", "/docs/"+deck+"/keys/bbbbbbbbbbbbbbbb", []byte(`{"ada":"`+b64("from bob")+`"}`))
+
+			// a new key for the remaining members is the one to write with
+			ada.expect(204, "PUT", "/docs/"+deck+"/members/eve", share("read"))
+			time.Sleep(5 * time.Millisecond)
+			ada.expect(204, "DELETE", "/docs/"+deck+"/members/eve", nil)
+			ada.expect(204, "PUT", "/docs/"+deck+"/keys/cccccccccccccccc", []byte(`{"ada":"`+b64("new for ada")+`","bob":"`+b64("new for bob")+`"}`))
+			var keys []wireKey
+			_ = json.Unmarshal(bob.expect(200, "GET", "/docs/"+deck+"/keys", nil), &keys)
+			if len(keys) != 2 || keys[0].ID != "cccccccccccccccc" || keys[0].Wrapped != b64("new for bob") {
+				t.Fatalf("bob's keys after the change: %+v", keys)
+			}
+			eve.expect(404, "GET", "/docs/"+deck+"/updates", nil)
+			eve.expect(404, "GET", "/docs/"+deck+"/keys", nil)
+			ada.expect(404, "PUT", "/docs/"+deck+"/keys/dddddddddddddddd", []byte(`{"eve":"`+b64("x")+`"}`))
+
+			// someone who has a deck of the same id cannot get another one shared
+			eve.expect(200, "POST", "/docs/"+deck+"/updates", []byte("eve's own copy"))
+			ada.expect(409, "PUT", "/docs/"+deck+"/members/eve", share("read"))
+			if got := eve.updates(deck, 0); len(got) != 1 || got[1] != "eve's own copy" {
+				t.Fatalf("eve's own deck: %v", got)
+			}
+
+			// leaving, and the owner staying
+			bob.expect(204, "DELETE", "/docs/"+deck+"/members/bob", nil)
+			bob.expect(404, "GET", "/docs/"+deck+"/updates", nil)
+			ada.expect(404, "DELETE", "/docs/"+deck+"/members/ada", nil)
+			if got := ada.updates(deck, 0); len(got) != 2 {
+				t.Fatalf("ada's deck after all that: %v", got)
+			}
 		})
 	}
 }
