@@ -1,0 +1,244 @@
+openapi: 3.1.0
+info:
+  title: BrainSpace sync server
+  version: "1"
+  license:
+    name: AGPL-3.0-or-later
+    identifier: AGPL-3.0-or-later
+  description: |
+    The API BrainSpace apps sync through. Everything a document holds (updates, snapshots, images, keys) is
+    encrypted by the apps before it is sent; to the server it is bytes. What the bytes mean is described in
+    docs/sync-format.md of the BrainSpace repository.
+
+    Signing in is OAuth 2.0 for native apps (authorization code with PKCE, RFC 8252): the app opens `/authorize`
+    in a window, the user signs in on the server's page, and the server redirects to the app's `redirect_uri` on
+    the same computer with a code, which `/token` exchanges for tokens.
+servers:
+  - url: https://sync.example.org
+security:
+  - bearer: []
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: The access token from `/token`. It is valid for an hour; renew it with the refresh token.
+  parameters:
+    doc:
+      name: doc
+      in: path
+      required: true
+      description: A document id, `user` or `d-<uid of a top-level deck>`. Each user has their own documents of an id, plus the ones shared with them.
+      schema: { type: string, pattern: "^(user|d-[0-9a-f-]{8,64})$" }
+  schemas:
+    Error:
+      type: object
+      properties:
+        error: { type: string }
+    Tokens:
+      type: object
+      properties:
+        access_token: { type: string }
+        refresh_token: { type: string, description: Works once; the answer carries the next one. }
+        token_type: { type: string, const: Bearer }
+        expires_in: { type: integer, description: Seconds the access token is valid. }
+    Role:
+      type: string
+      enum: [owner, write, read]
+    WrappedKey:
+      type: object
+      properties:
+        id: { type: string, pattern: "^[0-9a-f]{8,64}$" }
+        wrapped: { type: string, contentEncoding: base64, description: The document key, encrypted for one member. }
+  responses:
+    NotFound:
+      description: There is no such document, user or image, or it is not the caller's to see.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Forbidden:
+      description: The caller may not do this, e.g. write to a document shared for reading.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+paths:
+  /authorize:
+    get:
+      summary: The sign-in page
+      security: []
+      parameters:
+        - { name: response_type, in: query, required: true, schema: { const: code } }
+        - { name: redirect_uri, in: query, required: true, description: "An address on the user's computer (http://127.0.0.1:<port>/…, http://localhost:<port>/…) or brainspace://…", schema: { type: string } }
+        - { name: state, in: query, required: true, schema: { type: string } }
+        - { name: code_challenge, in: query, required: true, description: "BASE64URL(SHA-256(code_verifier))", schema: { type: string } }
+        - { name: code_challenge_method, in: query, required: true, schema: { const: S256 } }
+      responses:
+        "200": { description: "The page: a form for email address (or user name) and password and a button per OpenID Connect provider, as far as the server's configuration enables them, with links to create an account and to reset a forgotten password where the server offers that. After signing in the browser is redirected to `redirect_uri?code=…&state=…`." }
+        "400": { description: The request is not valid, e.g. a redirect to another computer. }
+  /token:
+    post:
+      summary: Exchange a code or a refresh token for tokens
+      security: []
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [grant_type]
+              properties:
+                grant_type: { enum: [authorization_code, refresh_token] }
+                code: { type: string }
+                code_verifier: { type: string }
+                redirect_uri: { type: string }
+                refresh_token: { type: string }
+      responses:
+        "200": { description: Tokens, content: { application/json: { schema: { $ref: "#/components/schemas/Tokens" } } } }
+        "400": { description: "`invalid_grant`: the code or refresh token is wrong, used or too old." }
+  /api/v1/info:
+    get:
+      summary: What the server is and how one signs in
+      security: []
+      responses:
+        "200":
+          description: The server's name, API version and enabled ways to sign in
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  name: { const: brainspace-sync }
+                  api: { type: integer }
+                  version: { type: string }
+                  maxUploadBytes: { type: integer }
+                  auth:
+                    type: object
+                    properties:
+                      local: { type: boolean }
+                      registration: { type: boolean }
+                      passwordReset: { type: boolean, description: Whether the server can mail a link to set a new password. }
+                      oidc: { type: array, items: { type: object, properties: { id: { type: string }, name: { type: string } } } }
+  /api/v1/me:
+    get:
+      summary: The signed-in account and its storage
+      responses:
+        "200":
+          description: The account
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  name: { type: string }
+                  email: { type: string }
+                  usedBytes: { type: integer }
+                  quotaBytes: { type: integer, description: 0 for no limit. }
+  /api/v1/logout:
+    post:
+      summary: End this sign-in; its tokens stop working
+      responses:
+        "204": { description: Done }
+  /api/v1/keys:
+    get:
+      summary: The user's key material, as the app stored it
+      responses:
+        "200": { description: "JSON: the vault key wrapped with the sync password, and the key pair (docs/sync-format.md)", content: { application/json: {} } }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      summary: Store the user's key material
+      description: The body is JSON with at least `publicKey`, which the server hands to other users. Replacing existing keys needs `If-Match` with the ETag of the current ones (the SHA-256 of their bytes, quoted).
+      parameters:
+        - { name: If-Match, in: header, schema: { type: string } }
+      requestBody: { content: { application/json: {} } }
+      responses:
+        "204": { description: Stored }
+        "412": { description: The keys were changed meanwhile. }
+  /api/v1/events:
+    get:
+      summary: Be told when a document changes (server-sent events)
+      responses:
+        "200": { description: "A stream: `event: doc` with the document's id as data whenever a document of the user got an update, a member or a key.", content: { text/event-stream: {} } }
+  /api/v1/docs:
+    get:
+      summary: The user's documents, their own and those shared with them
+      responses:
+        "200":
+          description: The documents
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id: { type: string }
+                    role: { $ref: "#/components/schemas/Role" }
+                    owner: { type: string }
+                    seq: { type: integer, description: The number of the document's last update. }
+  /api/v1/docs/{doc}/updates:
+    parameters:
+      - { $ref: "#/components/parameters/doc" }
+    get:
+      summary: The updates after a number
+      parameters:
+        - { name: after, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        "200":
+          description: "The updates, each as its number (8 bytes, big endian), its length (4 bytes) and its bytes. `X-More: 1` when there are more to fetch, `X-Update-Count` with how many the document holds, `X-Role` with the caller's role."
+          content: { application/octet-stream: {} }
+        "404": { $ref: "#/components/responses/NotFound" }
+    post:
+      summary: Append an update; the document is created as the caller's when they have none of that id
+      requestBody: { content: { application/octet-stream: {} } }
+      responses:
+        "200": { description: The update's number, content: { application/json: { schema: { type: object, properties: { seq: { type: integer } } } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "413": { description: Larger than the server allows for one upload. }
+        "507": { description: The storage of the document's owner is full. }
+  /api/v1/docs/{doc}/snapshot:
+    parameters:
+      - { $ref: "#/components/parameters/doc" }
+    put:
+      summary: Replace the updates up to a number by one that holds them all
+      parameters:
+        - { name: upto, in: query, required: true, schema: { type: integer } }
+      requestBody: { content: { application/octet-stream: {} } }
+      responses:
+        "204": { description: Replaced; the snapshot has the number `upto`. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/docs/{doc}/media/query:
+    parameters:
+      - { $ref: "#/components/parameters/doc" }
+    post:
+      summary: Which of these images the document has
+      requestBody: { content: { application/json: { schema: { type: array, items: { type: string } } } } }
+      responses:
+        "200": { description: The ids that are there, content: { application/json: { schema: { type: array, items: { type: string } } } } }
+  /api/v1/docs/{doc}/media/{id}:
+    parameters:
+      - { $ref: "#/components/parameters/doc" }
+      - { name: id, in: path, required: true, schema: { type: string, pattern: "^[0-9a-f]{32,128}$" } }
+    get:
+      summary: An image
+      responses:
+        "200": { description: The image as the app stored it, content: { application/octet-stream: {} } }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      summary: Store an image; storing one that is there changes nothing
+      requestBody: { content: { application/octet-stream: {} } }
+      responses:
+        "204": { description: Stored }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/docs/{doc}/keys:
+    parameters:
+      - { $ref: "#/components/parameters/doc" }
+    get:
+      summary: The caller's copies of the document's keys, the newest first (the one to write with)
+      responses:
+        "200": { description: The keys, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/WrappedKey" } } } } }
+  /api/v1/docs/{doc}/keys/{key}:
+    parameters:
+      - { $ref: "#/components/parameters/doc" }
+      - { name: key, in: path, required: true, schema: { type: string, pattern: "^[0-9a-f]{8,64}$" } }
+    put:
+      summary: Store a key of the document, wrapped for members
+      description: The body maps user names to the wrapped key (base64). A member stores their own copy; only the owner stores copies for others, e.g. a new key after ending a share.
+      requestBody: { content: { application/json: { schema: { type: object, additionalProperties: { type: string } } } } }
+      responses:
+        "204": { description: Stored }
+        "403": { $ref: "#/components/responses/Forbidden" }

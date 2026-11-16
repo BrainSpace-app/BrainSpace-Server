@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- "Cards in orbit" on the macOS icon grid: an 824px tile with a 100px margin. The app icon (icon.png) is
+       exported from the Affinity design; this is the same artwork as SVG, and Icons.tsx's Logo draws it small. -->
+  <defs>
+    <radialGradient id="tile" gradientUnits="userSpaceOnUse" cx="512" cy="380" r="700">
+      <stop offset="0" stop-color="#1f2a47" />
+      <stop offset="0.55" stop-color="#111729" />
+      <stop offset="1" stop-color="#080a12" />
+    </radialGradient>
+    <radialGradient id="halo" gradientUnits="userSpaceOnUse" cx="512" cy="500" r="400">
+      <stop offset="0" stop-color="#4a62a8" stop-opacity="0.8" />
+      <stop offset="0.45" stop-color="#2c3a6e" stop-opacity="0.45" />
+      <stop offset="1" stop-color="#1a2340" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="ring-back" gradientUnits="userSpaceOnUse" x1="169.13" y1="710.16" x2="834.87" y2="493.84">
+      <stop offset="0" stop-color="#b3aca5" />
+      <stop offset="0.2" stop-color="#8e8985" />
+      <stop offset="0.7" stop-color="#76716e" />
+      <stop offset="1" stop-color="#e6dcd2" />
+    </linearGradient>
+    <linearGradient id="ring-front" gradientUnits="userSpaceOnUse" x1="169.13" y1="710.16" x2="834.87" y2="493.84">
+      <stop offset="0" stop-color="#b3aca5" />
+      <stop offset="0.14" stop-color="#dcd2c9" />
+      <stop offset="0.4" stop-color="#f6eadc" />
+      <stop offset="0.85" stop-color="#fff4e4" />
+      <stop offset="1" stop-color="#e6dcd2" />
+    </linearGradient>
+    <linearGradient id="card-left" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ef7d5f" />
+      <stop offset="1" stop-color="#d85a42" />
+    </linearGradient>
+    <linearGradient id="card-right" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f8a98a" />
+      <stop offset="1" stop-color="#ec8566" />
+    </linearGradient>
+    <linearGradient id="card-front" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fffbf6" />
+      <stop offset="1" stop-color="#f7dfcc" />
+    </linearGradient>
+    <linearGradient id="spark" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f9a882" />
+      <stop offset="1" stop-color="#ec6f50" />
+    </linearGradient>
+    <radialGradient id="moon" gradientUnits="userSpaceOnUse" cx="826.87" cy="485.84" r="38">
+      <stop offset="0" stop-color="#ffe9a6" />
+      <stop offset="0.6" stop-color="#f9c74a" />
+      <stop offset="1" stop-color="#e9a623" />
+    </radialGradient>
+    <filter id="card-shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="14" stdDeviation="12" flood-color="#05060c" flood-opacity="0.35" />
+    </filter>
+    <filter id="front-card" x="-40%" y="-40%" width="180%" height="180%">
+      <feDropShadow dx="0" dy="0" stdDeviation="30" flood-color="#ffb48a" flood-opacity="0.6" />
+      <feDropShadow dx="0" dy="14" stdDeviation="17" flood-color="#05060c" flood-opacity="0.5" />
+    </filter>
+    <filter id="glow-ring" x="-20%" y="-50%" width="140%" height="200%">
+      <feDropShadow dx="0" dy="0" stdDeviation="8" flood-color="#ffe2c0" flood-opacity="0.55" />
+    </filter>
+    <filter id="glow-moon" x="-150%" y="-150%" width="400%" height="400%">
+      <feDropShadow dx="0" dy="0" stdDeviation="18" flood-color="#ffc23a" flood-opacity="0.9" />
+    </filter>
+    <filter id="glow-star" x="-300%" y="-300%" width="700%" height="700%">
+      <feDropShadow dx="0" dy="0" stdDeviation="4" flood-color="#fff4e0" flood-opacity="0.9" />
+    </filter>
+  </defs>
+
+  <rect x="100" y="100" width="824" height="824" rx="190" fill="url(#tile)" stroke="#3a4668" stroke-opacity="0.55" stroke-width="2" />
+  <circle cx="512" cy="500" r="400" fill="url(#halo)" />
+  <g fill="#f4ece2" fill-opacity="0.85" filter="url(#glow-star)">
+    <circle cx="219" cy="230" r="7" /><circle cx="299" cy="152" r="4" /><circle cx="638" cy="152" r="4" />
+    <circle cx="790" cy="215" r="6" /><circle cx="169" cy="401" r="4" /><circle cx="861" cy="362" r="4" />
+    <circle cx="190" cy="832" r="5" /><circle cx="840" cy="842" r="4" /><circle cx="700" cy="255" r="3" />
+  </g>
+
+  <!-- the orbit: an ellipse (350 x 108, tilted -18deg) split at its ends, the back half behind the cards -->
+  <path d="M169.13 710.16 A350 108 -18 0 1 834.87 493.84" fill="none" stroke="url(#ring-back)" stroke-width="16" />
+
+  <rect x="291" y="321" width="322" height="418" rx="40" fill="url(#card-left)" transform="rotate(-16 452 530)" filter="url(#card-shadow)" />
+  <rect x="411" y="321" width="322" height="418" rx="40" fill="url(#card-right)" transform="rotate(14 572 530)" filter="url(#card-shadow)" />
+  <rect x="347" y="291" width="330" height="428" rx="44" fill="url(#card-front)" filter="url(#front-card)" />
+
+  <path d="M512 372C525.12 438.96 532.99 447.6 594 462C532.99 476.4 525.12 485.04 512 552C498.88 485.04 491.01 476.4 430 462C491.01 447.6 498.88 438.96 512 372Z" fill="url(#spark)" />
+  <path d="M432 602H592" stroke="#4b5272" stroke-width="18" stroke-linecap="round" />
+  <path d="M464 642H560" stroke="#b9b3b1" stroke-width="15" stroke-linecap="round" />
+
+  <path d="M169.13 710.16 A350 108 -18 0 0 834.87 493.84" fill="none" stroke="url(#ring-front)" stroke-width="16" filter="url(#glow-ring)" />
+  <circle cx="834.87" cy="493.84" r="27" fill="url(#moon)" filter="url(#glow-moon)" />
+</svg>

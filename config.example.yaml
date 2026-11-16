@@ -1,0 +1,23 @@
+# Who may sign in to this BrainSpace sync server. Copy to config/config.yaml next to docker-compose.yml.
+# At least one way must be enabled, or the server does not start.
+auth:
+  # Accounts kept by this server. People sign in with their email address (or user name) and a password, and
+  # set a new password through a link sent to their address (needs SMTP_HOST in .env).
+  local:
+    enabled: true
+    # true: anyone who reaches the server can create an account on the sign-in page, with their email address.
+    # false: you add accounts with `docker compose exec server brainspace-sync user add <name> <email>`.
+    registration: false
+
+  # Signing in through OpenID Connect providers (Keycloak, Authentik, Authelia, Entra ID, Google, …).
+  oidc:
+    enabled: false
+    providers:
+      - id: company               # part of the redirect address: <PUBLIC_URL>/oidc/company/callback
+        name: Company account     # shown on the button
+        issuer: https://id.example.org/realms/main
+        client_id: brainspace
+        client_secret_env: OIDC_COMPANY_SECRET   # the secret is read from this variable in .env
+        scopes: [openid, email, profile]
+        # false: only people who have an account here already can sign in through this provider.
+        create_users: true

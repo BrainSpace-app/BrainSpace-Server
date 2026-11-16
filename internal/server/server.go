@@ -1,0 +1,254 @@
+// Package server is the sync server's HTTP side: signing in, and the API the apps sync through.
+package server
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/BrainSpace-app/BrainSpace/server/internal/config"
+	"github.com/BrainSpace-app/BrainSpace/server/internal/store"
+)
+
+// Version is the server's version, set when it is built.
+var Version = "dev"
+
+// APIVersion is the version of the HTTP API under /api/v1.
+const APIVersion = 1
+
+// Server serves the sign-in pages and the API.
+type Server struct {
+	cfg   *config.Config
+	store *store.Store
+	log   *slog.Logger
+	oidc  map[string]*oidcProvider
+	hub   *hub
+	// failed sign-ins by user name, to slow guessing down
+	failures sync.Map
+	// mail sends the links that confirm an address and reset a password; nil when the server has no SMTP host
+	mail Mailer
+	// when a mail of a kind last went to an address
+	mailed sync.Map
+}
+
+// New makes a server; it looks the OIDC providers up, so they must be reachable.
+func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Logger) (*Server, error) {
+	s := &Server{cfg: cfg, store: st, log: log, hub: newHub()}
+	if cfg.Mail.Enabled() {
+		s.mail = smtpMailer{cfg: cfg.Mail}
+	}
+	if err := s.setupOIDC(ctx); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// Handler is the server's routes.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", s.home)
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
+
+	// signing in: the app sends the user here and gets a code back, which it exchanges for tokens
+	mux.HandleFunc("GET /authorize", s.authorize)
+	mux.HandleFunc("GET /login", s.loginPage)
+	mux.HandleFunc("POST /login", s.login)
+	mux.HandleFunc("GET /register", s.registerPage)
+	mux.HandleFunc("POST /register", s.register)
+	mux.HandleFunc("POST /verify/resend", s.resendVerification)
+	mux.HandleFunc("GET /verify", s.verify)
+	mux.HandleFunc("GET /forgot", s.forgotPage)
+	mux.HandleFunc("POST /forgot", s.forgot)
+	mux.HandleFunc("GET /reset", s.resetPage)
+	mux.HandleFunc("POST /reset", s.reset)
+	mux.HandleFunc("GET /assets/{name}", s.asset)
+	mux.HandleFunc("GET /oidc/{provider}/start", s.oidcStart)
+	mux.HandleFunc("GET /oidc/{provider}/callback", s.oidcCallback)
+	mux.HandleFunc("POST /token", s.token)
+
+	mux.HandleFunc("GET /api/v1/info", s.info)
+	api := func(pattern string, h func(http.ResponseWriter, *http.Request, *store.User)) {
+		mux.HandleFunc(pattern, s.authenticated(h))
+	}
+	api("GET /api/v1/me", s.me)
+	api("POST /api/v1/logout", s.logout)
+	api("GET /api/v1/keys", s.getKeys)
+	api("PUT /api/v1/keys", s.putKeys)
+	api("GET /api/v1/events", s.events)
+	api("GET /api/v1/docs", s.listDocs)
+	api("GET /api/v1/docs/{doc}/updates", s.getUpdates)
+	api("POST /api/v1/docs/{doc}/updates", s.postUpdate)
+	api("PUT /api/v1/docs/{doc}/snapshot", s.putSnapshot)
+	api("POST /api/v1/docs/{doc}/media/query", s.queryMedia)
+	api("GET /api/v1/docs/{doc}/media/{id}", s.getMedia)
+	api("PUT /api/v1/docs/{doc}/media/{id}", s.putMedia)
+	api("GET /api/v1/docs/{doc}/keys", s.getDocKeys)
+	api("PUT /api/v1/docs/{doc}/keys/{key}", s.putDocKey)
+	return s.secure(mux)
+}
+
+// secure sets headers every answer gets.
+func (s *Server) secure(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Cache-Control", "no-store")
+		if strings.HasPrefix(s.cfg.PublicURL, "https://") {
+			h.Set("Strict-Transport-Security", "max-age=31536000")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// --- small helpers ---
+
+func randomToken() string {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func hashToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+type apiError struct {
+	Error string `json:"error"`
+}
+
+func fail(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, apiError{Error: message})
+}
+
+// failStore answers for an error of the store.
+func (s *Server) failStore(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		fail(w, http.StatusNotFound, "not found")
+	case errors.Is(err, store.ErrConflict):
+		fail(w, http.StatusConflict, "exists already")
+	default:
+		s.log.Error("request failed", "error", err)
+		fail(w, http.StatusInternalServerError, "the server could not do that")
+	}
+}
+
+// readBody reads a body of at most limit bytes; it answers itself when the body is too large.
+func readBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			fail(w, http.StatusRequestEntityTooLarge, "too large")
+		} else {
+			fail(w, http.StatusBadRequest, "the request could not be read")
+		}
+		return nil, false
+	}
+	return data, true
+}
+
+// authenticated checks the access token and passes the account on.
+func (s *Server) authenticated(next func(http.ResponseWriter, *http.Request, *store.User)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || token == "" {
+			fail(w, http.StatusUnauthorized, "sign in first")
+			return
+		}
+		user, session, err := s.store.TokenUser(r.Context(), hashToken(token), "access")
+		if err != nil {
+			fail(w, http.StatusUnauthorized, "sign in again")
+			return
+		}
+		next(w, r.WithContext(context.WithValue(r.Context(), sessionKey{}, session)), user)
+	}
+}
+
+type sessionKey struct{}
+
+// --- telling apps that a document changed ---
+
+type hub struct {
+	mu        sync.Mutex
+	listeners map[int64]map[chan string]bool
+}
+
+func newHub() *hub { return &hub{listeners: map[int64]map[chan string]bool{}} }
+
+func (h *hub) listen(userID int64) (chan string, func()) {
+	ch := make(chan string, 16)
+	h.mu.Lock()
+	if h.listeners[userID] == nil {
+		h.listeners[userID] = map[chan string]bool{}
+	}
+	h.listeners[userID][ch] = true
+	h.mu.Unlock()
+	return ch, func() {
+		h.mu.Lock()
+		delete(h.listeners[userID], ch)
+		h.mu.Unlock()
+	}
+}
+
+// tell tells the users' apps that the document changed. A listener that is behind misses nothing: it syncs anyway.
+func (h *hub) tell(userIDs []int64, docID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, id := range userIDs {
+		for ch := range h.listeners[id] {
+			select {
+			case ch <- docID:
+			default:
+			}
+		}
+	}
+}
+
+func (s *Server) events(w http.ResponseWriter, r *http.Request, user *store.User) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		fail(w, http.StatusInternalServerError, "streaming is not possible here")
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("X-Accel-Buffering", "no")
+	ch, stop := s.hub.listen(user.ID)
+	defer stop()
+	_, _ = io.WriteString(w, ": connected\n\n")
+	flusher.Flush()
+	ping := time.NewTicker(25 * time.Second)
+	defer ping.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case doc := <-ch:
+			_, _ = io.WriteString(w, "event: doc\ndata: "+doc+"\n\n")
+		case <-ping.C:
+			_, _ = io.WriteString(w, ": ping\n\n")
+		}
+		flusher.Flush()
+	}
+}

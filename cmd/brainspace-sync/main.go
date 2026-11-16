@@ -1,0 +1,214 @@
+// Command brainspace-sync is BrainSpace's sync server: it stores the encrypted documents of BrainSpace apps and
+// hands them to the users' other devices and to the people they share decks with.
+//
+//	brainspace-sync                          run the server
+//	brainspace-sync user add <name> [email]  add an account (asks for the password, or reads it from PASSWORD)
+//	brainspace-sync user email <name> <email> set the address the account signs in and resets its password with
+//	brainspace-sync user passwd <name>       set another password
+//	brainspace-sync user disable <name>      block an account and sign it out everywhere
+//	brainspace-sync user enable <name>
+//	brainspace-sync user list
+//	brainspace-sync health                   exit 0 when the running server answers (for the container)
+//	brainspace-sync version
+package main
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/mail"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/BrainSpace-app/BrainSpace/server/internal/config"
+	"github.com/BrainSpace-app/BrainSpace/server/internal/server"
+	"github.com/BrainSpace-app/BrainSpace/server/internal/store"
+)
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "brainspace-sync:", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if len(args) == 1 && args[0] == "version" {
+		fmt.Println(server.Version)
+		return nil
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	// for the container's health check: asks the running server
+	if len(args) == 1 && args[0] == "health" {
+		scheme := "http"
+		if cfg.TLSCert != "" {
+			scheme = "https"
+		}
+		client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}} //nolint:gosec // its own address
+		res, err := client.Get(scheme + "://127.0.0.1" + cfg.Listen + "/healthz")
+		if err != nil {
+			return err
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			return fmt.Errorf("the server answered %d", res.StatusCode)
+		}
+		return nil
+	}
+	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
+		return err
+	}
+	st, err := store.Open(ctx, cfg.DatabaseURL, cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	switch {
+	case len(args) == 0 || args[0] == "serve":
+		return serve(ctx, cfg, st)
+	case args[0] == "user":
+		return user(ctx, st, args[1:])
+	}
+	return fmt.Errorf("unknown command %q; see the top of cmd/brainspace-sync/main.go or the self-hosting guide", args[0])
+}
+
+func serve(ctx context.Context, cfg *config.Config, st *store.Store) error {
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	srv, err := server.New(ctx, cfg, st, log)
+	if err != nil {
+		return err
+	}
+	httpServer := &http.Server{Addr: cfg.Listen, Handler: srv.Handler(), ReadHeaderTimeout: 15 * time.Second}
+	failed := make(chan error, 1)
+	go func() {
+		database := "SQLite"
+		if cfg.DatabaseURL != "" {
+			database = "Postgres"
+		}
+		log.Info("listening", "address", cfg.Listen, "public", cfg.PublicURL, "database", database,
+			"local", cfg.Auth.Local.Enabled, "oidc", len(cfg.Auth.OIDC.Providers))
+		if !strings.HasPrefix(cfg.PublicURL, "https://") {
+			log.Warn("PUBLIC_URL is not https: use this for trying it out only")
+		}
+		if cfg.TLSCert != "" {
+			failed <- httpServer.ListenAndServeTLS(cfg.TLSCert, cfg.TLSKey)
+		} else {
+			failed <- httpServer.ListenAndServe()
+		}
+	}()
+	select {
+	case err := <-failed:
+		return err
+	case <-ctx.Done():
+		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return httpServer.Shutdown(shutdown)
+	}
+}
+
+// password reads a password from PASSWORD or from the terminal's input.
+func password() (string, error) {
+	if p := os.Getenv("PASSWORD"); p != "" {
+		return p, nil
+	}
+	fmt.Fprint(os.Stderr, "Password (at least 10 characters, shown as you type): ")
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil && line == "" {
+		return "", errors.New("no password given")
+	}
+	return strings.TrimRight(line, "\r\n"), nil
+}
+
+func user(ctx context.Context, st *store.Store, args []string) error {
+	if len(args) == 1 && args[0] == "list" {
+		users, err := st.Users(ctx)
+		if err != nil {
+			return err
+		}
+		for _, u := range users {
+			state := ""
+			if u.Disabled {
+				state = "  (blocked)"
+			}
+			fmt.Printf("%s\t%s%s\n", u.Name, u.Email, state)
+		}
+		return nil
+	}
+	// the email address, where a command takes one
+	email := ""
+	if len(args) == 3 && (args[0] == "add" || args[0] == "email") {
+		email = store.CleanName(args[2])
+		if _, err := mail.ParseAddress(email); err != nil || !strings.Contains(email, "@") {
+			return fmt.Errorf("%q is not an email address", args[2])
+		}
+		if other, err := st.UserByEmail(ctx, email); err == nil && other.Name != store.CleanName(args[1]) {
+			return fmt.Errorf("the user %s has this email address already", other.Name)
+		}
+		args = args[:2]
+	}
+	if len(args) != 2 || (args[0] == "email" && email == "") {
+		return errors.New("usage: brainspace-sync user add <name> [email] | email <name> <email> | passwd|disable|enable <name> | list")
+	}
+	name := store.CleanName(args[1])
+	switch args[0] {
+	case "add":
+		if !server.ValidName(name) {
+			return errors.New("a user name has 2 to 63 letters, digits, dots, dashes or underscores")
+		}
+		p, err := password()
+		if err != nil {
+			return err
+		}
+		if len(p) < 10 {
+			return errors.New("no account was added: the password needs at least 10 characters")
+		}
+		created, err := st.CreateUser(ctx, name, email, server.HashPassword(p))
+		if err != nil {
+			if errors.Is(err, store.ErrConflict) {
+				return fmt.Errorf("the user %s exists already", name)
+			}
+			return err
+		}
+		// an address the administrator gives needs no confirming
+		if err := st.SetEmail(ctx, created.ID, email, email != ""); err != nil {
+			return err
+		}
+		fmt.Println("Added the account", name)
+		return nil
+	}
+	u, err := st.UserByName(ctx, name)
+	if err != nil {
+		return fmt.Errorf("there is no user %s", name)
+	}
+	switch args[0] {
+	case "email":
+		return st.SetEmail(ctx, u.ID, email, true)
+	case "passwd":
+		p, err := password()
+		if err != nil {
+			return err
+		}
+		if len(p) < 10 {
+			return errors.New("the password was not changed: it needs at least 10 characters")
+		}
+		return st.SetPassword(ctx, u.ID, server.HashPassword(p))
+	case "disable":
+		return st.SetDisabled(ctx, u.ID, true)
+	case "enable":
+		return st.SetDisabled(ctx, u.ID, false)
+	}
+	return fmt.Errorf("unknown command: user %s", args[0])
+}

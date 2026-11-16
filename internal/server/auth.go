@@ -1,0 +1,804 @@
+package server
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"embed"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"html/template"
+	"net/http"
+	"net/mail"
+	"net/url"
+	"path"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+	"golang.org/x/crypto/argon2"
+	"golang.org/x/oauth2"
+
+	"github.com/BrainSpace-app/BrainSpace/server/internal/config"
+	"github.com/BrainSpace-app/BrainSpace/server/internal/store"
+)
+
+// Signing in works like OAuth 2.0 for a native app (authorization code with PKCE, RFC 8252): the app opens
+// /authorize in a window, the user signs in on the server's own page (with a password, or through one of the
+// configured OpenID Connect providers), and the server sends the window back to the app with a code that the app
+// exchanges for tokens. The app never sees a password.
+
+const (
+	authRequestTTL = 15 * time.Minute
+	codeTTL        = time.Minute
+	accessTTL      = time.Hour
+	refreshTTL     = 90 * 24 * time.Hour
+	authCookie     = "bs_auth"
+)
+
+// --- passwords ---
+
+const (
+	argonTime    = 3
+	argonMemory  = 32 * 1024 // KiB
+	argonThreads = 1
+	argonKeyLen  = 32
+)
+
+// HashPassword makes the hash that is stored for a password (Argon2id, in the usual text format).
+func HashPassword(password string) string {
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		panic(err)
+	}
+	key := argon2.IDKey([]byte(password), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
+	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s", argon2.Version, argonMemory, argonTime, argonThreads,
+		base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(key))
+}
+
+// CheckPassword tells whether the password is the one the hash was made from.
+func CheckPassword(hash, password string) bool {
+	parts := strings.Split(hash, "$")
+	if len(parts) != 6 || parts[1] != "argon2id" {
+		return false
+	}
+	var version int
+	var memory, iterations uint32
+	var threads uint8
+	if _, err := fmt.Sscanf(parts[2], "v=%d", &version); err != nil || version != argon2.Version {
+		return false
+	}
+	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &memory, &iterations, &threads); err != nil {
+		return false
+	}
+	salt, err1 := base64.RawStdEncoding.DecodeString(parts[4])
+	want, err2 := base64.RawStdEncoding.DecodeString(parts[5])
+	if err1 != nil || err2 != nil || len(want) == 0 {
+		return false
+	}
+	got := argon2.IDKey([]byte(password), salt, iterations, memory, threads, uint32(len(want)))
+	return subtle.ConstantTimeCompare(got, want) == 1
+}
+
+// dummyHash is checked for names without an account.
+var dummyHash = HashPassword(randomToken())
+
+var namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._@-]{1,62}$`)
+
+// ValidName tells whether a (cleaned) user name can be used.
+func ValidName(name string) bool { return namePattern.MatchString(name) }
+
+// --- the pages ---
+
+// The pages look like the app they open in: assets/theme.css (colors, light and dark, type, controls, panels) and
+// assets/icon.svg are the app's own files, copied by `pnpm server:assets`; TestAssetsAreTheApps fails when a copy
+// is behind. assets/pages.css only lays the pages out.
+var pages = template.Must(template.New("pages").Parse(`
+{{define "head"}}<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} · BrainSpace</title>
+<link rel="icon" href="/assets/icon.svg?v={{.Look}}">
+<link rel="stylesheet" href="/assets/theme.css?v={{.Look}}">
+<link rel="stylesheet" href="/assets/pages.css?v={{.Look}}">
+</head><body><main>
+<div class="brand"><img src="/assets/icon.svg?v={{.Look}}" alt=""><span>BrainSpace</span></div>
+<div class="panel">{{end}}
+
+{{define "foot"}}</div>
+<p class="muted small foot">Your decks are encrypted on your device. This server cannot read them.</p>
+</main></body></html>{{end}}
+
+{{define "login"}}{{template "head" .}}
+<h1>Sign in</h1>
+<p class="muted small host">to sync with {{.Host}}</p>
+{{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{end}}
+{{if .Info}}<p class="notice info" role="status">{{.Info}}</p>{{end}}
+{{if .Unverified}}
+<form method="post" action="/verify/resend" class="inline">
+  <input type="hidden" name="request" value="{{.Request}}">
+  <input type="hidden" name="login" value="{{.Name}}">
+  <p class="small">No mail? <button class="link">Send the link again</button></p>
+</form>
+{{end}}
+{{if .Local}}
+<form method="post" action="/login" class="form-grid">
+  <input type="hidden" name="request" value="{{.Request}}">
+  <label>Email or user name<input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus value="{{.Name}}"></label>
+  <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+  <button class="primary">Sign in</button>
+</form>
+{{end}}
+{{if and .Local .Providers}}<p class="or small">or</p>{{end}}
+{{if .Providers}}<div class="providers">
+  {{range .Providers}}<a class="button" href="/oidc/{{.ID}}/start">Continue with {{.Name}}</a>{{end}}
+</div>{{end}}
+{{if .Local}}{{if or .Registration .Reset}}<p class="row small">
+  {{if .Reset}}<a href="/forgot">Forgot your password?</a>{{end}}
+  {{if .Registration}}<a href="/register">Create an account</a>{{end}}
+</p>{{end}}{{end}}
+{{template "foot" .}}{{end}}
+
+{{define "register"}}{{template "head" .}}
+<h1>Create an account</h1>
+<p class="muted small host">on {{.Host}}</p>
+{{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{end}}
+<form method="post" action="/register" class="form-grid">
+  <input type="hidden" name="request" value="{{.Request}}">
+  <label>Email<input name="email" type="email" autocomplete="email" required autofocus value="{{.Email}}"></label>
+  <label>User name<input name="username" autocomplete="nickname" autocapitalize="none" spellcheck="false" required value="{{.Name}}"></label>
+  <label><span>Password <span class="hint">· at least 10 characters</span></span><input name="password" type="password" autocomplete="new-password" required minlength="10"></label>
+  <label>Repeat the password<input name="repeat" type="password" autocomplete="new-password" required minlength="10"></label>
+  <button class="primary">Create account</button>
+</form>
+<p class="small"><a href="/login">Back to signing in</a></p>
+{{template "foot" .}}{{end}}
+
+{{define "forgot"}}{{template "head" .}}
+<h1>Forgot your password?</h1>
+<p class="muted small host">Enter the email address of your account on {{.Host}}. We send you a link to set a new password.</p>
+{{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{end}}
+<form method="post" action="/forgot" class="form-grid">
+  <label>Email<input name="email" type="email" autocomplete="email" required autofocus value="{{.Email}}"></label>
+  <button class="primary">Send the link</button>
+</form>
+<p class="small"><a href="/login">Back to signing in</a></p>
+{{template "foot" .}}{{end}}
+
+{{define "reset"}}{{template "head" .}}
+<h1>Set a new password</h1>
+<p class="muted small host">for {{.Name}} on {{.Host}}</p>
+{{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{end}}
+<form method="post" action="/reset" class="form-grid">
+  <input type="hidden" name="token" value="{{.Token}}">
+  <label><span>New password <span class="hint">· at least 10 characters</span></span><input name="password" type="password" autocomplete="new-password" required minlength="10" autofocus></label>
+  <label>Repeat the password<input name="repeat" type="password" autocomplete="new-password" required minlength="10"></label>
+  <button class="primary">Set password</button>
+</form>
+<p class="muted small">This changes the password of your account. Your sync password, which encrypts your decks, stays as it is.</p>
+{{template "foot" .}}{{end}}
+
+{{define "message"}}{{template "head" .}}
+<h1>{{.Title}}</h1>
+<p>{{.Message}}</p>
+{{if .Back}}<p class="small"><a href="/login">Back to signing in</a></p>{{end}}
+{{template "foot" .}}{{end}}
+`))
+
+//go:embed assets/icon.svg assets/theme.css assets/pages.css
+var assetFiles embed.FS
+
+var assetTypes = map[string]string{".svg": "image/svg+xml", ".css": "text/css; charset=utf-8"}
+
+// look changes with the assets, so a browser never shows a page with the styles of an older server.
+var look = func() string {
+	sum := sha256.New()
+	for _, name := range []string{"icon.svg", "theme.css", "pages.css"} {
+		data, err := assetFiles.ReadFile("assets/" + name)
+		if err != nil {
+			panic(err)
+		}
+		sum.Write(data)
+	}
+	return hex.EncodeToString(sum.Sum(nil))[:12]
+}()
+
+func (s *Server) asset(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	data, err := assetFiles.ReadFile("assets/" + name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", assetTypes[path.Ext(name)])
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	if r.URL.Query().Get("v") != look {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
+	_, _ = w.Write(data)
+}
+
+type pageData struct {
+	Title        string
+	Host         string
+	Error        string
+	Info         string
+	Message      string
+	Request      string
+	Token        string
+	Name, Email  string
+	Local        bool
+	Registration bool
+	// Reset tells that the server can send the link to set a new password.
+	Reset bool
+	// Unverified offers to send the confirmation link again.
+	Unverified bool
+	// Back links to the sign-in page, when a sign-in is in progress in this window.
+	Back bool
+	// Look is the version of the assets, part of their addresses.
+	Look      string
+	Providers []config.OIDCProvider
+}
+
+func (s *Server) page(w http.ResponseWriter, status int, name string, data pageData) {
+	if u, err := url.Parse(s.cfg.PublicURL); err == nil {
+		data.Host = u.Host
+	}
+	data.Local = s.cfg.Auth.Local.Enabled
+	data.Registration = s.cfg.Auth.Local.Registration
+	data.Reset = s.cfg.Auth.Local.Enabled && s.mail != nil
+	data.Providers = s.cfg.Auth.OIDC.Providers
+	data.Look = look
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self' http://127.0.0.1:* http://localhost:* brainspace:; base-uri 'none'")
+	w.WriteHeader(status)
+	if err := pages.ExecuteTemplate(w, name, data); err != nil {
+		s.log.Error("page", "error", err)
+	}
+}
+
+func (s *Server) message(w http.ResponseWriter, status int, title, message string) {
+	s.page(w, status, "message", pageData{Title: title, Message: message})
+}
+
+// messageBack is message with a link back to the sign-in page, when this window has a sign-in in progress.
+func (s *Server) messageBack(w http.ResponseWriter, r *http.Request, status int, title, message string) {
+	_, err := s.pending(r)
+	s.page(w, status, "message", pageData{Title: title, Message: message, Back: err == nil})
+}
+
+func (s *Server) home(w http.ResponseWriter, _ *http.Request) {
+	s.message(w, http.StatusOK, "BrainSpace sync", "This is a BrainSpace sync server. Enter its address in BrainSpace under Settings › Sync to use it.")
+}
+
+// --- the sign-in flow ---
+
+// validRedirect tells whether the app may be sent back to the address: a port on the same computer (desktop
+// apps listen there for the answer) or the mobile app's own scheme. Nothing on the network.
+func validRedirect(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Fragment != "" {
+		return false
+	}
+	switch u.Scheme {
+	case "http":
+		host := u.Hostname()
+		return (host == "127.0.0.1" || host == "localhost" || host == "::1") && u.User == nil
+	case "brainspace":
+		return true
+	}
+	return false
+}
+
+func (s *Server) setAuthCookie(w http.ResponseWriter, id string) {
+	http.SetCookie(w, &http.Cookie{
+		Name: authCookie, Value: id, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
+		Secure: strings.HasPrefix(s.cfg.PublicURL, "https://"), MaxAge: int(authRequestTTL.Seconds()),
+	})
+}
+
+// pending finds the sign-in in progress in this browser window.
+func (s *Server) pending(r *http.Request) (*store.AuthRequest, error) {
+	cookie, err := r.Cookie(authCookie)
+	if err != nil {
+		return nil, store.ErrNotFound
+	}
+	return s.store.AuthRequest(r.Context(), cookie.Value)
+}
+
+func (s *Server) expired(w http.ResponseWriter) {
+	s.message(w, http.StatusBadRequest, "Signing in took too long", "Close this window and start signing in again from BrainSpace.")
+}
+
+func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	redirect := q.Get("redirect_uri")
+	if !validRedirect(redirect) {
+		s.message(w, http.StatusBadRequest, "This sign-in link is not valid", "Start signing in from BrainSpace (Settings › Sync).")
+		return
+	}
+	if q.Get("response_type") != "code" || q.Get("code_challenge_method") != "S256" || len(q.Get("code_challenge")) < 43 || q.Get("state") == "" {
+		s.message(w, http.StatusBadRequest, "This sign-in link is not valid", "This version of BrainSpace cannot sign in to this server.")
+		return
+	}
+	request := store.AuthRequest{ID: randomToken(), RedirectURI: redirect, Challenge: q.Get("code_challenge"), State: q.Get("state")}
+	if err := s.store.CreateAuthRequest(r.Context(), request, authRequestTTL); err != nil {
+		s.failStore(w, err)
+		return
+	}
+	s.setAuthCookie(w, request.ID)
+	s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID})
+}
+
+// finish sends the window back to the app with a code for the user who signed in.
+func (s *Server) finish(w http.ResponseWriter, r *http.Request, request *store.AuthRequest, user *store.User) {
+	code := randomToken()
+	if err := s.store.CompleteAuthRequest(r.Context(), request.ID, user.ID, hashToken(code), codeTTL); err != nil {
+		s.expired(w)
+		return
+	}
+	back, _ := url.Parse(request.RedirectURI)
+	query := back.Query()
+	query.Set("code", code)
+	query.Set("state", request.State)
+	back.RawQuery = query.Encode()
+	http.SetCookie(w, &http.Cookie{Name: authCookie, Path: "/", MaxAge: -1})
+	http.Redirect(w, r, back.String(), http.StatusSeeOther)
+}
+
+// formRequest finds the sign-in a form belongs to: the one of this window (cookie), named by the form too, so
+// another site cannot post the form for the user.
+func (s *Server) formRequest(w http.ResponseWriter, r *http.Request) *store.AuthRequest {
+	request, err := s.pending(r)
+	if err != nil || subtle.ConstantTimeCompare([]byte(request.ID), []byte(r.PostFormValue("request"))) != 1 {
+		s.expired(w)
+		return nil
+	}
+	return request
+}
+
+type failure struct {
+	count int
+	until time.Time
+}
+
+// blocked tells how long sign-ins for the name must still wait after wrong passwords.
+func (s *Server) blocked(name string) time.Duration {
+	if f, ok := s.failures.Load(name); ok {
+		return time.Until(f.(failure).until)
+	}
+	return 0
+}
+
+func (s *Server) failed(name string) {
+	f := failure{}
+	if old, ok := s.failures.Load(name); ok {
+		f = old.(failure)
+	}
+	f.count++
+	if f.count >= 5 {
+		// 2, 4, 8, … seconds, at most 5 minutes
+		f.until = time.Now().Add(min(time.Second<<min(f.count-4, 9), 5*time.Minute))
+	}
+	s.failures.Store(name, f)
+}
+
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	if !s.cfg.Auth.Local.Enabled {
+		s.message(w, http.StatusForbidden, "Not possible", "Signing in with a password is switched off on this server.")
+		return
+	}
+	request := s.formRequest(w, r)
+	if request == nil {
+		return
+	}
+	name := store.CleanName(r.PostFormValue("username"))
+	again := func(status int, message string) {
+		s.page(w, status, "login", pageData{Title: "Sign in", Request: request.ID, Name: name, Error: message})
+	}
+	if wait := s.blocked(name); wait > 0 {
+		again(http.StatusTooManyRequests, fmt.Sprintf("Too many wrong passwords. Try again in %d seconds.", int(wait.Seconds())+1))
+		return
+	}
+	user, err := s.store.UserByLogin(r.Context(), name)
+	// check a password in any case, so the answer takes as long for a name that does not exist
+	hash := dummyHash
+	if err == nil && user.PasswordHash != "" {
+		hash = user.PasswordHash
+	}
+	if !CheckPassword(hash, r.PostFormValue("password")) || err != nil || user.Disabled || user.PasswordHash == "" {
+		s.failed(name)
+		again(http.StatusUnauthorized, "Wrong email, user name or password.")
+		return
+	}
+	s.failures.Delete(name)
+	// an account someone created here themselves counts once its address is confirmed
+	if s.mail != nil && user.Email != "" && !user.EmailVerified {
+		s.page(w, http.StatusForbidden, "login", pageData{Title: "Sign in", Request: request.ID, Name: name, Unverified: true,
+			Info: "Confirm your email address first: open the link we sent to " + user.Email + "."})
+		return
+	}
+	s.finish(w, r, request, user)
+}
+
+// loginPage shows the sign-in page again for the sign-in in progress, e.g. coming back from the account form.
+func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
+	request, err := s.pending(r)
+	if err != nil {
+		s.expired(w)
+		return
+	}
+	s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID})
+}
+
+func (s *Server) registerPage(w http.ResponseWriter, r *http.Request) {
+	request, err := s.pending(r)
+	if !s.cfg.Auth.Local.Registration || err != nil {
+		s.expired(w)
+		return
+	}
+	s.page(w, http.StatusOK, "register", pageData{Title: "Create an account", Request: request.ID})
+}
+
+const (
+	verifyTTL = 48 * time.Hour
+	resetTTL  = time.Hour
+	// mailGap is the least time between two mails to one address, so the forms cannot be used to flood someone.
+	mailGap = time.Minute
+)
+
+// validEmail tells whether the text is one plain email address.
+func validEmail(email string) bool {
+	address, err := mail.ParseAddress(email)
+	return err == nil && address.Address == email && len(email) <= 254 && strings.Contains(email[strings.LastIndex(email, "@")+1:], ".")
+}
+
+// mailTo sends a mail with a link, unless one went to the address a moment ago. Failures are logged, not shown:
+// the pages say the same whether or not there is an account.
+func (s *Server) mailTo(ctx context.Context, user *store.User, kind string, ttl time.Duration, subject, text, path string) {
+	if s.mail == nil || user.Email == "" {
+		return
+	}
+	if last, ok := s.mailed.Load(kind + user.Email); ok && time.Since(last.(time.Time)) < mailGap {
+		return
+	}
+	s.mailed.Store(kind+user.Email, time.Now())
+	token := randomToken()
+	if err := s.store.AddMailToken(ctx, hashToken(token), user.ID, kind, ttl); err != nil {
+		s.log.Error("mail token", "error", err)
+		return
+	}
+	host := s.cfg.PublicURL
+	if u, err := url.Parse(s.cfg.PublicURL); err == nil {
+		host = u.Host
+	}
+	body := "Hello " + user.Name + ",\n\n" + text + "\n\n" + s.cfg.PublicURL + path + "?token=" + token +
+		"\n\nIf this was not you, ignore this mail; nothing changes.\n\nBrainSpace sync on " + host + "\n"
+	// not in the request's time: the page answers at once, whether or not a mail goes out
+	go func() {
+		send, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		if err := s.mail.Send(send, user.Email, subject, body); err != nil {
+			s.log.Error("sending mail failed", "kind", kind, "error", err)
+		}
+	}()
+}
+
+func (s *Server) sendVerification(ctx context.Context, user *store.User) {
+	s.mailTo(ctx, user, "verify", verifyTTL, "Confirm your email address for BrainSpace sync",
+		"someone, hopefully you, created a BrainSpace sync account with this email address. Open this link to confirm the address:", "/verify")
+}
+
+func (s *Server) register(w http.ResponseWriter, r *http.Request) {
+	if !s.cfg.Auth.Local.Registration {
+		s.message(w, http.StatusForbidden, "Not possible", "Creating accounts is switched off on this server.")
+		return
+	}
+	request := s.formRequest(w, r)
+	if request == nil {
+		return
+	}
+	name, email, password := store.CleanName(r.PostFormValue("username")), store.CleanName(r.PostFormValue("email")), r.PostFormValue("password")
+	again := func(status int, message string) {
+		s.page(w, status, "register", pageData{Title: "Create an account", Request: request.ID, Name: name, Email: email, Error: message})
+	}
+	switch {
+	case !validEmail(email):
+		again(http.StatusBadRequest, "Enter your email address. It signs you in and lets you set a new password.")
+		return
+	case !ValidName(name) || strings.Contains(name, "@"):
+		again(http.StatusBadRequest, "A user name has 2 to 63 letters, digits, dots, dashes or underscores.")
+		return
+	case len(password) < 10:
+		again(http.StatusBadRequest, "The password needs at least 10 characters.")
+		return
+	case password != r.PostFormValue("repeat"):
+		again(http.StatusBadRequest, "The two passwords differ.")
+		return
+	}
+	if _, err := s.store.UserByEmail(r.Context(), email); err == nil {
+		// not told apart from success where mail can be sent: the page must not reveal who has an account
+		if s.mail != nil {
+			s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID, Name: email,
+				Info: "Check your mail: we sent a link to " + email + ". Open it, then sign in here."})
+			return
+		}
+		again(http.StatusConflict, "There is an account with this email address already.")
+		return
+	}
+	user, err := s.store.CreateUser(r.Context(), name, email, HashPassword(password))
+	if errors.Is(err, store.ErrConflict) {
+		again(http.StatusConflict, "That user name is taken.")
+		return
+	}
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	if s.mail == nil {
+		// a server that cannot send mail takes the address as given
+		s.finish(w, r, request, user)
+		return
+	}
+	s.sendVerification(r.Context(), user)
+	s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID, Name: email, Unverified: true,
+		Info: "Check your mail: we sent a link to " + email + ". Open it, then sign in here."})
+}
+
+// resendVerification sends the confirmation link again to an account that has not confirmed its address.
+func (s *Server) resendVerification(w http.ResponseWriter, r *http.Request) {
+	request := s.formRequest(w, r)
+	if request == nil {
+		return
+	}
+	login := store.CleanName(r.PostFormValue("login"))
+	if user, err := s.store.UserByLogin(r.Context(), login); err == nil && !user.EmailVerified && user.PasswordHash != "" {
+		s.sendVerification(r.Context(), user)
+	}
+	s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID, Name: login, Unverified: true,
+		Info: "If the account still needs it, the link is on its way. It can take a minute; look in the spam folder too."})
+}
+
+// verify is the link from the confirmation mail. It is usually opened in the browser, not in the app's window.
+func (s *Server) verify(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.store.ConfirmEmail(r.Context(), hashToken(r.URL.Query().Get("token"))); err != nil {
+		s.messageBack(w, r, http.StatusBadRequest, "This link no longer works", "It was used already or is too old. Sign in from BrainSpace; if your address still needs confirming, you can have a new link sent there.")
+		return
+	}
+	s.messageBack(w, r, http.StatusOK, "Your email address is confirmed", "Go back to BrainSpace and sign in.")
+}
+
+func (s *Server) forgotPage(w http.ResponseWriter, _ *http.Request) {
+	if !s.cfg.Auth.Local.Enabled || s.mail == nil {
+		s.message(w, http.StatusNotFound, "Not possible", "This server cannot send mail. Ask its administrator to set a new password for you.")
+		return
+	}
+	s.page(w, http.StatusOK, "forgot", pageData{Title: "Forgot your password?"})
+}
+
+func (s *Server) forgot(w http.ResponseWriter, r *http.Request) {
+	if !s.cfg.Auth.Local.Enabled || s.mail == nil {
+		s.forgotPage(w, r)
+		return
+	}
+	email := store.CleanName(r.PostFormValue("email"))
+	if !validEmail(email) {
+		s.page(w, http.StatusBadRequest, "forgot", pageData{Title: "Forgot your password?", Email: email, Error: "Enter the email address of your account."})
+		return
+	}
+	if user, err := s.store.UserByEmail(r.Context(), email); err == nil && !user.Disabled {
+		s.mailTo(r.Context(), user, "reset", resetTTL, "Set a new password for BrainSpace sync",
+			"someone, hopefully you, asked to set a new password for your BrainSpace sync account. This link works for an hour:", "/reset")
+	}
+	// the same whether or not there is such an account
+	s.messageBack(w, r, http.StatusOK, "Check your mail", "If there is an account with "+email+", we sent a link to set a new password. It works for an hour; look in the spam folder too.")
+}
+
+func (s *Server) resetPage(w http.ResponseWriter, r *http.Request) {
+	token := r.URL.Query().Get("token")
+	user, err := s.store.MailTokenUser(r.Context(), hashToken(token), "reset")
+	if err != nil {
+		s.messageBack(w, r, http.StatusBadRequest, "This link no longer works", "It was used already or is older than an hour. Ask for a new one on the sign-in page.")
+		return
+	}
+	s.page(w, http.StatusOK, "reset", pageData{Title: "Set a new password", Token: token, Name: user.Name})
+}
+
+func (s *Server) reset(w http.ResponseWriter, r *http.Request) {
+	token, password := r.PostFormValue("token"), r.PostFormValue("password")
+	user, err := s.store.MailTokenUser(r.Context(), hashToken(token), "reset")
+	if err != nil {
+		s.messageBack(w, r, http.StatusBadRequest, "This link no longer works", "It was used already or is older than an hour. Ask for a new one on the sign-in page.")
+		return
+	}
+	again := func(message string) {
+		s.page(w, http.StatusBadRequest, "reset", pageData{Title: "Set a new password", Token: token, Name: user.Name, Error: message})
+	}
+	if len(password) < 10 {
+		again("The password needs at least 10 characters.")
+		return
+	}
+	if password != r.PostFormValue("repeat") {
+		again("The two passwords differ.")
+		return
+	}
+	if _, err := s.store.ResetPassword(r.Context(), hashToken(token), HashPassword(password)); err != nil {
+		s.failStore(w, err)
+		return
+	}
+	s.failures.Delete(user.Name)
+	s.failures.Delete(user.Email)
+	s.messageBack(w, r, http.StatusOK, "Your password is changed", "Your devices were signed out. Go back to BrainSpace and sign in with the new password. Your sync password is still the same.")
+}
+
+// --- OpenID Connect ---
+
+type oidcProvider struct {
+	config   config.OIDCProvider
+	oauth    oauth2.Config
+	verifier *oidc.IDTokenVerifier
+}
+
+func (s *Server) setupOIDC(ctx context.Context) error {
+	s.oidc = map[string]*oidcProvider{}
+	for _, p := range s.cfg.Auth.OIDC.Providers {
+		provider, err := oidc.NewProvider(ctx, p.Issuer)
+		if err != nil {
+			return fmt.Errorf("OIDC provider %s: %w", p.ID, err)
+		}
+		s.oidc[p.ID] = &oidcProvider{
+			config: p,
+			oauth: oauth2.Config{
+				ClientID: p.ClientID, ClientSecret: p.ClientSecret, Endpoint: provider.Endpoint(), Scopes: p.Scopes,
+				RedirectURL: s.cfg.PublicURL + "/oidc/" + p.ID + "/callback",
+			},
+			verifier: provider.Verifier(&oidc.Config{ClientID: p.ClientID}),
+		}
+	}
+	return nil
+}
+
+func (s *Server) oidcStart(w http.ResponseWriter, r *http.Request) {
+	provider, ok := s.oidc[r.PathValue("provider")]
+	request, err := s.pending(r)
+	if !ok || err != nil {
+		s.expired(w)
+		return
+	}
+	nonce := randomToken()
+	if err := s.store.SetAuthProvider(r.Context(), request.ID, provider.config.ID, nonce); err != nil {
+		s.failStore(w, err)
+		return
+	}
+	// the state is the sign-in's id, which this window also holds in its cookie
+	http.Redirect(w, r, provider.oauth.AuthCodeURL(request.ID, oidc.Nonce(nonce)), http.StatusSeeOther)
+}
+
+func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
+	provider, ok := s.oidc[r.PathValue("provider")]
+	request, err := s.pending(r)
+	if !ok || err != nil || request.Provider != provider.config.ID || subtle.ConstantTimeCompare([]byte(request.ID), []byte(r.URL.Query().Get("state"))) != 1 {
+		s.expired(w)
+		return
+	}
+	refused := func(why string) {
+		s.log.Warn("OIDC sign-in failed", "provider", provider.config.ID, "reason", why)
+		s.message(w, http.StatusUnauthorized, "Signing in did not work", "The sign-in through "+provider.config.Name+" failed. Close this window and try again from BrainSpace.")
+	}
+	if problem := r.URL.Query().Get("error"); problem != "" {
+		refused(problem)
+		return
+	}
+	token, err := provider.oauth.Exchange(r.Context(), r.URL.Query().Get("code"))
+	if err != nil {
+		refused(err.Error())
+		return
+	}
+	raw, _ := token.Extra("id_token").(string)
+	idToken, err := provider.verifier.Verify(r.Context(), raw)
+	if err != nil || subtle.ConstantTimeCompare([]byte(idToken.Nonce), []byte(request.Nonce)) != 1 {
+		refused("the identity token is not valid")
+		return
+	}
+	var claims struct {
+		Email    string `json:"email"`
+		Username string `json:"preferred_username"`
+	}
+	_ = idToken.Claims(&claims)
+
+	user, err := s.store.UserByIdentity(r.Context(), idToken.Issuer, idToken.Subject)
+	if errors.Is(err, store.ErrNotFound) {
+		if !provider.config.CreatesUsers() {
+			s.message(w, http.StatusForbidden, "No account", "You have no account on this server. Ask its administrator.")
+			return
+		}
+		name := store.CleanName(claims.Username)
+		if !ValidName(name) {
+			name, _, _ = strings.Cut(store.CleanName(claims.Email), "@")
+		}
+		if !ValidName(name) {
+			name = "user"
+		}
+		user, err = s.store.CreateIdentityUser(r.Context(), idToken.Issuer, idToken.Subject, name, claims.Email)
+	}
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	if user.Disabled {
+		s.message(w, http.StatusForbidden, "Account blocked", "This account is blocked. Ask the server's administrator.")
+		return
+	}
+	s.finish(w, r, request, user)
+}
+
+// --- tokens ---
+
+type tokenResponse struct {
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	TokenType    string `json:"token_type"`
+	ExpiresIn    int    `json:"expires_in"`
+}
+
+func (s *Server) issue(w http.ResponseWriter, r *http.Request, userID int64, session string) {
+	response := tokenResponse{AccessToken: randomToken(), RefreshToken: randomToken(), TokenType: "Bearer", ExpiresIn: int(accessTTL.Seconds())}
+	if err := s.store.AddToken(r.Context(), hashToken(response.AccessToken), userID, "access", session, accessTTL); err != nil {
+		s.failStore(w, err)
+		return
+	}
+	if err := s.store.AddToken(r.Context(), hashToken(response.RefreshToken), userID, "refresh", session, refreshTTL); err != nil {
+		s.failStore(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+func oauthError(w http.ResponseWriter, code string) {
+	writeJSON(w, http.StatusBadRequest, map[string]string{"error": code})
+}
+
+func (s *Server) token(w http.ResponseWriter, r *http.Request) {
+	switch r.PostFormValue("grant_type") {
+	case "authorization_code":
+		request, err := s.store.TakeAuthCode(r.Context(), hashToken(r.PostFormValue("code")))
+		if err != nil {
+			oauthError(w, "invalid_grant")
+			return
+		}
+		sum := sha256.Sum256([]byte(r.PostFormValue("code_verifier")))
+		challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+		if subtle.ConstantTimeCompare([]byte(challenge), []byte(request.Challenge)) != 1 || r.PostFormValue("redirect_uri") != request.RedirectURI {
+			oauthError(w, "invalid_grant")
+			return
+		}
+		s.issue(w, r, request.UserID, randomToken())
+	case "refresh_token":
+		hash := hashToken(r.PostFormValue("refresh_token"))
+		user, session, err := s.store.TokenUser(r.Context(), hash, "refresh")
+		if err != nil {
+			oauthError(w, "invalid_grant")
+			return
+		}
+		// a refresh token works once: the app gets a new one with the new access token
+		if ok, err := s.store.DeleteToken(r.Context(), hash); err != nil || !ok {
+			oauthError(w, "invalid_grant")
+			return
+		}
+		s.issue(w, r, user.ID, session)
+	default:
+		oauthError(w, "unsupported_grant_type")
+	}
+}
+
+func (s *Server) logout(w http.ResponseWriter, r *http.Request, _ *store.User) {
+	session, _ := r.Context().Value(sessionKey{}).(string)
+	if err := s.store.DeleteSession(r.Context(), session); err != nil {
+		s.failStore(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

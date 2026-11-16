@@ -1,0 +1,24 @@
+# Adds Postgres to docker-compose.yml: the accounts and documents go there, images stay in the data volume.
+# Set DB_PASSWORD in .env.
+services:
+  server:
+    environment:
+      DATABASE_URL: postgres://brainspace:${DB_PASSWORD:?set DB_PASSWORD in .env}@db:5432/brainspace?sslmode=disable
+    depends_on:
+      db:
+        condition: service_healthy
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: brainspace
+      POSTGRES_USER: brainspace
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U brainspace"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+volumes:
+  db:

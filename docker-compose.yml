@@ -1,0 +1,25 @@
+# BrainSpace's sync server with its built-in database (SQLite): one container, one volume.
+#
+#   cp .env.example .env        and set PUBLIC_URL
+#   docker compose up -d
+#   docker compose exec server brainspace-sync user add <name>
+#
+# For Postgres instead: docker compose -f docker-compose.yml -f docker-compose.postgres.yml up -d
+# See docs/self-hosting.md for HTTPS, OpenID Connect, backups and updates.
+services:
+  server:
+    image: brainspace-sync
+    build: .
+    env_file: .env
+    environment:
+      DATA_DIR: /data
+    ports:
+      - "${PORT:-8080}:${PORT:-8080}"
+    volumes:
+      - data:/data
+      # who may sign in: ./config/config.yaml (see config.example.yaml). Without the file: accounts with
+      # passwords, added by you
+      - ./config:/config:ro
+    restart: unless-stopped
+volumes:
+  data:
