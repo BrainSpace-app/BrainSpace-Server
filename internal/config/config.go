@@ -11,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -65,6 +66,8 @@ type Config struct {
 	MaxUploadBytes int64
 	// QuotaBytes limits what one user's documents may hold; 0 for no limit.
 	QuotaBytes int64
+	// SessionLifetime is how long a sign-in lasts however often its tokens are renewed; 0 for no end.
+	SessionLifetime time.Duration
 	// RateLimit is how many requests one address may send to the sign-in routes per minute; 0 for no limit.
 	RateLimit int
 	// TrustedProxies are the reverse proxies whose X-Forwarded-For names the client's address.
@@ -142,6 +145,11 @@ func Load() (*Config, error) {
 	if c.QuotaBytes, err = envBytes("QUOTA_MB", 2048<<20); err != nil {
 		return nil, err
 	}
+	days, err := strconv.Atoi(env("SESSION_MAX_DAYS", "365"))
+	if err != nil || days < 0 {
+		return nil, fmt.Errorf("SESSION_MAX_DAYS must be a number of days, not %q", os.Getenv("SESSION_MAX_DAYS"))
+	}
+	c.SessionLifetime = time.Duration(days) * 24 * time.Hour
 	if c.RateLimit, err = strconv.Atoi(env("RATE_LIMIT", "30")); err != nil || c.RateLimit < 0 {
 		return nil, fmt.Errorf("RATE_LIMIT must be a number of requests per minute, not %q", os.Getenv("RATE_LIMIT"))
 	}

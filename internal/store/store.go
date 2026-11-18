@@ -256,6 +256,15 @@ UPDATE users SET email = '' WHERE email <> '' AND EXISTS (
     AND ((o.password_hash <> '' AND users.password_hash = '') OR ((o.password_hash <> '') = (users.password_hash <> '') AND o.id < users.id))
 );
 CREATE UNIQUE INDEX users_email ON users (lower(email)) WHERE email <> '';
+`, `
+-- a used refresh token is kept until it expires, so its reuse can end the session
+ALTER TABLE tokens ADD COLUMN used_at BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE tokens ADD COLUMN regranted INTEGER NOT NULL DEFAULT 0;
+-- the hash of the refresh token whose use issued this one
+ALTER TABLE tokens ADD COLUMN parent TEXT NOT NULL DEFAULT '';
+-- when the sign-in ends however often it is renewed, 0 for one from before this was kept
+ALTER TABLE tokens ADD COLUMN session_ends BIGINT NOT NULL DEFAULT 0;
+CREATE INDEX tokens_parent ON tokens (parent);
 `}
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -578,19 +587,103 @@ func (s *Store) TakeAuthCode(ctx context.Context, codeHash string) (*AuthRequest
 	return out, err
 }
 
-// AddToken stores a token by its hash.
-func (s *Store) AddToken(ctx context.Context, hash string, userID int64, kind, session string, ttl time.Duration) error {
+// NewToken is a token to store: its hash, kind (access or refresh) and how long it works.
+type NewToken struct {
+	Hash string
+	Kind string
+	TTL  time.Duration
+}
+
+// Grant is what tokens are issued for: a sign-in (session) of a user, which ends at SessionEnds however often it is
+// renewed, and the refresh token whose use issued them, if any.
+type Grant struct {
+	UserID      int64
+	Session     string
+	SessionEnds time.Time
+	Parent      string
+}
+
+// AddTokens stores tokens of a grant by their hashes; none works past the end of the session.
+func (s *Store) AddTokens(ctx context.Context, grant Grant, tokens ...NewToken) error {
 	_, _ = s.exec(ctx, s.db, `DELETE FROM tokens WHERE expires_at < ?`, now())
-	_, err := s.exec(ctx, s.db, `INSERT INTO tokens (hash, user_id, kind, session, expires_at) VALUES (?, ?, ?, ?, ?)`,
-		hash, userID, kind, session, time.Now().Add(ttl).UnixMilli())
-	return err
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		for _, t := range tokens {
+			expires := time.Now().Add(t.TTL)
+			if expires.After(grant.SessionEnds) {
+				expires = grant.SessionEnds
+			}
+			if _, err := s.exec(ctx, tx, `INSERT INTO tokens (hash, user_id, kind, session, parent, session_ends, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				t.Hash, grant.UserID, t.Kind, grant.Session, grant.Parent, grant.SessionEnds.UnixMilli(), expires.UnixMilli()); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// ErrReused is returned for a refresh token that was used before: the session it belongs to has been ended.
+var ErrReused = errors.New("the refresh token was used before")
+
+// UseRefreshToken takes a refresh token and returns the grant to issue the next tokens for. A token works once;
+// within grace after that it works one more time, in place of the tokens its first use issued (whose answer may
+// not have arrived). Any other reuse means someone else has a copy: it ends the session and returns ErrReused.
+// sessionEnds is the end of a session that has none noted yet.
+func (s *Store) UseRefreshToken(ctx context.Context, hash string, grace time.Duration, sessionEnds time.Time) (*Grant, error) {
+	var grant *Grant
+	reused := ""
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		var userID, usedAt, ends int64
+		var session string
+		var regranted int
+		query := `SELECT user_id, session, used_at, regranted, session_ends FROM tokens WHERE hash = ? AND kind = 'refresh' AND expires_at >= ?`
+		if s.postgres {
+			// two uses at once: the second waits and sees the first
+			query += ` FOR UPDATE`
+		}
+		err := s.row(ctx, tx, query, hash, now()).Scan(&userID, &session, &usedAt, &regranted, &ends)
+		if err != nil {
+			return notFound(err)
+		}
+		switch {
+		case usedAt == 0:
+			if _, err := s.exec(ctx, tx, `UPDATE tokens SET used_at = ? WHERE hash = ?`, now(), hash); err != nil {
+				return err
+			}
+		case regranted == 0 && now()-usedAt <= grace.Milliseconds():
+			if _, err := s.exec(ctx, tx, `DELETE FROM tokens WHERE parent = ?`, hash); err != nil {
+				return err
+			}
+			if _, err := s.exec(ctx, tx, `UPDATE tokens SET regranted = 1 WHERE hash = ?`, hash); err != nil {
+				return err
+			}
+		default:
+			reused = session
+			_, err := s.exec(ctx, tx, `DELETE FROM tokens WHERE session = ?`, session)
+			return err
+		}
+		grant = &Grant{UserID: userID, Session: session, SessionEnds: sessionEnds, Parent: hash}
+		if ends != 0 {
+			grant.SessionEnds = time.UnixMilli(ends)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if reused != "" {
+		return nil, ErrReused
+	}
+	if u, err := s.User(ctx, grant.UserID); err != nil || u.Disabled {
+		return nil, ErrNotFound
+	}
+	return grant, nil
 }
 
 // TokenUser returns the account and session of a valid token of the kind.
 func (s *Store) TokenUser(ctx context.Context, hash, kind string) (*User, string, error) {
 	var userID int64
 	var session string
-	err := s.row(ctx, s.db, `SELECT user_id, session FROM tokens WHERE hash = ? AND kind = ? AND expires_at >= ?`, hash, kind, now()).Scan(&userID, &session)
+	err := s.row(ctx, s.db, `SELECT user_id, session FROM tokens WHERE hash = ? AND kind = ? AND used_at = 0 AND expires_at >= ?`, hash, kind, now()).Scan(&userID, &session)
 	if err != nil {
 		return nil, "", notFound(err)
 	}
@@ -602,12 +695,6 @@ func (s *Store) TokenUser(ctx context.Context, hash, kind string) (*User, string
 		return nil, "", ErrNotFound
 	}
 	return u, session, nil
-}
-
-// DeleteToken removes one token; whether it was there.
-func (s *Store) DeleteToken(ctx context.Context, hash string) (bool, error) {
-	n, err := s.exec(ctx, s.db, `DELETE FROM tokens WHERE hash = ?`, hash)
-	return n > 0, err
 }
 
 // DeleteSession removes all tokens of a sign-in.

@@ -316,9 +316,9 @@ func TestSignInWithPassword(t *testing.T) {
 			if status != 200 || fresh.AccessToken == ada.access {
 				t.Fatalf("refresh: %d", status)
 			}
-			if _, status := f.tokens(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {ada.refresh}}); status != 400 {
-				t.Fatalf("a refresh token used twice: %d", status)
-			}
+			ada.access = fresh.AccessToken
+			ada.refresh = fresh.RefreshToken
+			ada.expect(200, "GET", "/me", nil)
 			// signing out ends every token of that sign-in
 			ada.expect(204, "POST", "/logout", nil)
 			ada.expect(401, "GET", "/me", nil)

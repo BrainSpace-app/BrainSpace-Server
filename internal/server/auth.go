@@ -38,7 +38,9 @@ const (
 	codeTTL        = time.Minute
 	accessTTL      = time.Hour
 	refreshTTL     = 90 * 24 * time.Hour
-	authCookie     = "bs_auth"
+	// refreshGrace is how long a used refresh token still works once more, for an app whose answer got lost
+	refreshGrace = 30 * time.Second
+	authCookie   = "bs_auth"
 )
 
 // --- passwords ---
@@ -741,16 +743,24 @@ type tokenResponse struct {
 	ExpiresIn    int    `json:"expires_in"`
 }
 
-func (s *Server) issue(w http.ResponseWriter, r *http.Request, userID int64, session string) {
-	response := tokenResponse{AccessToken: randomToken(), RefreshToken: randomToken(), TokenType: "Bearer", ExpiresIn: int(accessTTL.Seconds())}
-	if err := s.store.AddToken(r.Context(), hashToken(response.AccessToken), userID, "access", session, accessTTL); err != nil {
+// sessionEnds is when a sign-in that starts now ends, however often its tokens are renewed.
+func (s *Server) sessionEnds() time.Time {
+	if s.cfg.SessionLifetime <= 0 {
+		return time.Now().AddDate(100, 0, 0)
+	}
+	return time.Now().Add(s.cfg.SessionLifetime)
+}
+
+func (s *Server) issue(w http.ResponseWriter, r *http.Request, grant store.Grant) {
+	response := tokenResponse{AccessToken: randomToken(), RefreshToken: randomToken(), TokenType: "Bearer"}
+	err := s.store.AddTokens(r.Context(), grant,
+		store.NewToken{Hash: hashToken(response.AccessToken), Kind: "access", TTL: accessTTL},
+		store.NewToken{Hash: hashToken(response.RefreshToken), Kind: "refresh", TTL: refreshTTL})
+	if err != nil {
 		s.failStore(w, err)
 		return
 	}
-	if err := s.store.AddToken(r.Context(), hashToken(response.RefreshToken), userID, "refresh", session, refreshTTL); err != nil {
-		s.failStore(w, err)
-		return
-	}
+	response.ExpiresIn = int(min(accessTTL, time.Until(grant.SessionEnds)).Seconds())
 	writeJSON(w, http.StatusOK, response)
 }
 
@@ -772,20 +782,19 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 			oauthError(w, "invalid_grant")
 			return
 		}
-		s.issue(w, r, request.UserID, randomToken())
+		s.issue(w, r, store.Grant{UserID: request.UserID, Session: randomToken(), SessionEnds: s.sessionEnds()})
 	case "refresh_token":
-		hash := hashToken(r.PostFormValue("refresh_token"))
-		user, session, err := s.store.TokenUser(r.Context(), hash, "refresh")
+		// a refresh token works once: the app gets a new one with the new access token
+		grant, err := s.store.UseRefreshToken(r.Context(), hashToken(r.PostFormValue("refresh_token")), refreshGrace, s.sessionEnds())
+		if errors.Is(err, store.ErrReused) {
+			s.log.Warn("a used refresh token came again: its sign-in was ended")
+		}
 		if err != nil {
 			oauthError(w, "invalid_grant")
 			return
 		}
-		// a refresh token works once: the app gets a new one with the new access token
-		if ok, err := s.store.DeleteToken(r.Context(), hash); err != nil || !ok {
-			oauthError(w, "invalid_grant")
-			return
-		}
-		s.issue(w, r, user.ID, session)
+		s.issue(w, r, *grant)
+
 	default:
 		oauthError(w, "unsupported_grant_type")
 	}

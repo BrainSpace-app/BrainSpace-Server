@@ -39,7 +39,7 @@ components:
       type: object
       properties:
         access_token: { type: string }
-        refresh_token: { type: string, description: Works once; the answer carries the next one. }
+        refresh_token: { type: string, description: "Works once; the answer carries the next one. Within 30 seconds of its use it works once more, in place of the tokens that use issued (for an answer that got lost). Any other reuse ends the sign-in. A sign-in ends after SESSION_MAX_DAYS (default 365) however often it is renewed." }
         token_type: { type: string, const: Bearer }
         expires_in: { type: integer, description: Seconds the access token is valid. }
     Role:
@@ -90,6 +90,7 @@ paths:
       responses:
         "200": { description: Tokens, content: { application/json: { schema: { $ref: "#/components/schemas/Tokens" } } } }
         "400": { description: "`invalid_grant`: the code or refresh token is wrong, used or too old." }
+        "429": { description: Too many requests from this address; `Retry-After` says when to try again. }
   /api/v1/info:
     get:
       summary: What the server is and how one signs in

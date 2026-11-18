@@ -8,14 +8,15 @@ import (
 func TestTheUniqueAddressMigrationKeepsOneAccountPerAddress(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
+	all := migrations
+	defer func() { migrations = all }()
+	// the schema before addresses were unique, with accounts that share one
+	migrations = all[:1]
 	s, err := Open(ctx, "", dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// back to the schema before addresses were unique, with accounts that share one
 	for _, statement := range []string{
-		`DROP INDEX users_email`,
-		`DELETE FROM schema_version WHERE version > 1`,
 		`INSERT INTO users (name, email, password_hash, created_at) VALUES ('oidc', 'ada@example.org', '', 1)`,
 		`INSERT INTO users (name, email, password_hash, created_at) VALUES ('ada', ' Ada@Example.org', 'hash', 2)`,
 		`INSERT INTO users (name, email, password_hash, created_at) VALUES ('later', 'ada@example.org', 'hash', 3)`,
@@ -26,6 +27,7 @@ func TestTheUniqueAddressMigrationKeepsOneAccountPerAddress(t *testing.T) {
 		}
 	}
 	s.Close()
+	migrations = all
 	if s, err = Open(ctx, "", dir); err != nil {
 		t.Fatal(err)
 	}
