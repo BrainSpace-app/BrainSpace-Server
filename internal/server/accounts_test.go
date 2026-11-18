@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -111,5 +112,51 @@ func TestOIDCKeepsVerifiedAddressesOnly(t *testing.T) {
 		if !strings.Contains(string(me), `"email":"`+c.want+`"`) {
 			t.Errorf("email_verified %v: %s", c.verified, me)
 		}
+	}
+}
+
+func TestProviderAllowLists(t *testing.T) {
+	groups := func(names ...string) map[string]any { return map[string]any{"groups": names} }
+	brainspace := &config.Claim{Name: "groups", Value: "brainspace"}
+	cases := []struct {
+		name     string
+		email    string
+		verified any
+		extra    map[string]any
+		domains  []string
+		claim    *config.Claim
+		want     int
+	}{
+		{"an allowed domain", "grace@example.org", true, nil, []string{"example.org"}, nil, 303},
+		{"another domain", "grace@elsewhere.org", true, nil, []string{"example.org"}, nil, 403},
+		{"a subdomain is another domain", "grace@evil.example.org", true, nil, []string{"example.org"}, nil, 403},
+		{"an address the provider did not verify", "grace@example.org", false, nil, []string{"example.org"}, nil, 403},
+		{"a group the claim lists", "grace@example.org", true, groups("staff", "brainspace"), nil, brainspace, 303},
+		{"a claim of that value", "", nil, map[string]any{"groups": "brainspace"}, nil, brainspace, 303},
+		{"groups without it", "grace@example.org", true, groups("staff"), nil, brainspace, 403},
+		{"no such claim", "grace@example.org", true, nil, nil, brainspace, 403},
+		{"both, one missing", "grace@example.org", true, nil, []string{"example.org"}, brainspace, 403},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			idp := newIssuer(t)
+			idp.email, idp.verified, idp.extra = c.email, c.verified, c.extra
+			f := start(t, "", withProvider(idp, func(p *config.OIDCProvider) {
+				p.AllowedDomains = c.domains
+				p.RequiredClaim = c.claim
+			}))
+			res, _ := f.throughProvider("idp")
+			body, _ := io.ReadAll(res.Body)
+			res.Body.Close()
+			if res.StatusCode != c.want {
+				t.Fatalf("%d, want %d", res.StatusCode, c.want)
+			}
+			if c.want == 403 && !strings.Contains(string(body), "may not use this server") {
+				t.Fatalf("the refusal:\n%s", body)
+			}
+			if _, err := f.store.UserByName(context.Background(), "grace"); (err == nil) != (c.want == 303) {
+				t.Fatalf("an account: %v", err)
+			}
+		})
 	}
 }

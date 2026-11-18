@@ -28,8 +28,19 @@ type OIDCProvider struct {
 	ClientSecretEnv string   `yaml:"client_secret_env"`
 	ClientSecret    string   `yaml:"client_secret"`
 	Scopes          []string `yaml:"scopes"`
-	// CreateUsers makes an account for someone who signs in for the first time. Default true.
+	// CreateUsers makes an account for someone who signs in for the first time. Default false: only identities that
+	// have an account here already sign in.
 	CreateUsers *bool `yaml:"create_users"`
+	// AllowedDomains, when set, lets only people with a verified email address in one of the domains sign in.
+	AllowedDomains []string `yaml:"allowed_domains"`
+	// RequiredClaim, when set, lets only people whose identity token has the claim with the value sign in.
+	RequiredClaim *Claim `yaml:"required_claim"`
+}
+
+// Claim is a claim of an identity token and the value it must have; for a list (like groups), one of its items.
+type Claim struct {
+	Name  string `yaml:"name"`
+	Value string `yaml:"value"`
 }
 
 // Auth says how users may sign in.
@@ -224,6 +235,15 @@ func (c *Config) validate() error {
 		if len(p.Scopes) == 0 {
 			p.Scopes = []string{"openid", "email", "profile"}
 		}
+		for j, domain := range p.AllowedDomains {
+			p.AllowedDomains[j] = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(domain), "@"))
+			if p.AllowedDomains[j] == "" || strings.Contains(p.AllowedDomains[j], "@") {
+				return fmt.Errorf("auth.oidc.providers[%s]: allowed_domains must be domains like example.org, not %q", p.ID, domain)
+			}
+		}
+		if c := p.RequiredClaim; c != nil && (c.Name == "" || c.Value == "") {
+			return fmt.Errorf("auth.oidc.providers[%s]: required_claim needs a name and a value", p.ID)
+		}
 	}
 	if !c.Auth.Local.Enabled && len(c.Auth.OIDC.Providers) == 0 {
 		return errors.New("nobody could sign in: enable auth.local or auth.oidc with at least one provider")
@@ -235,4 +255,4 @@ func (c *Config) validate() error {
 }
 
 // CreatesUsers tells whether a first sign-in through the provider makes an account.
-func (p OIDCProvider) CreatesUsers() bool { return p.CreateUsers == nil || *p.CreateUsers }
+func (p OIDCProvider) CreatesUsers() bool { return p.CreateUsers != nil && *p.CreateUsers }

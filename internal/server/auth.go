@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -696,10 +697,19 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		EmailVerified json.RawMessage `json:"email_verified"`
 		Username      string          `json:"preferred_username"`
 	}
-	_ = idToken.Claims(&claims)
+	var all map[string]any
+	if err := idToken.Claims(&claims); err != nil || idToken.Claims(&all) != nil {
+		refused("the identity token's claims cannot be read")
+		return
+	}
 	// an address the provider has not checked could be anyone's
 	if !verifiedClaim(claims.EmailVerified) {
 		claims.Email = ""
+	}
+	if why := allowed(provider.config, store.CleanName(claims.Email), all); why != "" {
+		s.log.Warn("OIDC sign-in not allowed", "provider", provider.config.ID, "subject", idToken.Subject, "reason", why)
+		s.message(w, http.StatusForbidden, "Not allowed", "Your "+provider.config.Name+" account may not use this server. Ask its administrator.")
+		return
 	}
 
 	user, err := s.store.UserByIdentity(r.Context(), idToken.Issuer, idToken.Subject)
@@ -726,6 +736,38 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.finish(w, r, request, user)
+}
+
+// allowed tells why the provider's allow list refuses someone, or is empty when it lets them in. email is their
+// verified address, or empty.
+func allowed(p config.OIDCProvider, email string, claims map[string]any) string {
+	if len(p.AllowedDomains) > 0 {
+		_, domain, _ := strings.Cut(email, "@")
+		if domain == "" || !slices.Contains(p.AllowedDomains, domain) {
+			return "no verified address in an allowed domain"
+		}
+	}
+	if c := p.RequiredClaim; c != nil && !claimHas(claims[c.Name], c.Value) {
+		return "the claim " + c.Name + " lacks the required value"
+	}
+	return ""
+}
+
+// claimHas tells whether a claim is the value, or a list that holds it.
+func claimHas(claim any, value string) bool {
+	switch v := claim.(type) {
+	case string:
+		return v == value
+	case bool, float64:
+		return fmt.Sprint(v) == value
+	case []any:
+		for _, item := range v {
+			if claimHas(item, value) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // verifiedClaim tells whether email_verified is true; some providers send it as the string "true".

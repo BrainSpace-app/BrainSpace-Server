@@ -410,7 +410,9 @@ type issuer struct {
 	subject, username, email string
 	// email_verified in the identity token: true, false, "true", or nil for none
 	verified any
-	nonce    string
+	// more claims in the identity token
+	extra map[string]any
+	nonce string
 }
 
 func newIssuer(t *testing.T) *issuer {
@@ -438,8 +440,12 @@ func newIssuer(t *testing.T) *issuer {
 	})
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
 		header := b64([]byte(`{"alg":"RS256","kid":"k1"}`))
-		claims, _ := json.Marshal(map[string]any{"iss": i.server.URL, "sub": i.subject, "aud": "brainspace", "exp": time.Now().Add(time.Hour).Unix(),
-			"iat": time.Now().Unix(), "nonce": i.nonce, "preferred_username": i.username, "email": i.email, "email_verified": i.verified})
+		fields := map[string]any{"iss": i.server.URL, "sub": i.subject, "aud": "brainspace", "exp": time.Now().Add(time.Hour).Unix(),
+			"iat": time.Now().Unix(), "nonce": i.nonce, "preferred_username": i.username, "email": i.email, "email_verified": i.verified}
+		for name, value := range i.extra {
+			fields[name] = value
+		}
+		claims, _ := json.Marshal(fields)
 		signed := header + "." + b64(claims)
 		sum := sha256.Sum256([]byte(signed))
 		signature, _ := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, sum[:])
@@ -457,10 +463,10 @@ func TestSignInThroughOIDC(t *testing.T) {
 			other := newIssuer(t)
 			f := start(t, database, func(c *config.Config) {
 				c.Auth.OIDC.Enabled = true
-				no := false
+				yes := true
 				c.Auth.OIDC.Providers = []config.OIDCProvider{
-					{ID: "idp", Name: "Company", Issuer: idp.server.URL, ClientID: "brainspace", ClientSecret: "secret", Scopes: []string{"openid"}},
-					{ID: "closed", Name: "Members only", Issuer: other.server.URL, ClientID: "brainspace", ClientSecret: "secret", Scopes: []string{"openid"}, CreateUsers: &no},
+					{ID: "idp", Name: "Company", Issuer: idp.server.URL, ClientID: "brainspace", ClientSecret: "secret", Scopes: []string{"openid"}, CreateUsers: &yes},
+					{ID: "closed", Name: "Members only", Issuer: other.server.URL, ClientID: "brainspace", ClientSecret: "secret", Scopes: []string{"openid"}},
 				}
 			})
 			f.addUser("grace", "a local account of that name")

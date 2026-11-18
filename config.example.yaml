@@ -19,5 +19,11 @@ auth:
         client_id: brainspace
         client_secret_env: OIDC_COMPANY_SECRET   # the secret is read from this variable in .env
         scopes: [openid, email, profile]
-        # false: only people who have an account here already can sign in through this provider.
-        create_users: true
+        # true: the first sign-in through this provider makes an account. With a public provider (Google, GitHub, …)
+        # that is anyone with an account there, so limit it with allowed_domains and/or required_claim.
+        # false (the default): only people who have an account here already can sign in through it.
+        create_users: false
+        # Only people with an address the provider has verified in one of these domains may sign in (optional).
+        # allowed_domains: [example.org]
+        # Only people whose identity token has this claim with this value, or a list that holds it (optional).
+        # required_claim: { name: groups, value: brainspace }
