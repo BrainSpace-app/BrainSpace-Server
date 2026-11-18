@@ -9,6 +9,21 @@ import (
 	"github.com/BrainSpace-app/BrainSpace/server/internal/config"
 )
 
+func TestTokensOnlyForTheApp(t *testing.T) {
+	f := start(t, "", nil)
+	f.addUser("ada", "correct horse battery")
+	ada := f.signIn("ada", "correct horse battery")
+	for _, client := range []string{"", "someone-else"} {
+		res, status := f.tokens(url.Values{"client_id": {client}, "grant_type": {"refresh_token"}, "refresh_token": {ada.refresh}})
+		if status != 400 || res.AccessToken != "" {
+			t.Fatalf("client %q: %d", client, status)
+		}
+	}
+	if _, status := f.refresh(ada.refresh); status != 200 {
+		t.Fatalf("the app after the refused clients: %d", status)
+	}
+}
+
 func (f *fixture) refresh(token string) (tokenResponse, int) {
 	f.t.Helper()
 	return f.tokens(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {token}})

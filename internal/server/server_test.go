@@ -175,7 +175,7 @@ func (f *fixture) authorize() (*http.Client, string, string) {
 	f.t.Helper()
 	verifier := randomToken()
 	sum := sha256.Sum256([]byte(verifier))
-	query := url.Values{"response_type": {"code"}, "redirect_uri": {redirectURI}, "state": {"xyz"},
+	query := url.Values{"client_id": {"brainspace"}, "response_type": {"code"}, "redirect_uri": {redirectURI}, "state": {"xyz"},
 		"code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "code_challenge_method": {"S256"}}
 	window := browser()
 	res, err := window.Get(f.server.URL + "/authorize?" + query.Encode())
@@ -207,6 +207,9 @@ func (f *fixture) exchange(res *http.Response, verifier string) *session {
 
 func (f *fixture) tokens(form url.Values) (tokenResponse, int) {
 	f.t.Helper()
+	if !form.Has("client_id") {
+		form.Set("client_id", "brainspace")
+	}
 	res, err := http.PostForm(f.server.URL+"/token", form)
 	if err != nil {
 		f.t.Fatal(err)
@@ -336,7 +339,7 @@ func TestSignInWithPassword(t *testing.T) {
 func TestAuthorizeRefusesOtherAddresses(t *testing.T) {
 	f := start(t, "", nil)
 	for _, redirect := range []string{"https://evil.example/callback", "http://192.168.1.5:9/callback", "javascript:alert(1)", ""} {
-		query := url.Values{"response_type": {"code"}, "redirect_uri": {redirect}, "state": {"s"}, "code_challenge": {strings.Repeat("a", 43)}, "code_challenge_method": {"S256"}}
+		query := url.Values{"client_id": {"brainspace"}, "response_type": {"code"}, "redirect_uri": {redirect}, "state": {"s"}, "code_challenge": {strings.Repeat("a", 43)}, "code_challenge_method": {"S256"}}
 		res, _ := http.Get(f.server.URL + "/authorize?" + query.Encode())
 		res.Body.Close()
 		if res.StatusCode != 400 {
@@ -344,10 +347,19 @@ func TestAuthorizeRefusesOtherAddresses(t *testing.T) {
 		}
 	}
 	// and a sign-in without PKCE
-	res, _ := http.Get(f.server.URL + "/authorize?" + url.Values{"response_type": {"code"}, "redirect_uri": {redirectURI}, "state": {"s"}}.Encode())
+	res, _ := http.Get(f.server.URL + "/authorize?" + url.Values{"client_id": {"brainspace"}, "response_type": {"code"}, "redirect_uri": {redirectURI}, "state": {"s"}}.Encode())
 	res.Body.Close()
 	if res.StatusCode != 400 {
 		t.Errorf("without a challenge: %d", res.StatusCode)
+	}
+	// and another client
+	for _, client := range []string{"", "someone-else"} {
+		query := url.Values{"client_id": {client}, "response_type": {"code"}, "redirect_uri": {redirectURI}, "state": {"s"}, "code_challenge": {strings.Repeat("a", 43)}, "code_challenge_method": {"S256"}}
+		res, _ := http.Get(f.server.URL + "/authorize?" + query.Encode())
+		res.Body.Close()
+		if res.StatusCode != 400 {
+			t.Errorf("client %q: %d", client, res.StatusCode)
+		}
 	}
 }
 
@@ -413,6 +425,8 @@ type issuer struct {
 	// more claims in the identity token
 	extra map[string]any
 	nonce string
+	// the PKCE challenge of the last sign-in
+	challenge string
 }
 
 func newIssuer(t *testing.T) *issuer {
@@ -434,11 +448,20 @@ func newIssuer(t *testing.T) *issuer {
 	// the user "signs in" at once and is sent back
 	mux.HandleFunc("/auth", func(w http.ResponseWriter, r *http.Request) {
 		i.nonce = r.URL.Query().Get("nonce")
+		i.challenge = r.URL.Query().Get("code_challenge")
+		if r.URL.Query().Get("code_challenge_method") != "S256" {
+			i.challenge = ""
+		}
 		back, _ := url.Parse(r.URL.Query().Get("redirect_uri"))
 		back.RawQuery = url.Values{"code": {"idp-code"}, "state": {r.URL.Query().Get("state")}}.Encode()
 		http.Redirect(w, r, back.String(), http.StatusFound)
 	})
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		sum := sha256.Sum256([]byte(r.PostFormValue("code_verifier")))
+		if i.challenge == "" || base64.RawURLEncoding.EncodeToString(sum[:]) != i.challenge {
+			writeJSON(w, 400, map[string]string{"error": "invalid_grant"})
+			return
+		}
 		header := b64([]byte(`{"alg":"RS256","kid":"k1"}`))
 		fields := map[string]any{"iss": i.server.URL, "sub": i.subject, "aud": "brainspace", "exp": time.Now().Add(time.Hour).Unix(),
 			"iat": time.Now().Unix(), "nonce": i.nonce, "preferred_username": i.username, "email": i.email, "email_verified": i.verified}
@@ -447,7 +470,7 @@ func newIssuer(t *testing.T) *issuer {
 		}
 		claims, _ := json.Marshal(fields)
 		signed := header + "." + b64(claims)
-		sum := sha256.Sum256([]byte(signed))
+		sum = sha256.Sum256([]byte(signed))
 		signature, _ := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, sum[:])
 		writeJSON(w, 200, map[string]any{"access_token": "at", "token_type": "Bearer", "id_token": signed + "." + b64(signature)})
 	})

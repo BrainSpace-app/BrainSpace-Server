@@ -63,6 +63,7 @@ paths:
       summary: The sign-in page
       security: []
       parameters:
+        - { name: client_id, in: query, required: true, schema: { const: brainspace } }
         - { name: response_type, in: query, required: true, schema: { const: code } }
         - { name: redirect_uri, in: query, required: true, description: "An address on the user's computer (http://127.0.0.1:<port>/…, http://localhost:<port>/…) or brainspace://…", schema: { type: string } }
         - { name: state, in: query, required: true, schema: { type: string } }
@@ -80,8 +81,9 @@ paths:
           application/x-www-form-urlencoded:
             schema:
               type: object
-              required: [grant_type]
+              required: [grant_type, client_id]
               properties:
+                client_id: { const: brainspace }
                 grant_type: { enum: [authorization_code, refresh_token] }
                 code: { type: string }
                 code_verifier: { type: string }
@@ -89,7 +91,7 @@ paths:
                 refresh_token: { type: string }
       responses:
         "200": { description: Tokens, content: { application/json: { schema: { $ref: "#/components/schemas/Tokens" } } } }
-        "400": { description: "`invalid_grant`: the code or refresh token is wrong, used or too old." }
+        "400": { description: "`invalid_grant`: the code or refresh token is wrong, used or too old. `invalid_client`: the client_id is not the app's." }
         "429": { description: Too many requests from this address; `Retry-After` says when to try again. }
   /api/v1/info:
     get:

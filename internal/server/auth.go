@@ -42,6 +42,8 @@ const (
 	// refreshGrace is how long a used refresh token still works once more, for an app whose answer got lost
 	refreshGrace = 30 * time.Second
 	authCookie   = "bs_auth"
+	// appClientID is the client id BrainSpace apps sign in with.
+	appClientID = "brainspace"
 )
 
 // --- passwords ---
@@ -328,7 +330,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 		s.message(w, http.StatusBadRequest, "This sign-in link is not valid", "Start signing in from BrainSpace (Settings › Sync).")
 		return
 	}
-	if q.Get("response_type") != "code" || q.Get("code_challenge_method") != "S256" || len(q.Get("code_challenge")) < 43 || q.Get("state") == "" {
+	if q.Get("client_id") != appClientID || q.Get("response_type") != "code" || q.Get("code_challenge_method") != "S256" || len(q.Get("code_challenge")) < 43 || q.Get("state") == "" {
 		s.message(w, http.StatusBadRequest, "This sign-in link is not valid", "This version of BrainSpace cannot sign in to this server.")
 		return
 	}
@@ -657,13 +659,13 @@ func (s *Server) oidcStart(w http.ResponseWriter, r *http.Request) {
 		s.expired(w)
 		return
 	}
-	nonce := randomToken()
-	if err := s.store.SetAuthProvider(r.Context(), request.ID, provider.config.ID, nonce); err != nil {
+	nonce, verifier := randomToken(), oauth2.GenerateVerifier()
+	if err := s.store.SetAuthProvider(r.Context(), request.ID, provider.config.ID, nonce, verifier); err != nil {
 		s.failStore(w, err)
 		return
 	}
 	// the state is the sign-in's id, which this window also holds in its cookie
-	http.Redirect(w, r, provider.oauth.AuthCodeURL(request.ID, oidc.Nonce(nonce)), http.StatusSeeOther)
+	http.Redirect(w, r, provider.oauth.AuthCodeURL(request.ID, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)), http.StatusSeeOther)
 }
 
 func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
@@ -681,7 +683,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		refused(problem)
 		return
 	}
-	token, err := provider.oauth.Exchange(r.Context(), r.URL.Query().Get("code"))
+	token, err := provider.oauth.Exchange(r.Context(), r.URL.Query().Get("code"), oauth2.VerifierOption(request.ProviderVerifier))
 	if err != nil {
 		refused(err.Error())
 		return
@@ -811,7 +813,12 @@ func oauthError(w http.ResponseWriter, code string) {
 }
 
 func (s *Server) token(w http.ResponseWriter, r *http.Request) {
+	if r.PostFormValue("client_id") != appClientID {
+		oauthError(w, "invalid_client")
+		return
+	}
 	switch r.PostFormValue("grant_type") {
+
 	case "authorization_code":
 		request, err := s.store.TakeAuthCode(r.Context(), hashToken(r.PostFormValue("code")))
 		if err != nil {

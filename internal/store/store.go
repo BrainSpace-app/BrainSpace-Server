@@ -265,6 +265,9 @@ ALTER TABLE tokens ADD COLUMN parent TEXT NOT NULL DEFAULT '';
 -- when the sign-in ends however often it is renewed, 0 for one from before this was kept
 ALTER TABLE tokens ADD COLUMN session_ends BIGINT NOT NULL DEFAULT 0;
 CREATE INDEX tokens_parent ON tokens (parent);
+`, `
+-- the PKCE verifier of the request to the OIDC provider
+ALTER TABLE auth_requests ADD COLUMN provider_verifier TEXT NOT NULL DEFAULT '';
 `}
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -530,7 +533,9 @@ type AuthRequest struct {
 	State       string
 	Provider    string
 	Nonce       string
-	UserID      int64
+	// ProviderVerifier is the PKCE verifier of the request to the provider.
+	ProviderVerifier string
+	UserID           int64
 }
 
 // CreateAuthRequest remembers what an app asked for when it sent the user to sign in.
@@ -541,11 +546,11 @@ func (s *Store) CreateAuthRequest(ctx context.Context, r AuthRequest, ttl time.D
 	return err
 }
 
-const authColumns = `id, redirect_uri, challenge, state, provider, nonce, COALESCE(user_id, 0)`
+const authColumns = `id, redirect_uri, challenge, state, provider, nonce, provider_verifier, COALESCE(user_id, 0)`
 
 func scanAuth(row *sql.Row) (*AuthRequest, error) {
 	var r AuthRequest
-	if err := row.Scan(&r.ID, &r.RedirectURI, &r.Challenge, &r.State, &r.Provider, &r.Nonce, &r.UserID); err != nil {
+	if err := row.Scan(&r.ID, &r.RedirectURI, &r.Challenge, &r.State, &r.Provider, &r.Nonce, &r.ProviderVerifier, &r.UserID); err != nil {
 		return nil, notFound(err)
 	}
 	return &r, nil
@@ -556,9 +561,10 @@ func (s *Store) AuthRequest(ctx context.Context, id string) (*AuthRequest, error
 	return scanAuth(s.row(ctx, s.db, `SELECT `+authColumns+` FROM auth_requests WHERE id = ? AND code_hash = '' AND expires_at >= ?`, id, now()))
 }
 
-// SetAuthProvider notes which provider the user was sent to, and the nonce its token must carry.
-func (s *Store) SetAuthProvider(ctx context.Context, id, provider, nonce string) error {
-	_, err := s.exec(ctx, s.db, `UPDATE auth_requests SET provider = ?, nonce = ? WHERE id = ?`, provider, nonce, id)
+// SetAuthProvider notes which provider the user was sent to, the nonce its token must carry and the PKCE verifier
+// that exchanges its code.
+func (s *Store) SetAuthProvider(ctx context.Context, id, provider, nonce, verifier string) error {
+	_, err := s.exec(ctx, s.db, `UPDATE auth_requests SET provider = ?, nonce = ?, provider_verifier = ? WHERE id = ?`, provider, nonce, verifier, id)
 	return err
 }
 
