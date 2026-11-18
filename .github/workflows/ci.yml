@@ -1,0 +1,95 @@
+# The server's tests on SQLite and Postgres, the licenses of what it is built from, its Docker image, and whether the
+# copies of the app's look are those of the app commit assets/app.json names.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    name: sync server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: brainspace
+          POSTGRES_USER: brainspace
+          POSTGRES_PASSWORD: brainspace
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U brainspace" --health-interval 5s --health-timeout 5s --health-retries 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Format, vet and test
+        env:
+          TEST_DATABASE_URL: postgres://brainspace:brainspace@localhost:5432/brainspace?sslmode=disable
+        run: |
+          unformatted=$(gofmt -l .)
+          [ -z "$unformatted" ] || { echo "::error::gofmt: $unformatted"; exit 1; }
+          go vet ./...
+          # one package at a time: the Postgres tests share one database
+          go test -p 1 ./...
+
+      # a dependency under a license outside this list fails the job (the Dockerfile checks the same)
+      - name: Licenses
+        run: |
+          go install github.com/google/go-licenses/v2@v2.0.1
+          go-licenses check ./... --ignore github.com/BrainSpace-app/BrainSpace-Server \
+            --allowed_licenses=MIT,BSD-2-Clause,BSD-3-Clause,ISC,Apache-2.0,MPL-2.0
+
+      - name: Docker image
+        run: docker build -t brainspace-sync .
+
+      # the image starts with the built-in database and answers
+      - name: Start check
+        run: |
+          docker run -d --name sync -p 8080:8080 -e PUBLIC_URL=http://localhost:8080 brainspace-sync
+          for i in $(seq 1 30); do curl -fsS http://localhost:8080/api/v1/info && break; sleep 1; done
+          curl -fsS http://localhost:8080/api/v1/info | grep -q brainspace-sync
+          docker exec -e PASSWORD=a-long-password sync brainspace-sync user add ada
+          docker rm -f sync
+
+  assets:
+    name: app assets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      # a token that can read the private app repository; without it (as in pull requests from forks) the check is
+      # skipped
+      APP_REPO_TOKEN: ${{ secrets.APP_REPO_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: The copies are the app's files
+        if: env.APP_REPO_TOKEN != ''
+        env:
+          GH_TOKEN: ${{ secrets.APP_REPO_TOKEN }}
+        run: scripts/update-assets.sh --check
+
+      - name: No token
+        if: env.APP_REPO_TOKEN == ''
+        run: echo "::notice::APP_REPO_TOKEN is not set, so the copies of the app's assets were not checked"
