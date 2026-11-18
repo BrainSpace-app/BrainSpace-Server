@@ -1,0 +1,201 @@
+// Package config reads the server's settings: simple values from the environment (the .env file of the compose
+// setup), and who may sign in from a YAML file.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+// OIDCProvider is one OpenID Connect provider users can sign in with.
+type OIDCProvider struct {
+	// ID is part of the callback address: <public url>/oidc/<id>/callback.
+	ID string `yaml:"id"`
+	// Name is shown on the sign-in page.
+	Name     string `yaml:"name"`
+	Issuer   string `yaml:"issuer"`
+	ClientID string `yaml:"client_id"`
+	// ClientSecretEnv names the environment variable that holds the client secret, so it stays out of the file.
+	ClientSecretEnv string   `yaml:"client_secret_env"`
+	ClientSecret    string   `yaml:"client_secret"`
+	Scopes          []string `yaml:"scopes"`
+	// CreateUsers makes an account for someone who signs in for the first time. Default true.
+	CreateUsers *bool `yaml:"create_users"`
+}
+
+// Auth says how users may sign in.
+type Auth struct {
+	Local struct {
+		Enabled bool `yaml:"enabled"`
+		// Registration lets anyone who reaches the server make an account. Without it an administrator adds
+		// users with `brainspace-sync user add`.
+		Registration bool `yaml:"registration"`
+	} `yaml:"local"`
+	OIDC struct {
+		Enabled   bool           `yaml:"enabled"`
+		Providers []OIDCProvider `yaml:"providers"`
+	} `yaml:"oidc"`
+}
+
+type file struct {
+	Auth Auth `yaml:"auth"`
+}
+
+// Config is everything the server needs to run.
+type Config struct {
+	// Listen is the address to listen on, e.g. ":8080".
+	Listen string
+	// PublicURL is the address users reach the server at, e.g. https://sync.example.org.
+	PublicURL string
+	// DataDir holds the SQLite database (when used) and the media files.
+	DataDir string
+	// DatabaseURL is empty for SQLite in DataDir, or a postgres:// address.
+	DatabaseURL string
+	// TLSCert and TLSKey make the server serve HTTPS itself; empty behind a reverse proxy.
+	TLSCert, TLSKey string
+	// MaxUploadBytes limits one update, snapshot or image.
+	MaxUploadBytes int64
+	// QuotaBytes limits what one user's documents may hold; 0 for no limit.
+	QuotaBytes int64
+	Auth       Auth
+	Mail       Mail
+}
+
+// Mail is how the server sends mail: links to confirm an address and to set a new password. Without a host it
+// sends none; accounts then cannot reset their password themselves.
+type Mail struct {
+	Host     string
+	Port     string
+	User     string
+	Password string
+	// From is the sender's address, e.g. "BrainSpace <sync@example.org>".
+	From string
+	// TLS is "starttls" (the default, port 587), "tls" (from the first byte, port 465) or "none".
+	TLS string
+}
+
+// Enabled tells whether the server can send mail.
+func (m Mail) Enabled() bool { return m.Host != "" }
+
+func env(name, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(name)); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func envBytes(name string, fallback int64) (int64, error) {
+	v := strings.TrimSpace(os.Getenv(name))
+	if v == "" {
+		return fallback, nil
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("%s must be a number of megabytes, not %q", name, v)
+	}
+	return n << 20, nil
+}
+
+// Load reads the configuration. A missing config file means local accounts without registration.
+func Load() (*Config, error) {
+	c := &Config{
+		Listen:      ":" + env("PORT", "8080"),
+		PublicURL:   strings.TrimRight(env("PUBLIC_URL", "http://localhost:8080"), "/"),
+		DataDir:     env("DATA_DIR", "/data"),
+		DatabaseURL: env("DATABASE_URL", ""),
+		TLSCert:     env("TLS_CERT", ""),
+		TLSKey:      env("TLS_KEY", ""),
+	}
+	var err error
+	if c.MaxUploadBytes, err = envBytes("MAX_UPLOAD_MB", 64<<20); err != nil {
+		return nil, err
+	}
+	if c.QuotaBytes, err = envBytes("QUOTA_MB", 2048<<20); err != nil {
+		return nil, err
+	}
+	c.Auth.Local.Enabled = true
+	c.Mail = Mail{Host: env("SMTP_HOST", ""), Port: env("SMTP_PORT", ""), User: env("SMTP_USER", ""), Password: os.Getenv("SMTP_PASSWORD"),
+		From: env("SMTP_FROM", ""), TLS: strings.ToLower(env("SMTP_TLS", "starttls"))}
+
+	path := env("CONFIG_FILE", "/config/config.yaml")
+	data, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		var f file
+		f.Auth.Local.Enabled = true
+		if err := yaml.Unmarshal(data, &f); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		c.Auth = f.Auth
+	case errors.Is(err, os.ErrNotExist) && os.Getenv("CONFIG_FILE") == "":
+		// the defaults
+	default:
+		return nil, err
+	}
+	return c, c.validate()
+}
+
+func (c *Config) validate() error {
+	u, err := url.Parse(c.PublicURL)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return fmt.Errorf("PUBLIC_URL must be the server's address, e.g. https://sync.example.org, not %q", c.PublicURL)
+	}
+	if (c.TLSCert == "") != (c.TLSKey == "") {
+		return errors.New("TLS_CERT and TLS_KEY must be set together")
+	}
+	if c.Mail.Enabled() {
+		switch c.Mail.TLS {
+		case "starttls", "tls", "none":
+		default:
+			return fmt.Errorf("SMTP_TLS must be starttls, tls or none, not %q", c.Mail.TLS)
+		}
+		if c.Mail.From == "" {
+			return errors.New("SMTP_FROM, the sender's address, must be set with SMTP_HOST")
+		}
+		if c.Mail.Port == "" {
+			c.Mail.Port = map[string]string{"starttls": "587", "tls": "465", "none": "25"}[c.Mail.TLS]
+		}
+	}
+	if !c.Auth.OIDC.Enabled {
+		c.Auth.OIDC.Providers = nil
+	}
+	seen := map[string]bool{}
+	for i := range c.Auth.OIDC.Providers {
+		p := &c.Auth.OIDC.Providers[i]
+		if p.ID == "" || strings.ContainsAny(p.ID, "/?# ") || seen[p.ID] {
+			return fmt.Errorf("auth.oidc.providers[%d]: id must be unique and without spaces or slashes", i)
+		}
+		seen[p.ID] = true
+		if p.Issuer == "" || p.ClientID == "" {
+			return fmt.Errorf("auth.oidc.providers[%s]: issuer and client_id are required", p.ID)
+		}
+		if p.ClientSecretEnv != "" {
+			p.ClientSecret = os.Getenv(p.ClientSecretEnv)
+			if p.ClientSecret == "" {
+				return fmt.Errorf("auth.oidc.providers[%s]: the environment variable %s is empty", p.ID, p.ClientSecretEnv)
+			}
+		}
+		if p.Name == "" {
+			p.Name = p.ID
+		}
+		if len(p.Scopes) == 0 {
+			p.Scopes = []string{"openid", "email", "profile"}
+		}
+	}
+	if !c.Auth.Local.Enabled && len(c.Auth.OIDC.Providers) == 0 {
+		return errors.New("nobody could sign in: enable auth.local or auth.oidc with at least one provider")
+	}
+	if !c.Auth.Local.Enabled {
+		c.Auth.Local.Registration = false
+	}
+	return nil
+}
+
+// CreatesUsers tells whether a first sign-in through the provider makes an account.
+func (p OIDCProvider) CreatesUsers() bool { return p.CreateUsers == nil || *p.CreateUsers }

@@ -1,0 +1,103 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func load(t *testing.T, yaml string, env map[string]string) (*Config, error) {
+	t.Helper()
+	for _, name := range []string{"PORT", "PUBLIC_URL", "DATABASE_URL", "TLS_CERT", "TLS_KEY", "MAX_UPLOAD_MB", "QUOTA_MB", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM", "SMTP_TLS"} {
+		t.Setenv(name, "")
+	}
+	file := filepath.Join(t.TempDir(), "config.yaml")
+	if yaml != "" {
+		if err := os.WriteFile(file, []byte(yaml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CONFIG_FILE", file)
+	} else {
+		t.Setenv("CONFIG_FILE", "")
+	}
+	for name, value := range env {
+		t.Setenv(name, value)
+	}
+	return Load()
+}
+
+func TestDefaults(t *testing.T) {
+	c, err := load(t, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Auth.Local.Enabled || c.Auth.Local.Registration || len(c.Auth.OIDC.Providers) != 0 || c.Listen != ":8080" || c.DatabaseURL != "" || c.QuotaBytes != 2048<<20 {
+		t.Fatalf("defaults: %+v", c)
+	}
+}
+
+func TestProviders(t *testing.T) {
+	yaml := `
+auth:
+  local: { enabled: false }
+  oidc:
+    enabled: true
+    providers:
+      - { id: one, issuer: https://one.example, client_id: a, client_secret_env: SECRET_ONE }
+      - { id: two, name: Second, issuer: https://two.example, client_id: b, create_users: false, scopes: [openid] }
+`
+	c, err := load(t, yaml, map[string]string{"SECRET_ONE": "s3cret", "PUBLIC_URL": "https://sync.example.org/", "QUOTA_MB": "0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := c.Auth.OIDC.Providers
+	if c.Auth.Local.Enabled || len(p) != 2 || p[0].ClientSecret != "s3cret" || p[0].Name != "one" || !p[0].CreatesUsers() || len(p[0].Scopes) != 3 || p[1].CreatesUsers() || p[1].Name != "Second" {
+		t.Fatalf("providers: %+v", p)
+	}
+	if c.PublicURL != "https://sync.example.org" || c.QuotaBytes != 0 {
+		t.Fatalf("env: %+v", c)
+	}
+}
+
+func TestRefused(t *testing.T) {
+	cases := map[string]struct {
+		yaml string
+		env  map[string]string
+		want string
+	}{
+		"nobody can sign in":        {"auth:\n  local: { enabled: false }\n", nil, "nobody could sign in"},
+		"oidc off hides providers":  {"auth:\n  local: { enabled: false }\n  oidc:\n    enabled: false\n    providers:\n      - { id: a, issuer: https://x, client_id: c }\n", nil, "nobody could sign in"},
+		"a secret that is not set":  {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, client_secret_env: NOT_SET_ANYWHERE }\n", nil, "NOT_SET_ANYWHERE is empty"},
+		"two providers of one id":   {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c }\n      - { id: a, issuer: https://y, client_id: c }\n", nil, "unique"},
+		"a provider without issuer": {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, client_id: c }\n", nil, "issuer and client_id"},
+		"no address":                {"", map[string]string{"PUBLIC_URL": "sync.example.org"}, "PUBLIC_URL"},
+		"half of TLS":               {"", map[string]string{"TLS_CERT": "/cert.pem"}, "TLS_CERT and TLS_KEY"},
+		"a quota that is no number": {"", map[string]string{"QUOTA_MB": "lots"}, "QUOTA_MB"},
+		"mail without a sender":     {"", map[string]string{"SMTP_HOST": "smtp.example.org"}, "SMTP_FROM"},
+		"mail with an unknown TLS":  {"", map[string]string{"SMTP_HOST": "smtp.example.org", "SMTP_FROM": "a@example.org", "SMTP_TLS": "maybe"}, "SMTP_TLS"},
+		"broken yaml":               {"auth: [", nil, "config.yaml"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := load(t, c.yaml, c.env); err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("got %v, want an error with %q", err, c.want)
+			}
+		})
+	}
+}
+
+func TestMail(t *testing.T) {
+	c, err := load(t, "", nil)
+	if err != nil || c.Mail.Enabled() {
+		t.Fatalf("mail without a host: %+v %v", c.Mail, err)
+	}
+	c, err = load(t, "", map[string]string{"SMTP_HOST": "smtp.example.org", "SMTP_FROM": "BrainSpace <sync@example.org>"})
+	if err != nil || !c.Mail.Enabled() || c.Mail.Port != "587" || c.Mail.TLS != "starttls" {
+		t.Fatalf("mail defaults: %+v %v", c.Mail, err)
+	}
+	c, err = load(t, "", map[string]string{"SMTP_HOST": "smtp.example.org", "SMTP_FROM": "sync@example.org", "SMTP_TLS": "TLS"})
+	if err != nil || c.Mail.Port != "465" {
+		t.Fatalf("mail with TLS: %+v %v", c.Mail, err)
+	}
+}
