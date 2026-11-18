@@ -8,6 +8,7 @@ import (
 	"embed"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
@@ -519,7 +520,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		again(http.StatusBadRequest, "The two passwords differ.")
 		return
 	}
-	if _, err := s.store.UserByEmail(r.Context(), email); err == nil {
+	emailTaken := func() {
 		// not told apart from success where mail can be sent: the page must not reveal who has an account
 		if s.mail != nil {
 			s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID, Name: email,
@@ -527,9 +528,16 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		again(http.StatusConflict, "There is an account with this email address already.")
+	}
+	if _, err := s.store.UserByEmail(r.Context(), email); err == nil {
+		emailTaken()
 		return
 	}
 	user, err := s.store.CreateUser(r.Context(), name, email, HashPassword(password))
+	if errors.Is(err, store.ErrEmailTaken) {
+		emailTaken()
+		return
+	}
 	if errors.Is(err, store.ErrConflict) {
 		again(http.StatusConflict, "That user name is taken.")
 		return
@@ -704,10 +712,15 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var claims struct {
-		Email    string `json:"email"`
-		Username string `json:"preferred_username"`
+		Email         string          `json:"email"`
+		EmailVerified json.RawMessage `json:"email_verified"`
+		Username      string          `json:"preferred_username"`
 	}
 	_ = idToken.Claims(&claims)
+	// an address the provider has not checked could be anyone's
+	if !verifiedClaim(claims.EmailVerified) {
+		claims.Email = ""
+	}
 
 	user, err := s.store.UserByIdentity(r.Context(), idToken.Issuer, idToken.Subject)
 	if errors.Is(err, store.ErrNotFound) {
@@ -733,6 +746,12 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.finish(w, r, request, user)
+}
+
+// verifiedClaim tells whether email_verified is true; some providers send it as the string "true".
+func verifiedClaim(raw json.RawMessage) bool {
+	value := strings.TrimSpace(string(raw))
+	return value == "true" || value == `"true"`
 }
 
 // --- tokens ---

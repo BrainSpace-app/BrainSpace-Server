@@ -177,6 +177,9 @@ func user(ctx context.Context, st *store.Store, args []string) error {
 		}
 		created, err := st.CreateUser(ctx, name, email, server.HashPassword(p))
 		if err != nil {
+			if errors.Is(err, store.ErrEmailTaken) {
+				return fmt.Errorf("another account has the address %s", email)
+			}
 			if errors.Is(err, store.ErrConflict) {
 				return fmt.Errorf("the user %s exists already", name)
 			}
@@ -195,7 +198,12 @@ func user(ctx context.Context, st *store.Store, args []string) error {
 	}
 	switch args[0] {
 	case "email":
-		return st.SetEmail(ctx, u.ID, email, true)
+		err := st.SetEmail(ctx, u.ID, email, true)
+		if errors.Is(err, store.ErrEmailTaken) {
+			return fmt.Errorf("another account has the address %s", email)
+		}
+		return err
+
 	case "passwd":
 		p, err := password()
 		if err != nil {

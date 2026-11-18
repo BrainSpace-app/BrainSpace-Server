@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
 )
@@ -24,6 +25,38 @@ var ErrNotFound = errors.New("not found")
 
 // ErrConflict is returned when something exists already.
 var ErrConflict = errors.New("exists already")
+
+// ErrEmailTaken is returned when another account has the email address.
+var ErrEmailTaken = fmt.Errorf("%w: another account has this email address", ErrConflict)
+
+// uniqueViolation names the constraint or index a statement broke, or is empty when it broke none.
+func uniqueViolation(err error) string {
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) {
+		if pg.Code == "23505" {
+			return pg.ConstraintName
+		}
+		return ""
+	}
+	if _, target, ok := strings.Cut(err.Error(), "UNIQUE constraint failed: "); ok {
+		return target
+	}
+	return ""
+}
+
+// userConflict turns a broken uniqueness of a user's name or address into ErrConflict or ErrEmailTaken.
+func userConflict(err error) error {
+	if err == nil {
+		return nil
+	}
+	switch target := uniqueViolation(err); {
+	case strings.Contains(target, "email"):
+		return ErrEmailTaken
+	case target != "":
+		return ErrConflict
+	}
+	return err
+}
 
 // Store is the database.
 type Store struct {
@@ -215,6 +248,14 @@ CREATE TABLE media (
   bytes  BIGINT NOT NULL,
   PRIMARY KEY (doc_pk, id)
 );
+`, `
+-- an address belongs to one account: of two with the same, the one with a password keeps it, else the older
+UPDATE users SET email = lower(trim(email));
+UPDATE users SET email = '' WHERE email <> '' AND EXISTS (
+  SELECT 1 FROM users o WHERE o.email = users.email AND o.id <> users.id
+    AND ((o.password_hash <> '' AND users.password_hash = '') OR ((o.password_hash <> '') = (users.password_hash <> '') AND o.id < users.id))
+);
+CREATE UNIQUE INDEX users_email ON users (lower(email)) WHERE email <> '';
 `}
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -284,16 +325,13 @@ func scanUser(row interface{ Scan(...any) error }) (*User, error) {
 // CleanName is a user name as it is stored and compared.
 func CleanName(name string) string { return strings.ToLower(strings.TrimSpace(name)) }
 
-// CreateUser adds an account; passwordHash is empty for one that signs in through OIDC only.
+// CreateUser adds an account; passwordHash is empty for one that signs in through OIDC only. It fails with
+// ErrConflict when the name is taken and with ErrEmailTaken when another account has the address.
 func (s *Store) CreateUser(ctx context.Context, name, email, passwordHash string) (*User, error) {
-	name = CleanName(name)
-	if _, err := s.UserByName(ctx, name); err == nil {
-		return nil, ErrConflict
-	}
 	var id int64
-	err := s.row(ctx, s.db, `INSERT INTO users (name, email, password_hash, created_at) VALUES (?, ?, ?, ?) RETURNING id`, name, CleanName(email), passwordHash, now()).Scan(&id)
+	err := s.row(ctx, s.db, `INSERT INTO users (name, email, password_hash, created_at) VALUES (?, ?, ?, ?) RETURNING id`, CleanName(name), CleanName(email), passwordHash, now()).Scan(&id)
 	if err != nil {
-		return nil, err
+		return nil, userConflict(err)
 	}
 	return s.User(ctx, id)
 }
@@ -314,7 +352,7 @@ func (s *Store) UserByEmail(ctx context.Context, email string) (*User, error) {
 	if CleanName(email) == "" {
 		return nil, ErrNotFound
 	}
-	return scanUser(s.row(ctx, s.db, `SELECT `+userColumns+` FROM users WHERE email = ? AND password_hash <> '' ORDER BY id LIMIT 1`, CleanName(email)))
+	return scanUser(s.row(ctx, s.db, `SELECT `+userColumns+` FROM users WHERE lower(email) = ? AND email <> '' AND password_hash <> ''`, CleanName(email)))
 }
 
 // UserByLogin finds an account by what was typed into the sign-in form: its email address or its name.
@@ -327,14 +365,14 @@ func (s *Store) UserByLogin(ctx context.Context, login string) (*User, error) {
 	return s.UserByName(ctx, login)
 }
 
-// SetEmail sets the account's email address and whether it is confirmed.
+// SetEmail sets the account's email address and whether it is confirmed; ErrEmailTaken when another account has it.
 func (s *Store) SetEmail(ctx context.Context, id int64, email string, verified bool) error {
 	v := 0
 	if verified {
 		v = 1
 	}
 	_, err := s.exec(ctx, s.db, `UPDATE users SET email = ?, email_verified = ? WHERE id = ?`, CleanName(email), v, id)
-	return err
+	return userConflict(err)
 }
 
 // AddMailToken stores a link's token by its hash; it replaces the user's earlier ones of the kind.
@@ -440,7 +478,8 @@ func (s *Store) UserByIdentity(ctx context.Context, issuer, subject string) (*Us
 	return scanUser(s.row(ctx, s.db, `SELECT `+userColumns+` FROM users WHERE id = (SELECT user_id FROM identities WHERE issuer = ? AND subject = ?)`, issuer, subject))
 }
 
-// CreateIdentityUser makes an account for an OIDC identity; a taken name gets a number.
+// CreateIdentityUser makes an account for an OIDC identity; a taken name gets a number, and an address another
+// account has is left out.
 func (s *Store) CreateIdentityUser(ctx context.Context, issuer, subject, name, email string) (*User, error) {
 	base := CleanName(name)
 	if base == "" {
@@ -453,7 +492,13 @@ func (s *Store) CreateIdentityUser(ctx context.Context, issuer, subject, name, e
 			candidate = base + strconv.Itoa(n)
 		}
 		u, err := s.CreateUser(ctx, candidate, email, "")
+		if errors.Is(err, ErrEmailTaken) && email != "" {
+			email = ""
+			n--
+			continue
+		}
 		if errors.Is(err, ErrConflict) && n < 1000 {
+
 			continue
 		}
 		if err != nil {

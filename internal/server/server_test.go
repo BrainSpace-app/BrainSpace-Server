@@ -408,7 +408,9 @@ type issuer struct {
 	key    *rsa.PrivateKey
 	// what the next sign-in is: the subject and the claims
 	subject, username, email string
-	nonce                    string
+	// email_verified in the identity token: true, false, "true", or nil for none
+	verified any
+	nonce    string
 }
 
 func newIssuer(t *testing.T) *issuer {
@@ -416,7 +418,7 @@ func newIssuer(t *testing.T) *issuer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	i := &issuer{key: key, subject: "sub-1", username: "grace", email: "grace@example.org"}
+	i := &issuer{key: key, subject: "sub-1", username: "grace", email: "grace@example.org", verified: true}
 	b64 := func(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
@@ -437,7 +439,7 @@ func newIssuer(t *testing.T) *issuer {
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
 		header := b64([]byte(`{"alg":"RS256","kid":"k1"}`))
 		claims, _ := json.Marshal(map[string]any{"iss": i.server.URL, "sub": i.subject, "aud": "brainspace", "exp": time.Now().Add(time.Hour).Unix(),
-			"iat": time.Now().Unix(), "nonce": i.nonce, "preferred_username": i.username, "email": i.email})
+			"iat": time.Now().Unix(), "nonce": i.nonce, "preferred_username": i.username, "email": i.email, "email_verified": i.verified})
 		signed := header + "." + b64(claims)
 		sum := sha256.Sum256([]byte(signed))
 		signature, _ := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, sum[:])
