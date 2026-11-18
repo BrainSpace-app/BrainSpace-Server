@@ -8,7 +8,10 @@ info:
   description: |
     The API BrainSpace apps sync through. Everything a document holds (updates, snapshots, images, keys) is
     encrypted by the apps before it is sent; to the server it is bytes. What the bytes mean is described in
-    docs/sync-format.md of the BrainSpace repository.
+    https://github.com/BrainSpace-app/BrainSpace/blob/main/docs/sync-format.md.
+
+    Compatibility: `api` in `/api/v1/info` changes only with an incompatible change. A new ability is added to
+    `features` instead, and an app enables a function that needs one only when the server lists it.
 
     Signing in is OAuth 2.0 for native apps (authorization code with PKCE, RFC 8252): the app opens `/authorize`
     in a window, the user signs in on the server's page, and the server redirects to the app's `redirect_uri` on
@@ -99,14 +102,24 @@ paths:
       security: []
       responses:
         "200":
-          description: The server's name, API version and enabled ways to sign in
+          description: The server's name, API version, features and enabled ways to sign in
           content:
             application/json:
               schema:
                 type: object
                 properties:
                   name: { const: brainspace-sync }
-                  api: { type: integer }
+                  api: { type: integer, description: The API version. It changes only with an incompatible change. }
+                  features:
+                    type: array
+                    items: { type: string }
+                    description: |
+                      The optional abilities of this server. An app uses one only when it is listed, and ignores names
+                      it does not know. `share`: documents with several members, their keys and roles (`/keys`,
+                      `/members`). `events`: `/api/v1/events` tells about new updates as they come. `snapshot-owner`:
+                      only a document's owner writes its snapshot. `oidc-pkce`: sign-in through OpenID Connect
+                      providers uses PKCE.
+                    examples: [[share, events, snapshot-owner, oidc-pkce]]
                   maxUploadBytes: { type: integer }
                   auth:
                     type: object
@@ -139,7 +152,7 @@ paths:
     get:
       summary: The user's key material, as the app stored it
       responses:
-        "200": { description: "JSON: the vault key wrapped with the sync password, and the key pair (docs/sync-format.md)", content: { application/json: {} } }
+        "200": { description: "JSON: the vault key wrapped with the sync password, and the key pair (docs/sync-format.md of the app repository)", content: { application/json: {} } }
         "404": { $ref: "#/components/responses/NotFound" }
     put:
       summary: Store the user's key material

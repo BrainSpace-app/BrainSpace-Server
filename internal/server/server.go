@@ -23,8 +23,13 @@ import (
 // Version is the server's version, set when it is built.
 var Version = "dev"
 
-// APIVersion is the version of the HTTP API under /api/v1.
+// APIVersion is the version of the HTTP API under /api/v1. It changes only with a change old apps cannot work
+// with; a new ability is added to Features instead.
 const APIVersion = 1
+
+// Features names the optional abilities of this server, which /api/v1/info lists. An app uses one only when the
+// server lists it; openapi.yaml says what each one means.
+var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce"}
 
 // Server serves the sign-in pages and the API.
 type Server struct {
