@@ -1,0 +1,72 @@
+package server
+
+import (
+	"bytes"
+	"encoding/base64"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestWhatMembersMayUpload(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			for _, user := range []string{"ada", "bob", "eve"} {
+				f.addUser(user, "password of "+user)
+			}
+			ada, bob, eve := f.signIn("ada", "password of ada"), f.signIn("bob", "password of bob"), f.signIn("eve", "password of eve")
+			share := func(role string) []byte {
+				return []byte(`{"role":"` + role + `","keys":[{"id":"aaaaaaaaaaaaaaaa","wrapped":"` + base64.StdEncoding.EncodeToString([]byte("key")) + `"}]}`)
+			}
+			ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("one"))
+			ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("two"))
+			ada.expect(204, "PUT", "/docs/"+deck+"/members/bob", share("read"))
+			ada.expect(204, "PUT", "/docs/"+deck+"/members/eve", share("write"))
+
+			// a reader is refused before the body counts, however large it is
+			tooLarge := bytes.Repeat([]byte("x"), 1<<20+1)
+			image := strings.Repeat("ab", 32)
+			bob.expect(403, "POST", "/docs/"+deck+"/updates", tooLarge)
+			bob.expect(403, "PUT", "/docs/"+deck+"/media/"+image, tooLarge)
+
+			// a writer adds updates, but only the owner replaces them by a snapshot
+			eve.expect(200, "POST", "/docs/"+deck+"/updates", []byte("three"))
+			eve.expect(403, "PUT", "/docs/"+deck+"/snapshot?upto=3", []byte("nothing"))
+			bob.expect(403, "PUT", "/docs/"+deck+"/snapshot?upto=3", []byte("nothing"))
+			if got := ada.updates(deck, 0); len(got) != 3 {
+				t.Fatalf("after the refused snapshots: %v", got)
+			}
+			ada.expect(204, "PUT", "/docs/"+deck+"/snapshot?upto=3", []byte("one+two+three"))
+
+			// images go to disk as they arrive, and nothing is left behind of one that is refused
+			eve.expect(413, "PUT", "/docs/"+deck+"/media/"+image, tooLarge)
+			ada.expect(400, "PUT", "/docs/"+deck+"/media/"+image, nil)
+			for range 3 {
+				ada.expect(200, "POST", "/docs/user/updates", bytes.Repeat([]byte("x"), 1<<20))
+			}
+			ada.expect(507, "PUT", "/docs/"+deck+"/media/"+image, bytes.Repeat([]byte("y"), 1<<20))
+			left, _ := filepath.Glob(filepath.Join(f.cfg.DataDir, "media", "*", "*"))
+			if len(left) != 0 {
+				t.Fatalf("files left: %v", left)
+			}
+			eve.expect(204, "PUT", "/docs/"+deck+"/media/"+image, []byte("image bytes"))
+			if got := string(bob.expect(200, "GET", "/docs/"+deck+"/media/"+image, nil)); got != "image bytes" {
+				t.Fatalf("the image: %q", got)
+			}
+			if left, _ := filepath.Glob(filepath.Join(f.cfg.DataDir, "media", "*", "*")); len(left) != 1 {
+				t.Fatalf("files: %v", left)
+			}
+		})
+	}
+}
+
+func TestInfoTellsNoVersion(t *testing.T) {
+	f := start(t, "", nil)
+	Version = "1.2.3"
+	defer func() { Version = "dev" }()
+	info := string(mustGet(t, f.server.URL+"/api/v1/info"))
+	if strings.Contains(info, "1.2.3") || strings.Contains(info, `"version"`) || !strings.Contains(info, `"api":1`) {
+		t.Fatalf("info: %s", info)
+	}
+}

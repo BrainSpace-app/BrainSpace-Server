@@ -105,7 +105,6 @@ paths:
                 properties:
                   name: { const: brainspace-sync }
                   api: { type: integer }
-                  version: { type: string }
                   maxUploadBytes: { type: integer }
                   auth:
                     type: object
@@ -205,6 +204,7 @@ paths:
       - { $ref: "#/components/parameters/doc" }
     put:
       summary: Replace the updates up to a number by one that holds them all
+      description: Only the document's owner may, since it deletes what every member wrote.
       parameters:
         - { name: upto, in: query, required: true, schema: { type: integer } }
       requestBody: { content: { application/octet-stream: {} } }

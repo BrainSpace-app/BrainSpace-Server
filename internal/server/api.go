@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -36,9 +37,8 @@ func (s *Server) info(w http.ResponseWriter, _ *http.Request) {
 		providers = append(providers, provider{ID: p.ID, Name: p.Name})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"name":    "brainspace-sync",
-		"api":     APIVersion,
-		"version": Version,
+		"name": "brainspace-sync",
+		"api":  APIVersion,
 		"auth": map[string]any{
 			"local":         s.cfg.Auth.Local.Enabled,
 			"registration":  s.cfg.Auth.Local.Registration,
@@ -218,6 +218,10 @@ func (s *Server) getUpdates(w http.ResponseWriter, r *http.Request, user *store.
 }
 
 func (s *Server) postUpdate(w http.ResponseWriter, r *http.Request, user *store.User) {
+	doc := s.writable(w, r, user, true)
+	if doc == nil {
+		return
+	}
 	data, ok := readBody(w, r, s.cfg.MaxUploadBytes)
 	if !ok {
 		return
@@ -226,8 +230,7 @@ func (s *Server) postUpdate(w http.ResponseWriter, r *http.Request, user *store.
 		fail(w, http.StatusBadRequest, "empty")
 		return
 	}
-	doc := s.writable(w, r, user, true)
-	if doc == nil || !s.room(w, r, doc, int64(len(data))) {
+	if !s.room(w, r, doc, int64(len(data))) {
 		return
 	}
 	seq, err := s.store.AddUpdate(r.Context(), doc, data)
@@ -239,13 +242,18 @@ func (s *Server) postUpdate(w http.ResponseWriter, r *http.Request, user *store.
 	writeJSON(w, http.StatusOK, map[string]int64{"seq": seq})
 }
 
+// putSnapshot replaces the updates up to a number. Only the owner may: it deletes what everyone wrote.
 func (s *Server) putSnapshot(w http.ResponseWriter, r *http.Request, user *store.User) {
-	data, ok := readBody(w, r, s.cfg.MaxUploadBytes)
-	if !ok {
+	doc := s.doc(w, r, user, false)
+	if doc == nil {
 		return
 	}
-	doc := s.writable(w, r, user, false)
-	if doc == nil {
+	if doc.Role != "owner" {
+		fail(w, http.StatusForbidden, "only the owner of a document replaces its updates by a snapshot")
+		return
+	}
+	data, ok := readBody(w, r, s.cfg.MaxUploadBytes)
+	if !ok {
 		return
 	}
 	upto, err := strconv.ParseInt(r.URL.Query().Get("upto"), 10, 64)
@@ -305,7 +313,7 @@ func (s *Server) getMedia(w http.ResponseWriter, r *http.Request, user *store.Us
 		fail(w, http.StatusBadRequest, "not an image id")
 		return
 	}
-	data, err := os.ReadFile(s.mediaPath(doc, id))
+	file, err := os.Open(s.mediaPath(doc, id))
 	if errors.Is(err, os.ErrNotExist) {
 		fail(w, http.StatusNotFound, "not found")
 		return
@@ -314,18 +322,18 @@ func (s *Server) getMedia(w http.ResponseWriter, r *http.Request, user *store.Us
 		s.failStore(w, err)
 		return
 	}
+	defer file.Close()
+	if info, err := file.Stat(); err == nil {
+		w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	}
 	w.Header().Set("Content-Type", "application/octet-stream")
-	_, _ = w.Write(data)
+	_, _ = io.Copy(w, file)
 }
 
 func (s *Server) putMedia(w http.ResponseWriter, r *http.Request, user *store.User) {
 	id := r.PathValue("id")
 	if !mediaPattern.MatchString(id) {
 		fail(w, http.StatusBadRequest, "not an image id")
-		return
-	}
-	data, ok := readBody(w, r, s.cfg.MaxUploadBytes)
-	if !ok {
 		return
 	}
 	doc := s.writable(w, r, user, true)
@@ -340,10 +348,11 @@ func (s *Server) putMedia(w http.ResponseWriter, r *http.Request, user *store.Us
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if len(data) == 0 || !s.room(w, r, doc, int64(len(data))) {
-		if len(data) == 0 {
-			fail(w, http.StatusBadRequest, "empty")
-		}
+	if r.ContentLength > s.cfg.MaxUploadBytes {
+		fail(w, http.StatusRequestEntityTooLarge, "too large")
+		return
+	}
+	if r.ContentLength > 0 && !s.room(w, r, doc, r.ContentLength) {
 		return
 	}
 	path := s.mediaPath(doc, id)
@@ -352,21 +361,52 @@ func (s *Server) putMedia(w http.ResponseWriter, r *http.Request, user *store.Us
 		return
 	}
 	// under another name first, so a reader never finds half an image
-	temporary := path + ".tmp-" + randomToken()[:8]
-	if err := os.WriteFile(temporary, data, 0o640); err != nil {
-		s.failStore(w, err)
+	temporary, size, ok := s.receive(w, r, path)
+	if !ok {
+		return
+	}
+	defer os.Remove(temporary)
+	if size == 0 {
+		fail(w, http.StatusBadRequest, "empty")
+		return
+	}
+	if !s.room(w, r, doc, size) {
 		return
 	}
 	if err := os.Rename(temporary, path); err != nil {
-		_ = os.Remove(temporary)
 		s.failStore(w, err)
 		return
 	}
-	if _, err := s.store.AddMedia(r.Context(), doc, id, int64(len(data))); err != nil {
+	if _, err := s.store.AddMedia(r.Context(), doc, id, size); err != nil {
 		s.failStore(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// receive writes the request's body, of at most MaxUploadBytes, to a new file next to path; it answers itself when
+// that fails.
+func (s *Server) receive(w http.ResponseWriter, r *http.Request, path string) (string, int64, bool) {
+	file, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
+	if err != nil {
+		s.failStore(w, err)
+		return "", 0, false
+	}
+	size, err := io.Copy(file, http.MaxBytesReader(w, r.Body, s.cfg.MaxUploadBytes))
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(file.Name())
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			fail(w, http.StatusRequestEntityTooLarge, "too large")
+		} else {
+			fail(w, http.StatusBadRequest, "the request could not be read")
+		}
+		return "", 0, false
+	}
+	return file.Name(), size, true
 }
 
 // --- a document's keys and members ---
