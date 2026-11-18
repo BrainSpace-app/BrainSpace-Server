@@ -25,8 +25,8 @@ import (
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/oauth2"
 
-	"github.com/BrainSpace-app/BrainSpace/server/internal/config"
-	"github.com/BrainSpace-app/BrainSpace/server/internal/store"
+	"github.com/BrainSpace-app/BrainSpace-Server/internal/config"
+	"github.com/BrainSpace-app/BrainSpace-Server/internal/store"
 )
 
 // Signing in works like OAuth 2.0 for a native app (authorization code with PKCE, RFC 8252): the app opens

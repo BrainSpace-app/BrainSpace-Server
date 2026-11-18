@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/BrainSpace-app/BrainSpace/server/internal/config"
-	"github.com/BrainSpace-app/BrainSpace/server/internal/store"
+	"github.com/BrainSpace-app/BrainSpace-Server/internal/config"
+	"github.com/BrainSpace-app/BrainSpace-Server/internal/store"
 )
 
 // throughProvider starts a sign-in at the provider in a new window; it returns where the server sent the window

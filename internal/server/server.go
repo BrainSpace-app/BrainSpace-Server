@@ -16,8 +16,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/BrainSpace-app/BrainSpace/server/internal/config"
-	"github.com/BrainSpace-app/BrainSpace/server/internal/store"
+	"github.com/BrainSpace-app/BrainSpace-Server/internal/config"
+	"github.com/BrainSpace-app/BrainSpace-Server/internal/store"
 )
 
 // Version is the server's version, set when it is built.

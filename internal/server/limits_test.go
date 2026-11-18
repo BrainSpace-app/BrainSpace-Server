@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BrainSpace-app/BrainSpace/server/internal/config"
+	"github.com/BrainSpace-app/BrainSpace-Server/internal/config"
 )
 
 func TestLimiter(t *testing.T) {

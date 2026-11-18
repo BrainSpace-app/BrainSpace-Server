@@ -12,7 +12,7 @@ import (
 	"regexp"
 	"strconv"
 
-	"github.com/BrainSpace-app/BrainSpace/server/internal/store"
+	"github.com/BrainSpace-app/BrainSpace-Server/internal/store"
 )
 
 // The API the apps sync through. Everything a document holds is encrypted by the apps: updates, snapshots, images

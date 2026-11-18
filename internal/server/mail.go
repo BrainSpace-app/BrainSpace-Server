@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/BrainSpace-app/BrainSpace/server/internal/config"
+	"github.com/BrainSpace-app/BrainSpace-Server/internal/config"
 )
 
 // Mailer sends a plain-text mail. The server uses it for the links that confirm an address and reset a password.

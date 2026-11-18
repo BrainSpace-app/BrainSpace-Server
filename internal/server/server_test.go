@@ -28,8 +28,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BrainSpace-app/BrainSpace/server/internal/config"
-	"github.com/BrainSpace-app/BrainSpace/server/internal/store"
+	"github.com/BrainSpace-app/BrainSpace-Server/internal/config"
+	"github.com/BrainSpace-app/BrainSpace-Server/internal/store"
 )
 
 // The tests run against SQLite, and against Postgres too when TEST_DATABASE_URL names one (as in CI).

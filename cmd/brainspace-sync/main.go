@@ -27,9 +27,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/BrainSpace-app/BrainSpace/server/internal/config"
-	"github.com/BrainSpace-app/BrainSpace/server/internal/server"
-	"github.com/BrainSpace-app/BrainSpace/server/internal/store"
+	"github.com/BrainSpace-app/BrainSpace-Server/internal/config"
+	"github.com/BrainSpace-app/BrainSpace-Server/internal/server"
+	"github.com/BrainSpace-app/BrainSpace-Server/internal/store"
 )
 
 func main() {

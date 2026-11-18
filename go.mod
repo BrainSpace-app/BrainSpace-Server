@@ -1,4 +1,4 @@
-module github.com/BrainSpace-app/BrainSpace/server
+module github.com/BrainSpace-app/BrainSpace-Server
 
 go 1.26.0
 
