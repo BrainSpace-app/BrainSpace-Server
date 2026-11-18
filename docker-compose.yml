@@ -13,8 +13,9 @@ services:
     env_file: .env
     environment:
       DATA_DIR: /data
+    # on this computer only, for a reverse proxy here; BIND_ADDRESS in .env opens it to other networks
     ports:
-      - "${PORT:-8080}:${PORT:-8080}"
+      - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-8080}:${PORT:-8080}"
     volumes:
       - data:/data
       # who may sign in: ./config/config.yaml (see config.example.yaml). Without the file: accounts with
