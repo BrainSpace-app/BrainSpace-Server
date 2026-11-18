@@ -11,7 +11,6 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -23,6 +22,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -958,24 +958,31 @@ func TestPagesLookLikeTheApp(t *testing.T) {
 	}
 }
 
-// TestAssetsAreTheApps compares the copies the server is built with to the app's own files, so a change to the
-// app's look or logo reaches the server. It is skipped where the app's sources are not there (a build from server/
-// alone).
+// TestAssetsAreTheApps checks that assets/app.json names where the copies of the app's files come from;
+// scripts/update-assets.sh --check compares them with the app repository, which CI does when it can read it.
 func TestAssetsAreTheApps(t *testing.T) {
-	for copied, source := range map[string]string{"theme.css": "src/renderer/src/theme.css", "icon.svg": "resources/icon.svg"} {
-		want, err := os.ReadFile(filepath.Join("..", "..", "..", filepath.FromSlash(source)))
-		if errors.Is(err, os.ErrNotExist) {
-			t.Skipf("%s is not there", source)
+	data, err := os.ReadFile(filepath.Join("assets", "app.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var app struct {
+		Repository string
+		Ref        string
+		Commit     string
+		Files      map[string]string
+	}
+	if err := json.Unmarshal(data, &app); err != nil {
+		t.Fatalf("assets/app.json: %v", err)
+	}
+	if app.Repository == "" || app.Ref == "" || !regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(app.Commit) {
+		t.Errorf("assets/app.json names no repository, ref and commit: %+v", app)
+	}
+	for _, copied := range []string{"theme.css", "icon.svg"} {
+		if app.Files[copied] == "" {
+			t.Errorf("assets/app.json does not say where assets/%s comes from", copied)
 		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := assetFiles.ReadFile("assets/" + copied)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(got, want) {
-			t.Errorf("assets/%s differs from %s: run `pnpm server:assets` in the repository's folder", copied, source)
+		if _, err := assetFiles.ReadFile("assets/" + copied); err != nil {
+			t.Error(err)
 		}
 	}
 	// what the pages lay out with is in the app's stylesheet

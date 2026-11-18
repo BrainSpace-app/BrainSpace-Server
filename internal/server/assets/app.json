@@ -1,0 +1,9 @@
+{
+  "repository": "BrainSpace-app/BrainSpace",
+  "ref": "feat/sync-server",
+  "commit": "51ea3def6e3c288ee5467f089aa1ecfe7335d9f8",
+  "files": {
+    "theme.css": "src/renderer/src/theme.css",
+    "icon.svg": "resources/icon.svg"
+  }
+}

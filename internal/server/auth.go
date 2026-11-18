@@ -105,8 +105,8 @@ func ValidName(name string) bool { return namePattern.MatchString(name) }
 // --- the pages ---
 
 // The pages look like the app they open in: assets/theme.css (colors, light and dark, type, controls, panels) and
-// assets/icon.svg are the app's own files, copied by `pnpm server:assets`; TestAssetsAreTheApps fails when a copy
-// is behind. assets/pages.css only lays the pages out.
+// assets/icon.svg are copies of the app's own files, at the app commit assets/app.json names; update them with
+// scripts/update-assets.sh. assets/pages.css only lays the pages out.
 var pages = template.Must(template.New("pages").Parse(`
 {{define "head"}}<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
