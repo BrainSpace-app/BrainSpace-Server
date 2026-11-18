@@ -33,17 +33,22 @@ type Server struct {
 	log   *slog.Logger
 	oidc  map[string]*oidcProvider
 	hub   *hub
-	// failed sign-ins by user name, to slow guessing down
-	failures sync.Map
+	// wrong passwords by user name and address, to slow guessing down
+	failures failures
+	// requests to the sign-in routes by address; nil without a limit
+	limiter *limiter
 	// mail sends the links that confirm an address and reset a password; nil when the server has no SMTP host
 	mail Mailer
 	// when a mail of a kind last went to an address
-	mailed sync.Map
+	mailed recent
 }
 
 // New makes a server; it looks the OIDC providers up, so they must be reachable.
 func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Logger) (*Server, error) {
 	s := &Server{cfg: cfg, store: st, log: log, hub: newHub()}
+	if cfg.RateLimit > 0 {
+		s.limiter = newLimiter(cfg.RateLimit)
+	}
 	if cfg.Mail.Enabled() {
 		s.mail = smtpMailer{cfg: cfg.Mail}
 	}
@@ -60,21 +65,21 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
 
 	// signing in: the app sends the user here and gets a code back, which it exchanges for tokens
-	mux.HandleFunc("GET /authorize", s.authorize)
+	mux.HandleFunc("GET /authorize", s.limited(s.authorize))
 	mux.HandleFunc("GET /login", s.loginPage)
-	mux.HandleFunc("POST /login", s.login)
+	mux.HandleFunc("POST /login", s.limited(s.login))
 	mux.HandleFunc("GET /register", s.registerPage)
-	mux.HandleFunc("POST /register", s.register)
-	mux.HandleFunc("POST /verify/resend", s.resendVerification)
+	mux.HandleFunc("POST /register", s.limited(s.register))
+	mux.HandleFunc("POST /verify/resend", s.limited(s.resendVerification))
 	mux.HandleFunc("GET /verify", s.verify)
 	mux.HandleFunc("GET /forgot", s.forgotPage)
-	mux.HandleFunc("POST /forgot", s.forgot)
+	mux.HandleFunc("POST /forgot", s.limited(s.forgot))
 	mux.HandleFunc("GET /reset", s.resetPage)
-	mux.HandleFunc("POST /reset", s.reset)
+	mux.HandleFunc("POST /reset", s.limited(s.reset))
 	mux.HandleFunc("GET /assets/{name}", s.asset)
 	mux.HandleFunc("GET /oidc/{provider}/start", s.oidcStart)
 	mux.HandleFunc("GET /oidc/{provider}/callback", s.oidcCallback)
-	mux.HandleFunc("POST /token", s.token)
+	mux.HandleFunc("POST /token", s.limited(s.token))
 
 	mux.HandleFunc("GET /api/v1/info", s.info)
 	api := func(pattern string, h func(http.ResponseWriter, *http.Request, *store.User)) {

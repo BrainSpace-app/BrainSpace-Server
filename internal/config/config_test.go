@@ -9,7 +9,7 @@ import (
 
 func load(t *testing.T, yaml string, env map[string]string) (*Config, error) {
 	t.Helper()
-	for _, name := range []string{"PORT", "PUBLIC_URL", "DATABASE_URL", "TLS_CERT", "TLS_KEY", "MAX_UPLOAD_MB", "QUOTA_MB", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM", "SMTP_TLS"} {
+	for _, name := range []string{"PORT", "PUBLIC_URL", "DATABASE_URL", "TLS_CERT", "TLS_KEY", "MAX_UPLOAD_MB", "QUOTA_MB", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM", "SMTP_TLS", "RATE_LIMIT", "TRUSTED_PROXY"} {
 		t.Setenv(name, "")
 	}
 	file := filepath.Join(t.TempDir(), "config.yaml")
@@ -32,7 +32,7 @@ func TestDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !c.Auth.Local.Enabled || c.Auth.Local.Registration || len(c.Auth.OIDC.Providers) != 0 || c.Listen != ":8080" || c.DatabaseURL != "" || c.QuotaBytes != 2048<<20 {
+	if !c.Auth.Local.Enabled || c.Auth.Local.Registration || len(c.Auth.OIDC.Providers) != 0 || c.Listen != ":8080" || c.DatabaseURL != "" || c.QuotaBytes != 2048<<20 || c.RateLimit != 30 || len(c.TrustedProxies) != 0 {
 		t.Fatalf("defaults: %+v", c)
 	}
 }
@@ -66,17 +66,19 @@ func TestRefused(t *testing.T) {
 		env  map[string]string
 		want string
 	}{
-		"nobody can sign in":        {"auth:\n  local: { enabled: false }\n", nil, "nobody could sign in"},
-		"oidc off hides providers":  {"auth:\n  local: { enabled: false }\n  oidc:\n    enabled: false\n    providers:\n      - { id: a, issuer: https://x, client_id: c }\n", nil, "nobody could sign in"},
-		"a secret that is not set":  {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, client_secret_env: NOT_SET_ANYWHERE }\n", nil, "NOT_SET_ANYWHERE is empty"},
-		"two providers of one id":   {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c }\n      - { id: a, issuer: https://y, client_id: c }\n", nil, "unique"},
-		"a provider without issuer": {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, client_id: c }\n", nil, "issuer and client_id"},
-		"no address":                {"", map[string]string{"PUBLIC_URL": "sync.example.org"}, "PUBLIC_URL"},
-		"half of TLS":               {"", map[string]string{"TLS_CERT": "/cert.pem"}, "TLS_CERT and TLS_KEY"},
-		"a quota that is no number": {"", map[string]string{"QUOTA_MB": "lots"}, "QUOTA_MB"},
-		"mail without a sender":     {"", map[string]string{"SMTP_HOST": "smtp.example.org"}, "SMTP_FROM"},
-		"mail with an unknown TLS":  {"", map[string]string{"SMTP_HOST": "smtp.example.org", "SMTP_FROM": "a@example.org", "SMTP_TLS": "maybe"}, "SMTP_TLS"},
-		"broken yaml":               {"auth: [", nil, "config.yaml"},
+		"nobody can sign in":         {"auth:\n  local: { enabled: false }\n", nil, "nobody could sign in"},
+		"oidc off hides providers":   {"auth:\n  local: { enabled: false }\n  oidc:\n    enabled: false\n    providers:\n      - { id: a, issuer: https://x, client_id: c }\n", nil, "nobody could sign in"},
+		"a secret that is not set":   {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, client_secret_env: NOT_SET_ANYWHERE }\n", nil, "NOT_SET_ANYWHERE is empty"},
+		"two providers of one id":    {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c }\n      - { id: a, issuer: https://y, client_id: c }\n", nil, "unique"},
+		"a provider without issuer":  {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, client_id: c }\n", nil, "issuer and client_id"},
+		"no address":                 {"", map[string]string{"PUBLIC_URL": "sync.example.org"}, "PUBLIC_URL"},
+		"half of TLS":                {"", map[string]string{"TLS_CERT": "/cert.pem"}, "TLS_CERT and TLS_KEY"},
+		"a quota that is no number":  {"", map[string]string{"QUOTA_MB": "lots"}, "QUOTA_MB"},
+		"mail without a sender":      {"", map[string]string{"SMTP_HOST": "smtp.example.org"}, "SMTP_FROM"},
+		"mail with an unknown TLS":   {"", map[string]string{"SMTP_HOST": "smtp.example.org", "SMTP_FROM": "a@example.org", "SMTP_TLS": "maybe"}, "SMTP_TLS"},
+		"a rate that is no number":   {"", map[string]string{"RATE_LIMIT": "many"}, "RATE_LIMIT"},
+		"a proxy that is no address": {"", map[string]string{"TRUSTED_PROXY": "10.0.0.1, proxy.local"}, "TRUSTED_PROXY"},
+		"broken yaml":                {"auth: [", nil, "config.yaml"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -99,5 +101,19 @@ func TestMail(t *testing.T) {
 	c, err = load(t, "", map[string]string{"SMTP_HOST": "smtp.example.org", "SMTP_FROM": "sync@example.org", "SMTP_TLS": "TLS"})
 	if err != nil || c.Mail.Port != "465" {
 		t.Fatalf("mail with TLS: %+v %v", c.Mail, err)
+	}
+}
+
+func TestTrustedProxies(t *testing.T) {
+	c, err := load(t, "", map[string]string{"TRUSTED_PROXY": "10.1.2.3/8, 192.168.1.2 ::1", "RATE_LIMIT": "0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := []string{}
+	for _, p := range c.TrustedProxies {
+		got = append(got, p.String())
+	}
+	if strings.Join(got, " ") != "10.0.0.0/8 192.168.1.2/32 ::1/128" || c.RateLimit != 0 {
+		t.Fatalf("proxies %v, rate %d", got, c.RateLimit)
 	}
 }

@@ -56,7 +56,9 @@ func HashPassword(password string) string {
 	if _, err := rand.Read(salt); err != nil {
 		panic(err)
 	}
-	key := argon2.IDKey([]byte(password), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
+	key := withHashSlot(func() []byte {
+		return argon2.IDKey([]byte(password), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
+	})
 	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s", argon2.Version, argonMemory, argonTime, argonThreads,
 		base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(key))
 }
@@ -81,7 +83,9 @@ func CheckPassword(hash, password string) bool {
 	if err1 != nil || err2 != nil || len(want) == 0 {
 		return false
 	}
-	got := argon2.IDKey([]byte(password), salt, iterations, memory, threads, uint32(len(want)))
+	got := withHashSlot(func() []byte {
+		return argon2.IDKey([]byte(password), salt, iterations, memory, threads, uint32(len(want)))
+	})
 	return subtle.ConstantTimeCompare(got, want) == 1
 }
 
@@ -361,32 +365,6 @@ func (s *Server) formRequest(w http.ResponseWriter, r *http.Request) *store.Auth
 	return request
 }
 
-type failure struct {
-	count int
-	until time.Time
-}
-
-// blocked tells how long sign-ins for the name must still wait after wrong passwords.
-func (s *Server) blocked(name string) time.Duration {
-	if f, ok := s.failures.Load(name); ok {
-		return time.Until(f.(failure).until)
-	}
-	return 0
-}
-
-func (s *Server) failed(name string) {
-	f := failure{}
-	if old, ok := s.failures.Load(name); ok {
-		f = old.(failure)
-	}
-	f.count++
-	if f.count >= 5 {
-		// 2, 4, 8, … seconds, at most 5 minutes
-		f.until = time.Now().Add(min(time.Second<<min(f.count-4, 9), 5*time.Minute))
-	}
-	s.failures.Store(name, f)
-}
-
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if !s.cfg.Auth.Local.Enabled {
 		s.message(w, http.StatusForbidden, "Not possible", "Signing in with a password is switched off on this server.")
@@ -400,7 +378,8 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	again := func(status int, message string) {
 		s.page(w, status, "login", pageData{Title: "Sign in", Request: request.ID, Name: name, Error: message})
 	}
-	if wait := s.blocked(name); wait > 0 {
+	client := s.clientIP(r)
+	if wait := s.failures.wait(name, client); wait > 0 {
 		again(http.StatusTooManyRequests, fmt.Sprintf("Too many wrong passwords. Try again in %d seconds.", int(wait.Seconds())+1))
 		return
 	}
@@ -411,11 +390,11 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		hash = user.PasswordHash
 	}
 	if !CheckPassword(hash, r.PostFormValue("password")) || err != nil || user.Disabled || user.PasswordHash == "" {
-		s.failed(name)
+		s.failures.add(name, client)
 		again(http.StatusUnauthorized, "Wrong email, user name or password.")
 		return
 	}
-	s.failures.Delete(name)
+	s.failures.clear(name, client)
 	// an account someone created here themselves counts once its address is confirmed
 	if s.mail != nil && user.Email != "" && !user.EmailVerified {
 		s.page(w, http.StatusForbidden, "login", pageData{Title: "Sign in", Request: request.ID, Name: name, Unverified: true,
@@ -463,10 +442,9 @@ func (s *Server) mailTo(ctx context.Context, user *store.User, kind string, ttl 
 	if s.mail == nil || user.Email == "" {
 		return
 	}
-	if last, ok := s.mailed.Load(kind + user.Email); ok && time.Since(last.(time.Time)) < mailGap {
+	if !s.mailed.once(kind+" "+user.Email, mailGap) {
 		return
 	}
-	s.mailed.Store(kind+user.Email, time.Now())
 	token := randomToken()
 	if err := s.store.AddMailToken(ctx, hashToken(token), user.ID, kind, ttl); err != nil {
 		s.log.Error("mail token", "error", err)
@@ -637,8 +615,8 @@ func (s *Server) reset(w http.ResponseWriter, r *http.Request) {
 		s.failStore(w, err)
 		return
 	}
-	s.failures.Delete(user.Name)
-	s.failures.Delete(user.Email)
+	s.failures.forget(user.Name, user.Email)
+
 	s.messageBack(w, r, http.StatusOK, "Your password is changed", "Your devices were signed out. Go back to BrainSpace and sign in with the new password. Your sync password is still the same.")
 }
 

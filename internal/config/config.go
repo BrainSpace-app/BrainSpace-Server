@@ -5,7 +5,9 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
+
 	"os"
 	"strconv"
 	"strings"
@@ -63,8 +65,12 @@ type Config struct {
 	MaxUploadBytes int64
 	// QuotaBytes limits what one user's documents may hold; 0 for no limit.
 	QuotaBytes int64
-	Auth       Auth
-	Mail       Mail
+	// RateLimit is how many requests one address may send to the sign-in routes per minute; 0 for no limit.
+	RateLimit int
+	// TrustedProxies are the reverse proxies whose X-Forwarded-For names the client's address.
+	TrustedProxies []netip.Prefix
+	Auth           Auth
+	Mail           Mail
 }
 
 // Mail is how the server sends mail: links to confirm an address and to set a new password. Without a host it
@@ -102,6 +108,23 @@ func envBytes(name string, fallback int64) (int64, error) {
 	return n << 20, nil
 }
 
+// prefixes reads a list of addresses and networks, e.g. "10.0.0.0/8, 192.168.1.2".
+func prefixes(list string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, item := range strings.FieldsFunc(list, func(r rune) bool { return r == ',' || r == ' ' }) {
+		if p, err := netip.ParsePrefix(item); err == nil {
+			out = append(out, p.Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(item)
+		if err != nil {
+			return nil, fmt.Errorf("TRUSTED_PROXY: %q is no address or network", item)
+		}
+		out = append(out, netip.PrefixFrom(addr.Unmap(), addr.Unmap().BitLen()))
+	}
+	return out, nil
+}
+
 // Load reads the configuration. A missing config file means local accounts without registration.
 func Load() (*Config, error) {
 	c := &Config{
@@ -117,6 +140,12 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	if c.QuotaBytes, err = envBytes("QUOTA_MB", 2048<<20); err != nil {
+		return nil, err
+	}
+	if c.RateLimit, err = strconv.Atoi(env("RATE_LIMIT", "30")); err != nil || c.RateLimit < 0 {
+		return nil, fmt.Errorf("RATE_LIMIT must be a number of requests per minute, not %q", os.Getenv("RATE_LIMIT"))
+	}
+	if c.TrustedProxies, err = prefixes(env("TRUSTED_PROXY", "")); err != nil {
 		return nil, err
 	}
 	c.Auth.Local.Enabled = true
