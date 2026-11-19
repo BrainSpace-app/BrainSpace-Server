@@ -1,5 +1,5 @@
 # On a tag v*: the program for each system in an archive, with SHA256SUMS, in a GitHub release, and the Docker image
-# on ghcr.io. Both jobs run on the self-hosted runner in a container.
+# on ghcr.io. Both jobs run on the self-hosted runner, the binaries in a container.
 name: Release
 
 on:
@@ -80,11 +80,8 @@ jobs:
 
   image:
     runs-on: [self-hosted, Linux, X64]
-    # the runner's Docker through its socket; the login stays in this container instead of the runner's home
-    container:
-      image: docker:28-cli
-      # SELinux on the runner keeps containers from its socket otherwise
-      options: -v /var/run/docker.sock:/var/run/docker.sock --security-opt label=disable
+    # on the runner itself, as a job container's root may not use the runner's Docker; login-action logs out again at
+    # the end of the job
     timeout-minutes: 30
     permissions:
       contents: read
