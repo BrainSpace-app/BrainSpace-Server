@@ -72,7 +72,8 @@ jobs:
     # afterwards, as they stay on the runner otherwise
     container:
       image: docker:28-cli
-      options: -v /var/run/docker.sock:/var/run/docker.sock
+      # SELinux on the runner keeps containers from its socket otherwise
+      options: -v /var/run/docker.sock:/var/run/docker.sock --security-opt label=disable
     timeout-minutes: 20
     env:
       IMAGE: brainspace-sync:ci-${{ github.run_id }}-${{ github.run_attempt }}

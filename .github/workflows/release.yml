@@ -83,7 +83,8 @@ jobs:
     # the runner's Docker through its socket; the login stays in this container instead of the runner's home
     container:
       image: docker:28-cli
-      options: -v /var/run/docker.sock:/var/run/docker.sock
+      # SELinux on the runner keeps containers from its socket otherwise
+      options: -v /var/run/docker.sock:/var/run/docker.sock --security-opt label=disable
     timeout-minutes: 30
     permissions:
       contents: read
