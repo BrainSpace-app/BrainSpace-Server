@@ -22,6 +22,11 @@ jobs:
     runs-on: [self-hosted, Linux, X64]
     container: debian:trixie-slim
     timeout-minutes: 20
+    # /github/home outlives the job on the self-hosted runner and holds other jobs' files, a broken module cache among
+    # them; the container's own /root goes with the container
+    env:
+      GOPATH: /root/go
+      GOCACHE: /root/.cache/go-build
     # reached by its name from the job's container; no port on the runner, so parallel runs do not collide
     services:
       postgres:
