@@ -1,5 +1,5 @@
-# On a tag v*: the program for each system in an archive, with SHA256SUMS, in a GitHub release, and the Docker image
-# on ghcr.io. Both jobs run on the self-hosted runner, the binaries in a container.
+# On a tag v*: the program for Linux (amd64, arm64) in an archive, with SHA256SUMS, in a GitHub release, and the
+# Docker image on ghcr.io. Both jobs run on the self-hosted runner, the binaries in a container.
 name: Release
 
 on:
@@ -25,7 +25,7 @@ jobs:
     steps:
       # Go fetches modules over TLS with the system's certificates
       - name: Install Debian packages
-        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates gh zip
+        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates gh
 
       - uses: actions/checkout@v7
         with:
@@ -43,22 +43,15 @@ jobs:
           go install github.com/google/go-licenses/v2@v2.0.1
           go-licenses save ./... --ignore github.com/BrainSpace-app/BrainSpace-Server --save_path="$RUNNER_TEMP/licenses"
           mkdir dist
-          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
-            os=${target%/*} arch=${target#*/}
-            name=brainspace-sync_${version}_${os}_${arch}
-            exe=brainspace-sync
-            [ "$os" = windows ] && exe=brainspace-sync.exe
+          for arch in amd64 arm64; do
+            name=brainspace-sync_${version}_linux_${arch}
             mkdir -p "build/$name"
-            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath \
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath \
               -ldflags "-s -w -X github.com/BrainSpace-app/BrainSpace-Server/internal/server.Version=${TAG}" \
-              -o "build/$name/$exe" ./cmd/brainspace-sync
+              -o "build/$name/brainspace-sync" ./cmd/brainspace-sync
             cp LICENSE README.md CHANGELOG.md config.example.yaml "build/$name/"
             cp -r "$RUNNER_TEMP/licenses" "build/$name/third-party-licenses"
-            if [ "$os" = windows ]; then
-              (cd build && zip -qr "../dist/$name.zip" "$name")
-            else
-              tar -czf "dist/$name.tar.gz" -C build "$name"
-            fi
+            tar -czf "dist/$name.tar.gz" -C build "$name"
           done
           (cd dist && sha256sum -- * > SHA256SUMS)
           ls -l dist

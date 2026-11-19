@@ -27,8 +27,8 @@ Then, in BrainSpace: Settings › Sync › BrainSpace server, enter the address 
 [docs/self-hosting.md](docs/self-hosting.md) explains HTTPS, Postgres, OpenID Connect, mail, limits, backups and
 updates. [openapi.yaml](openapi.yaml) describes the API.
 
-Each [release](https://github.com/BrainSpace-app/BrainSpace-Server/releases) also has the program for Linux, macOS
-and Windows, and the image is at `ghcr.io/brainspace-app/brainspace-server`.
+Each [release](https://github.com/BrainSpace-app/BrainSpace-Server/releases) also has the program for Linux (amd64 and
+arm64), and the image is at `ghcr.io/brainspace-app/brainspace-server`.
 
 ## Build and test
 
