@@ -1,5 +1,6 @@
 # The server's tests on SQLite and Postgres, the licenses of what it is built from, its Docker image, and whether the
-# copies of the app's look are those of the app commit assets/app.json names.
+# copies of the app's look are those of the app commit assets/app.json names. Every job runs on the self-hosted runner
+# in a container.
 name: CI
 
 on:
@@ -18,8 +19,10 @@ permissions:
 jobs:
   server:
     name: sync server
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, Linux, X64]
+    container: debian:trixie-slim
     timeout-minutes: 20
+    # reached by its name from the job's container; no port on the runner, so parallel runs do not collide
     services:
       postgres:
         image: postgres:17
@@ -27,13 +30,16 @@ jobs:
           POSTGRES_DB: brainspace
           POSTGRES_USER: brainspace
           POSTGRES_PASSWORD: brainspace
-        ports: ['5432:5432']
         options: >-
           --health-cmd "pg_isready -U brainspace" --health-interval 5s --health-timeout 5s --health-retries 10
     defaults:
       run:
         shell: bash
     steps:
+      # Go fetches modules over TLS with the system's certificates
+      - name: Install Debian packages
+        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates
+
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -44,7 +50,7 @@ jobs:
 
       - name: Format, vet and test
         env:
-          TEST_DATABASE_URL: postgres://brainspace:brainspace@localhost:5432/brainspace?sslmode=disable
+          TEST_DATABASE_URL: postgres://brainspace:brainspace@postgres:5432/brainspace?sslmode=disable
         run: |
           unformatted=$(gofmt -l .)
           [ -z "$unformatted" ] || { echo "::error::gofmt: $unformatted"; exit 1; }
@@ -59,21 +65,48 @@ jobs:
           go-licenses check ./... --ignore github.com/BrainSpace-app/BrainSpace-Server \
             --allowed_licenses=MIT,BSD-2-Clause,BSD-3-Clause,ISC,Apache-2.0,MPL-2.0
 
-      - name: Docker image
-        run: docker build -t brainspace-sync .
+  image:
+    name: docker image
+    runs-on: [self-hosted, Linux, X64]
+    # the runner's Docker through its socket; the image and the container get names of this run and are removed
+    # afterwards, as they stay on the runner otherwise
+    container:
+      image: docker:28-cli
+      options: -v /var/run/docker.sock:/var/run/docker.sock
+    timeout-minutes: 20
+    env:
+      IMAGE: brainspace-sync:ci-${{ github.run_id }}-${{ github.run_attempt }}
+      NAME: brainspace-sync-ci-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
-      # the image starts with the built-in database and answers
+      - name: Build
+        run: docker build -t "$IMAGE" .
+
+      # the image starts with the built-in database and answers; it joins the job container's network, as a port it
+      # published would be on the runner, not in this container
       - name: Start check
+        env:
+          NETWORK: ${{ job.container.network }}
         run: |
-          docker run -d --name sync -p 8080:8080 -e PUBLIC_URL=http://localhost:8080 brainspace-sync
-          for i in $(seq 1 30); do curl -fsS http://localhost:8080/api/v1/info && break; sleep 1; done
-          curl -fsS http://localhost:8080/api/v1/info | grep -q brainspace-sync
-          docker exec -e PASSWORD=a-long-password sync brainspace-sync user add ada
-          docker rm -f sync
+          apk add --no-cache curl
+          docker run -d --name "$NAME" --network "$NETWORK" -e PUBLIC_URL="http://$NAME:8080" "$IMAGE"
+          for i in $(seq 1 30); do curl -fsS "http://$NAME:8080/api/v1/info" && break; sleep 1; done
+          curl -fsS "http://$NAME:8080/api/v1/info" | grep -q brainspace-sync
+          docker exec -e PASSWORD=a-long-password "$NAME" brainspace-sync user add ada
+
+      - name: Clean up
+        if: always()
+        run: |
+          docker rm -f "$NAME" || true
+          docker image rm "$IMAGE" || true
 
   assets:
     name: app assets
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, Linux, X64]
+    container: debian:trixie-slim
     timeout-minutes: 5
     env:
       # a token that can read the private app repository; without it (as in pull requests from forks) the check is
@@ -88,7 +121,9 @@ jobs:
         if: env.APP_REPO_TOKEN != ''
         env:
           GH_TOKEN: ${{ secrets.APP_REPO_TOKEN }}
-        run: scripts/update-assets.sh --check
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends ca-certificates gh jq
+          scripts/update-assets.sh --check
 
       - name: No token
         if: env.APP_REPO_TOKEN == ''

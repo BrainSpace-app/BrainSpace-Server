@@ -1,5 +1,5 @@
 # On a tag v*: the program for each system in an archive, with SHA256SUMS, in a GitHub release, and the Docker image
-# on ghcr.io.
+# on ghcr.io. Both jobs run on the self-hosted runner in a container.
 name: Release
 
 on:
@@ -14,7 +14,8 @@ permissions:
 
 jobs:
   binaries:
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, Linux, X64]
+    container: debian:trixie-slim
     timeout-minutes: 20
     permissions:
       contents: write
@@ -22,6 +23,10 @@ jobs:
       run:
         shell: bash
     steps:
+      # Go fetches modules over TLS with the system's certificates
+      - name: Install Debian packages
+        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates gh zip
+
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -74,7 +79,11 @@ jobs:
           fi
 
   image:
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, Linux, X64]
+    # the runner's Docker through its socket; the login stays in this container instead of the runner's home
+    container:
+      image: docker:28-cli
+      options: -v /var/run/docker.sock:/var/run/docker.sock
     timeout-minutes: 30
     permissions:
       contents: read
