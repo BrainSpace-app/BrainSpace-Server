@@ -784,6 +784,12 @@ func (s *Store) TokenUser(ctx context.Context, hash, kind string) (*User, string
 	return u, session, nil
 }
 
+// DeleteSessions signs the account out everywhere: it removes all its tokens.
+func (s *Store) DeleteSessions(ctx context.Context, userID int64) error {
+	_, err := s.exec(ctx, s.db, `DELETE FROM tokens WHERE user_id = ?`, userID)
+	return err
+}
+
 // DeleteSession removes all tokens of a sign-in.
 func (s *Store) DeleteSession(ctx context.Context, session string) error {
 	_, err := s.exec(ctx, s.db, `DELETE FROM tokens WHERE session = ?`, session)

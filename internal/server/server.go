@@ -29,7 +29,7 @@ const APIVersion = 1
 
 // Features names the optional abilities of this server, which /api/v1/info lists. An app uses one only when the
 // server lists it; openapi.yaml says what each one means.
-var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce"}
+var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all"}
 
 // Server serves the sign-in pages and the API.
 type Server struct {
@@ -97,6 +97,7 @@ func (s *Server) Handler() http.Handler {
 	}
 	api("GET /api/v1/me", s.me)
 	api("POST /api/v1/logout", s.logout)
+	api("POST /api/v1/logout/all", s.logoutAll)
 	api("GET /api/v1/keys", s.getKeys)
 	api("PUT /api/v1/keys", s.putKeys)
 	api("GET /api/v1/users/{name}/key", s.lookingUp(s.userKey))

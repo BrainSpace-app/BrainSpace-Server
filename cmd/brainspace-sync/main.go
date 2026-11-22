@@ -7,6 +7,7 @@
 //	brainspace-sync user passwd <name>       set another password
 //	brainspace-sync user disable <name>      block an account and sign it out everywhere
 //	brainspace-sync user enable <name>
+//	brainspace-sync user signout <name>      sign the account out on every device, without blocking it
 //	brainspace-sync user delete <name>       delete an account and its decks; refused while it shares decks
 //	brainspace-sync user list
 //	brainspace-sync health                   exit 0 when the running server answers (for the container)
@@ -161,7 +162,7 @@ func user(ctx context.Context, cfg *config.Config, st *store.Store, args []strin
 		args = args[:2]
 	}
 	if len(args) != 2 || (args[0] == "email" && email == "") {
-		return errors.New("usage: brainspace-sync user add <name> [email] | email <name> <email> | passwd|disable|enable|delete <name> | list")
+		return errors.New("usage: brainspace-sync user add <name> [email] | email <name> <email> | passwd|disable|enable|signout|delete <name> | list")
 	}
 	name := store.CleanName(args[1])
 	switch args[0] {
@@ -218,6 +219,8 @@ func user(ctx context.Context, cfg *config.Config, st *store.Store, args []strin
 		return st.SetDisabled(ctx, u.ID, true)
 	case "enable":
 		return st.SetDisabled(ctx, u.ID, false)
+	case "signout":
+		return st.DeleteSessions(ctx, u.ID)
 	case "delete":
 		err := server.DeleteAccount(ctx, st, cfg.DataDir, u.ID)
 		if errors.Is(err, store.ErrShared) {
