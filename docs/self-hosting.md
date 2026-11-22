@@ -121,6 +121,16 @@ particular account sends `login_hint` to `/authorize`: the sign-in page shows it
 too. Set `prompt` to `login` to have the provider ask for the password every time, or to `""` to send nothing.
 `none` is refused: it would fail for everyone not signed in at the provider already.
 
+#### Linking a provider to an account
+
+An account is tied to a provider's identity only when it was made through the provider, or when the person links
+it: signed in, the app asks for a link (`POST /api/v1/account/identities/<provider>`) and opens it, the person signs
+in at the provider, and that identity signs in to the account from then on. A person with a password account who
+later uses the company's provider links it this way instead of getting a second, empty account. The server never
+links by email address. An identity signs in to one account only, and the last way to sign in (no password and no
+other identity) cannot be unlinked. An account made through a provider can add a password
+(`PUT /api/v1/account/password`); changing a password needs the current one, and either signs the other devices out.
+
 #### Notes on providers
 
 Not tested with each provider; from their documentation. Register a confidential client with the redirect address

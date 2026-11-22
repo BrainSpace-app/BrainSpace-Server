@@ -271,6 +271,9 @@ ALTER TABLE auth_requests ADD COLUMN provider_verifier TEXT NOT NULL DEFAULT '';
 `, `
 -- the account the app asked to sign in, to fill in and to pass to the provider
 ALTER TABLE auth_requests ADD COLUMN login_hint TEXT NOT NULL DEFAULT '';
+`, `
+-- a request to link a provider's identity to this account instead of signing in, made by a signed-in app
+ALTER TABLE auth_requests ADD COLUMN link_user_id BIGINT NOT NULL DEFAULT 0;
 `}
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -488,6 +491,76 @@ func (s *Store) SetKeys(ctx context.Context, id int64, keys, publicKey string) e
 	return err
 }
 
+// Identity is a provider's account that signs in to an account here.
+type Identity struct {
+	Issuer, Subject string
+}
+
+// Identities lists the identities that sign in to the account.
+func (s *Store) Identities(ctx context.Context, userID int64) ([]Identity, error) {
+	rows, err := s.db.QueryContext(ctx, s.q(`SELECT issuer, subject FROM identities WHERE user_id = ? ORDER BY issuer, subject`), userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Identity{}
+	for rows.Next() {
+		var i Identity
+		if err := rows.Scan(&i.Issuer, &i.Subject); err != nil {
+			return nil, err
+		}
+		out = append(out, i)
+	}
+	return out, rows.Err()
+}
+
+// LinkIdentity lets the identity sign in to the account. ErrConflict when it signs in to another account already;
+// linking it again to the same account changes nothing.
+func (s *Store) LinkIdentity(ctx context.Context, userID int64, issuer, subject string) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		var owner int64
+		err := s.row(ctx, tx, `SELECT user_id FROM identities WHERE issuer = ? AND subject = ?`, issuer, subject).Scan(&owner)
+		switch {
+		case err == nil && owner == userID:
+			return nil
+		case err == nil:
+			return ErrConflict
+		case !errors.Is(err, sql.ErrNoRows):
+			return err
+		}
+		_, err = s.exec(ctx, tx, `INSERT INTO identities (issuer, subject, user_id) VALUES (?, ?, ?)`, issuer, subject, userID)
+		if err != nil && uniqueViolation(err) != "" {
+			return ErrConflict
+		}
+		return err
+	})
+}
+
+// ErrLastSignIn is returned when a change would leave an account with no way to sign in.
+var ErrLastSignIn = errors.New("the account would have no way to sign in")
+
+// UnlinkIdentity stops the identity from signing in to the account; ErrLastSignIn when the account has no password
+// and no other identity.
+func (s *Store) UnlinkIdentity(ctx context.Context, userID int64, issuer, subject string) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		n, err := s.exec(ctx, tx, `DELETE FROM identities WHERE user_id = ? AND issuer = ? AND subject = ?`, userID, issuer, subject)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		var ways int
+		if err := s.row(ctx, tx, `SELECT (SELECT COUNT(*) FROM identities WHERE user_id = ?) + (SELECT COUNT(*) FROM users WHERE id = ? AND password_hash <> '')`, userID, userID).Scan(&ways); err != nil {
+			return err
+		}
+		if ways == 0 {
+			return ErrLastSignIn
+		}
+		return nil
+	})
+}
+
 // UserByIdentity finds the account an OIDC identity belongs to.
 func (s *Store) UserByIdentity(ctx context.Context, issuer, subject string) (*User, error) {
 	return scanUser(s.row(ctx, s.db, `SELECT `+userColumns+` FROM users WHERE id = (SELECT user_id FROM identities WHERE issuer = ? AND subject = ?)`, issuer, subject))
@@ -541,6 +614,8 @@ type AuthRequest struct {
 	// LoginHint is the account the app asked to sign in, or empty.
 	LoginHint string
 	UserID    int64
+	// LinkUserID is the account to link the provider's identity to; 0 for a sign-in.
+	LinkUserID int64
 }
 
 // CreateAuthRequest remembers what an app asked for when it sent the user to sign in.
@@ -551,11 +626,11 @@ func (s *Store) CreateAuthRequest(ctx context.Context, r AuthRequest, ttl time.D
 	return err
 }
 
-const authColumns = `id, redirect_uri, challenge, state, provider, nonce, provider_verifier, login_hint, COALESCE(user_id, 0)`
+const authColumns = `id, redirect_uri, challenge, state, provider, nonce, provider_verifier, login_hint, COALESCE(user_id, 0), link_user_id`
 
 func scanAuth(row *sql.Row) (*AuthRequest, error) {
 	var r AuthRequest
-	if err := row.Scan(&r.ID, &r.RedirectURI, &r.Challenge, &r.State, &r.Provider, &r.Nonce, &r.ProviderVerifier, &r.LoginHint, &r.UserID); err != nil {
+	if err := row.Scan(&r.ID, &r.RedirectURI, &r.Challenge, &r.State, &r.Provider, &r.Nonce, &r.ProviderVerifier, &r.LoginHint, &r.UserID, &r.LinkUserID); err != nil {
 		return nil, notFound(err)
 	}
 	return &r, nil
@@ -581,6 +656,34 @@ func (s *Store) CompleteAuthRequest(ctx context.Context, id string, userID int64
 	if err == nil && n == 0 {
 		return ErrNotFound
 	}
+	return err
+}
+
+// CreateLinkRequest remembers that the account asked to link an identity at the provider; ticketHash is the hash of
+// the one-time ticket in the link the app opens.
+func (s *Store) CreateLinkRequest(ctx context.Context, ticketHash string, userID int64, provider string, ttl time.Duration) error {
+	_, _ = s.exec(ctx, s.db, `DELETE FROM auth_requests WHERE expires_at < ?`, now())
+	_, err := s.exec(ctx, s.db, `INSERT INTO auth_requests (id, redirect_uri, challenge, state, provider, link_user_id, expires_at) VALUES (?, '', '', '', ?, ?, ?)`,
+		ticketHash, provider, userID, time.Now().Add(ttl).UnixMilli())
+	return err
+}
+
+// ClaimLinkRequest takes the link request of a ticket's hash and gives it the id the window keeps in its cookie
+// from now on, so the ticket works once.
+func (s *Store) ClaimLinkRequest(ctx context.Context, ticketHash, id string) (*AuthRequest, error) {
+	n, err := s.exec(ctx, s.db, `UPDATE auth_requests SET id = ? WHERE id = ? AND link_user_id <> 0 AND code_hash = '' AND expires_at >= ?`, id, ticketHash, now())
+	if err != nil {
+		return nil, err
+	}
+	if n == 0 {
+		return nil, ErrNotFound
+	}
+	return s.AuthRequest(ctx, id)
+}
+
+// EndAuthRequest removes a sign-in or link request that is done.
+func (s *Store) EndAuthRequest(ctx context.Context, id string) error {
+	_, err := s.exec(ctx, s.db, `DELETE FROM auth_requests WHERE id = ?`, id)
 	return err
 }
 
@@ -707,6 +810,12 @@ func (s *Store) TokenUser(ctx context.Context, hash, kind string) (*User, string
 		return nil, "", ErrNotFound
 	}
 	return u, session, nil
+}
+
+// DeleteOtherSessions signs the account out everywhere but in the sign-in keep.
+func (s *Store) DeleteOtherSessions(ctx context.Context, userID int64, keep string) error {
+	_, err := s.exec(ctx, s.db, `DELETE FROM tokens WHERE user_id = ? AND session <> ?`, userID, keep)
+	return err
 }
 
 // DeleteSession removes all tokens of a sign-in.

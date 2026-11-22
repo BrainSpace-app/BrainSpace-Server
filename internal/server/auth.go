@@ -360,6 +360,10 @@ func loginHint(hint string) string {
 // finish sends the window back to the app with a code for the user who signed in, through the provider (empty for
 // a password).
 func (s *Server) finish(w http.ResponseWriter, r *http.Request, request *store.AuthRequest, user *store.User, provider string) {
+	if request.LinkUserID != 0 {
+		s.expired(w)
+		return
+	}
 	code := randomToken()
 	if err := s.store.CompleteAuthRequest(r.Context(), request.ID, user.ID, provider, hashToken(code), codeTTL); err != nil {
 		s.expired(w)
@@ -378,7 +382,7 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, request *store.A
 // another site cannot post the form for the user.
 func (s *Server) formRequest(w http.ResponseWriter, r *http.Request) *store.AuthRequest {
 	request, err := s.pending(r)
-	if err != nil || subtle.ConstantTimeCompare([]byte(request.ID), []byte(r.PostFormValue("request"))) != 1 {
+	if err != nil || request.LinkUserID != 0 || subtle.ConstantTimeCompare([]byte(request.ID), []byte(r.PostFormValue("request"))) != 1 {
 		s.expired(w)
 		return nil
 	}
@@ -427,7 +431,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 // loginPage shows the sign-in page again for the sign-in in progress, e.g. coming back from the account form.
 func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
 	request, err := s.pending(r)
-	if err != nil {
+	if err != nil || request.LinkUserID != 0 {
 		s.expired(w)
 		return
 	}
@@ -436,7 +440,7 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) registerPage(w http.ResponseWriter, r *http.Request) {
 	request, err := s.pending(r)
-	if !s.cfg.Auth.Local.Registration || err != nil {
+	if !s.cfg.Auth.Local.Registration || err != nil || request.LinkUserID != 0 {
 		s.expired(w)
 		return
 	}
@@ -738,7 +742,7 @@ func (s *Server) readyProvider(w http.ResponseWriter, r *http.Request) *oidcProv
 
 func (s *Server) oidcStart(w http.ResponseWriter, r *http.Request) {
 	request, err := s.pending(r)
-	if err != nil {
+	if err != nil || (request.LinkUserID != 0 && request.Provider != r.PathValue("provider")) {
 		s.expired(w)
 		return
 	}
@@ -811,6 +815,10 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if request.LinkUserID != 0 {
+		s.finishLink(w, r, request, provider, idToken)
+		return
+	}
 	user, err := s.store.UserByIdentity(r.Context(), idToken.Issuer, idToken.Subject)
 	if errors.Is(err, store.ErrNotFound) {
 		if !provider.config.CreatesUsers() {
