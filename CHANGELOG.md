@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A refresh token used several times at once can no longer leave working tokens in a session its reuse ended.
+
 ## 0.1.0 (2026-11-21)
 
 The first release of the sync server on its own, split out of the BrainSpace app repository.
