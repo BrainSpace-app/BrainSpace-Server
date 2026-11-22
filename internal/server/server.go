@@ -46,6 +46,8 @@ type Server struct {
 	mail Mailer
 	// when a mail of a kind last went to an address
 	mailed recent
+	// when accounts that were never confirmed were last deleted
+	swept recent
 }
 
 // New makes a server; it looks the OIDC providers up, so they must be reachable.
@@ -56,6 +58,8 @@ func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Log
 	}
 	if cfg.Mail.Enabled() {
 		s.mail = smtpMailer{cfg: cfg.Mail}
+	} else if cfg.Auth.Local.Registration {
+		log.Warn("registration is open but the server cannot send mail: anyone can create an account with any email address, unconfirmed; set SMTP_HOST")
 	}
 	if err := s.setupOIDC(ctx); err != nil {
 		return nil, err

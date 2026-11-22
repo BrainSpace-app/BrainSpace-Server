@@ -378,13 +378,49 @@ func (s *Store) UserByLogin(ctx context.Context, login string) (*User, error) {
 }
 
 // SetEmail sets the account's email address and whether it is confirmed; ErrEmailTaken when another account has it.
+// A confirmed address is taken from an account that has it unconfirmed.
 func (s *Store) SetEmail(ctx context.Context, id int64, email string, verified bool) error {
 	v := 0
 	if verified {
 		v = 1
 	}
-	_, err := s.exec(ctx, s.db, `UPDATE users SET email = ?, email_verified = ? WHERE id = ?`, CleanName(email), v, id)
-	return userConflict(err)
+	return userConflict(s.tx(ctx, func(tx *sql.Tx) error {
+		if verified {
+			if err := s.releaseEmail(ctx, tx, email); err != nil {
+				return err
+			}
+		}
+		_, err := s.exec(ctx, tx, `UPDATE users SET email = ?, email_verified = ? WHERE id = ?`, CleanName(email), v, id)
+		return err
+	}))
+}
+
+// releaseEmail takes the address from an account that has it but never confirmed it.
+func (s *Store) releaseEmail(ctx context.Context, db queryer, email string) error {
+	if CleanName(email) == "" {
+		return nil
+	}
+	_, err := s.exec(ctx, db, `UPDATE users SET email = '' WHERE lower(email) = ? AND email_verified = 0`, CleanName(email))
+	return err
+}
+
+// unused is an account made with a password whose address was never confirmed and that holds nothing yet: no keys,
+// no documents, no identity. With mail switched on, such an account has never signed in.
+const unused = `email <> '' AND email_verified = 0 AND password_hash <> '' AND public_key = '' AND keys = ''
+  AND NOT EXISTS (SELECT 1 FROM doc_members m WHERE m.user_id = users.id)
+  AND NOT EXISTS (SELECT 1 FROM identities i WHERE i.user_id = users.id)`
+
+// DeleteUnconfirmed deletes the unused accounts made before a time, so nobody holds a name or an address with an
+// account they never confirmed.
+func (s *Store) DeleteUnconfirmed(ctx context.Context, before time.Time) (int64, error) {
+	return s.exec(ctx, s.db, `DELETE FROM users WHERE created_at < ? AND `+unused, before.UnixMilli())
+}
+
+// DeleteUnconfirmedHolder deletes the unused account that has the address, if there is one: a new account for the
+// address replaces it, and whoever opens the link sent to the address confirms theirs.
+func (s *Store) DeleteUnconfirmedHolder(ctx context.Context, email string) error {
+	_, err := s.exec(ctx, s.db, `DELETE FROM users WHERE lower(email) = ? AND `+unused, CleanName(email))
+	return err
 }
 
 // AddMailToken stores a link's token by its hash; it replaces the user's earlier ones of the kind.
@@ -496,6 +532,10 @@ func (s *Store) CreateIdentityUser(ctx context.Context, issuer, subject, name, e
 	base := CleanName(name)
 	if base == "" {
 		base = "user"
+	}
+	// the provider has checked the address
+	if err := s.releaseEmail(ctx, s.db, email); err != nil {
+		return nil, err
 	}
 	var user *User
 	for n := 1; ; n++ {
