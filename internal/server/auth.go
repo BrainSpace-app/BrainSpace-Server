@@ -396,6 +396,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	if !CheckPassword(hash, r.PostFormValue("password")) || err != nil || user.Disabled || user.PasswordHash == "" {
 		s.failures.add(name, client)
+		s.log.Warn("sign-in failed", "login", name, "address", client)
 		again(http.StatusUnauthorized, "Wrong email, user name or password.")
 		return
 	}
@@ -406,6 +407,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 			Info: "Confirm your email address first: open the link we sent to " + user.Email + "."})
 		return
 	}
+	s.log.Info("signed in", "user", user.Name, "with", "password", "address", client)
 	s.finish(w, r, request, user)
 }
 
@@ -529,6 +531,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		s.failStore(w, err)
 		return
 	}
+	s.log.Info("account created", "user", user.Name, "address", s.clientIP(r))
 	if s.mail == nil {
 		// a server that cannot send mail takes the address as given
 		s.finish(w, r, request, user)
@@ -555,10 +558,12 @@ func (s *Server) resendVerification(w http.ResponseWriter, r *http.Request) {
 
 // verify is the link from the confirmation mail. It is usually opened in the browser, not in the app's window.
 func (s *Server) verify(w http.ResponseWriter, r *http.Request) {
-	if _, err := s.store.ConfirmEmail(r.Context(), hashToken(r.URL.Query().Get("token"))); err != nil {
+	user, err := s.store.ConfirmEmail(r.Context(), hashToken(r.URL.Query().Get("token")))
+	if err != nil {
 		s.messageBack(w, r, http.StatusBadRequest, "This link no longer works", "It was used already or is too old. Sign in from BrainSpace; if your address still needs confirming, you can have a new link sent there.")
 		return
 	}
+	s.log.Info("email address confirmed", "user", user.Name)
 	s.messageBack(w, r, http.StatusOK, "Your email address is confirmed", "Go back to BrainSpace and sign in.")
 }
 
@@ -621,7 +626,7 @@ func (s *Server) reset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.failures.forget(user.Name, user.Email)
-
+	s.log.Info("password set through the mailed link; signed out everywhere", "user", user.Name, "address", s.clientIP(r))
 	s.messageBack(w, r, http.StatusOK, "Your password is changed", "Your devices were signed out. Go back to BrainSpace and sign in with the new password. Your sync password is still the same.")
 }
 
@@ -737,6 +742,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		s.message(w, http.StatusForbidden, "Account blocked", "This account is blocked. Ask the server's administrator.")
 		return
 	}
+	s.log.Info("signed in", "user", user.Name, "with", provider.config.ID, "address", s.clientIP(r))
 	s.finish(w, r, request, user)
 }
 

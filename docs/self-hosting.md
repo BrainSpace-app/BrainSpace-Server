@@ -142,6 +142,11 @@ period for a lost answer) signs that device out, since someone else may have a c
 (`/authorize`, `/login`, `/register`, `/forgot`, `/reset`, `/token`). After five wrong passwords for a name, further
 tries for that name from the same address wait, up to five minutes; the name still signs in from anywhere else.
 
+## The log
+
+The server logs sign-ins (with the way and the address), wrong passwords, new accounts, confirmed addresses,
+passwords set through a mail, and the start and end of sharing.
+
 ## Backup
 
 Back up the volume `data` (the database file `brainspace-sync.db` and the folder `media/`), and with Postgres the

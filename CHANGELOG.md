@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Sign-ins, wrong passwords, new accounts, confirmed addresses, passwords set through a mail, and the start and end
+  of sharing are logged.
+
 ## 0.1.0 (2026-11-21)
 
 The first release of the sync server on its own, split out of the BrainSpace app repository.
