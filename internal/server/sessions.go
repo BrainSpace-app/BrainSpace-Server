@@ -13,14 +13,15 @@ import (
 // sessionID names a sign-in in the API; the id in tokens.session itself stays on the server.
 func sessionID(session string) string { return hashToken("session\n" + session)[:22] }
 
-// deviceName is the name an app gives its device at /token, when it is a plausible one.
+// deviceName is the name an app gives its device at /token, when it is a plausible one. Control and format
+// characters (bidi overrides, zero-width spaces) could make a name look like another one, so they make it unusable.
 func deviceName(name string) string {
-	name = strings.TrimSpace(name)
-	if !utf8.ValidString(name) || strings.ContainsFunc(name, unicode.IsControl) {
+	if !utf8.ValidString(name) || strings.ContainsFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) {
 		return ""
 	}
+	name = strings.TrimSpace(name)
 	if utf8.RuneCountInString(name) > 64 {
-		name = string([]rune(name)[:64])
+		name = strings.TrimSpace(string([]rune(name)[:64]))
 	}
 	return name
 }

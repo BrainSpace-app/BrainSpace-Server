@@ -46,6 +46,8 @@ type Server struct {
 	mail Mailer
 	// when a mail of a kind last went to an address
 	mailed recent
+	// when a sign-in was last noted as used, so not every request writes to the database
+	touched recent
 }
 
 // New makes a server; it looks the OIDC providers up, so they must be reachable.
@@ -199,12 +201,24 @@ func (s *Server) authenticated(next func(http.ResponseWriter, *http.Request, *st
 			fail(w, http.StatusUnauthorized, "sign in again")
 			return
 		}
-		_ = s.store.TouchSession(r.Context(), session)
+		s.touch(r.Context(), session)
 		next(w, r.WithContext(context.WithValue(r.Context(), sessionKey{}, session)), user)
 	}
 }
 
 type sessionKey struct{}
+
+// touch notes that the sign-in is in use, at most every touchGap.
+func (s *Server) touch(ctx context.Context, session string) {
+	if !s.touched.once(session, touchGap) {
+		return
+	}
+	if err := s.store.TouchSession(ctx, session); err != nil {
+		s.log.Warn("noting a sign-in's use", "error", err)
+	}
+}
+
+const touchGap = 5 * time.Minute
 
 // --- telling apps that a document changed ---
 

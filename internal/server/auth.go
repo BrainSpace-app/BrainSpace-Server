@@ -800,6 +800,10 @@ func (s *Server) issue(w http.ResponseWriter, r *http.Request, grant store.Grant
 	err := s.store.AddTokens(r.Context(), grant,
 		store.NewToken{Hash: hashToken(response.AccessToken), Kind: "access", TTL: accessTTL},
 		store.NewToken{Hash: hashToken(response.RefreshToken), Kind: "refresh", TTL: refreshTTL})
+	if errors.Is(err, store.ErrNotFound) {
+		oauthError(w, "invalid_grant")
+		return
+	}
 	if err != nil {
 		s.failStore(w, err)
 		return

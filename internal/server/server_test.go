@@ -196,7 +196,6 @@ func (f *fixture) exchange(res *http.Response, verifier string) *session {
 	return f.exchangeWith(res, verifier, nil)
 }
 
-// exchangeWith is exchange with more fields for /token.
 func (f *fixture) exchangeWith(res *http.Response, verifier string, extra url.Values) *session {
 	f.t.Helper()
 	location, err := res.Location()

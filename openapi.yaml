@@ -92,7 +92,7 @@ paths:
                 code_verifier: { type: string }
                 redirect_uri: { type: string }
                 refresh_token: { type: string }
-                device_name: { type: string, maxLength: 64, description: "Names the device in the account's list of sign-ins (feature `sessions`); with a refresh token it renames it." }
+                device_name: { type: string, maxLength: 64, description: "Names the device in the account's list of sign-ins (feature `sessions`); with a refresh token it renames it. An empty name, or one with control or format characters, leaves the name as it is; longer names are cut." }
       responses:
         "200": { description: Tokens, content: { application/json: { schema: { $ref: "#/components/schemas/Tokens" } } } }
         "400": { description: "`invalid_grant`: the code or refresh token is wrong, used or too old. `invalid_client`: the client_id is not the app's." }

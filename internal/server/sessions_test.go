@@ -3,10 +3,13 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/BrainSpace-app/BrainSpace-Server/internal/store"
 )
 
 type sessionEntry struct {
@@ -27,7 +30,6 @@ func (s *session) sessions() []sessionEntry {
 	return out
 }
 
-// signInOn signs in with a password as the app on the named device does.
 func (f *fixture) signInOn(device, name, password string) *session {
 	f.t.Helper()
 	window, page, verifier := f.authorize()
@@ -79,27 +81,65 @@ func TestSessionsPerDevice(t *testing.T) {
 }
 
 func TestASessionFromBeforeNamesIsListed(t *testing.T) {
-	f := start(t, "", nil)
-	f.addUser("ada", "correct horse battery")
-	ada := f.signInOn("Laptop", "ada", "correct horse battery")
-	user, _ := f.store.UserByName(context.Background(), "ada")
-	if _, err := f.store.Exec(context.Background(), `INSERT INTO tokens (hash, user_id, kind, session, session_ends, expires_at) VALUES ('old-hash', ?, 'refresh', 'old-session', ?, ?)`,
-		user.ID, time.Now().Add(time.Hour).UnixMilli(), time.Now().Add(time.Hour).UnixMilli()); err != nil {
-		t.Fatal(err)
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			f.addUser("ada", "correct horse battery")
+			ada := f.signInOn("Laptop", "ada", "correct horse battery")
+			user, _ := f.store.UserByName(context.Background(), "ada")
+			if _, err := f.store.Exec(context.Background(), `INSERT INTO tokens (hash, user_id, kind, session, session_ends, expires_at) VALUES (?, ?, 'refresh', 'old-session', 0, ?)`,
+				hashToken("old-refresh"), user.ID, time.Now().Add(time.Hour).UnixMilli()); err != nil {
+				t.Fatal(err)
+			}
+			old := func() sessionEntry {
+				t.Helper()
+				for _, x := range ada.sessions() {
+					if !x.Current {
+						return x
+					}
+				}
+				t.Fatal("the old session is not listed")
+				return sessionEntry{}
+			}
+			if x := old(); x.Name != "" || x.CreatedAt != nil || x.LastUsedAt != nil || x.EndsAt.IsZero() {
+				t.Fatalf("the old session: %+v", x)
+			}
+			if _, status := f.refresh("old-refresh"); status != 200 {
+				t.Fatalf("refreshing the old session: %d", status)
+			}
+			if x := old(); x.CreatedAt != nil || x.LastUsedAt == nil {
+				t.Fatalf("the old session after a refresh: %+v", x)
+			}
+		})
 	}
-	got := ada.sessions()
-	if len(got) != 2 {
-		t.Fatalf("sessions: %+v", got)
-	}
-	for _, x := range got {
-		if x.Name == "" && (x.CreatedAt != nil || x.LastUsedAt != nil) {
-			t.Fatalf("the old session: %+v", x)
-		}
+}
+
+func TestARenewalDoesNotBringAnEndedSessionBack(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			f.addUser("ada", "correct horse battery")
+			phone := f.signInOn("Phone", "ada", "correct horse battery")
+			ctx := context.Background()
+			grant, err := f.store.UseRefreshToken(ctx, hashToken(phone.refresh), refreshGrace, f.srv.sessionEnds())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.store.DeleteSessionOf(ctx, grant.UserID, grant.Session); err != nil {
+				t.Fatal(err)
+			}
+			err = f.store.AddTokens(ctx, *grant, store.NewToken{Hash: hashToken("late"), Kind: "access", TTL: time.Hour})
+			if !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("tokens for a session ended meanwhile: %v", err)
+			}
+			(&session{f: f, access: "late"}).expect(401, "GET", "/me", nil)
+		})
 	}
 }
 
 func TestDeviceNames(t *testing.T) {
-	for given, want := range map[string]string{"  Laptop  ": "Laptop", "a\x00b": "", "\xff": "", strings.Repeat("ä", 70): strings.Repeat("ä", 64)} {
+	for given, want := range map[string]string{"  Laptop  ": "Laptop", "a\x00b": "", "\xff": "", "\u202epotpal": "", "a\u200bb": "",
+		strings.Repeat("ä", 70): strings.Repeat("ä", 64), strings.Repeat("ä", 63) + " ab": strings.Repeat("ä", 63)} {
 		if got := deviceName(given); got != want {
 			t.Errorf("deviceName(%q) = %q", given, got)
 		}
