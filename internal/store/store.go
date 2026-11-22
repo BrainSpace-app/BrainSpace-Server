@@ -787,10 +787,37 @@ func (s *Store) Usage(ctx context.Context, userID int64) (int64, error) {
 	return n, err
 }
 
-// AddUpdate appends an update and returns its number.
-func (s *Store) AddUpdate(ctx context.Context, doc *Doc, data []byte) (int64, error) {
+// ErrQuota is returned when the document's owner may not store more.
+var ErrQuota = errors.New("the owner's storage is full")
+
+// reserve checks, in the transaction that stores them, that the document's owner may store size more bytes; quota 0
+// is no limit. The owner's row stays locked until the transaction ends, so two uploads cannot both take the last room.
+func (s *Store) reserve(ctx context.Context, tx *sql.Tx, doc *Doc, size, quota int64) error {
+	if quota == 0 {
+		return nil
+	}
+	if s.postgres {
+		if _, err := s.exec(ctx, tx, `SELECT id FROM users WHERE id = ? FOR UPDATE`, doc.OwnerID); err != nil {
+			return err
+		}
+	}
+	var used int64
+	if err := s.row(ctx, tx, `SELECT COALESCE(SUM(bytes), 0) FROM docs WHERE owner_id = ?`, doc.OwnerID).Scan(&used); err != nil {
+		return err
+	}
+	if used+size > quota {
+		return ErrQuota
+	}
+	return nil
+}
+
+// AddUpdate appends an update and returns its number; ErrQuota when it does not fit into the owner's quota.
+func (s *Store) AddUpdate(ctx context.Context, doc *Doc, data []byte, quota int64) (int64, error) {
 	var seq int64
 	err := s.tx(ctx, func(tx *sql.Tx) error {
+		if err := s.reserve(ctx, tx, doc, int64(len(data)), quota); err != nil {
+			return err
+		}
 		if err := s.row(ctx, tx, `UPDATE docs SET last_seq = last_seq + 1, bytes = bytes + ? WHERE pk = ? RETURNING last_seq`, len(data), doc.PK).Scan(&seq); err != nil {
 			return err
 		}
@@ -872,12 +899,16 @@ func (s *Store) MediaIDs(ctx context.Context, doc *Doc) (map[string]bool, error)
 	return out, rows.Err()
 }
 
-// AddMedia notes an image that was stored; false when it was there already.
-func (s *Store) AddMedia(ctx context.Context, doc *Doc, id string, size int64) (bool, error) {
+// AddMedia notes an image that was stored; false when it was there already, ErrQuota when it does not fit into the
+// owner's quota.
+func (s *Store) AddMedia(ctx context.Context, doc *Doc, id string, size, quota int64) (bool, error) {
 	added := false
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		var n int
 		if err := s.row(ctx, tx, `SELECT COUNT(*) FROM media WHERE doc_pk = ? AND id = ?`, doc.PK, id).Scan(&n); err != nil || n > 0 {
+			return err
+		}
+		if err := s.reserve(ctx, tx, doc, size, quota); err != nil {
 			return err
 		}
 		added = true

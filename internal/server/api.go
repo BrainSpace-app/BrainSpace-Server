@@ -144,7 +144,8 @@ func (s *Server) writable(w http.ResponseWriter, r *http.Request, user *store.Us
 	return doc
 }
 
-// room tells whether the document's owner may store size more bytes; it answers itself when not.
+// room tells whether the document's owner may store size more bytes; it answers itself when not. It refuses early,
+// before a body is read; the store checks again as it stores.
 func (s *Server) room(w http.ResponseWriter, r *http.Request, doc *store.Doc, size int64) bool {
 	if s.cfg.QuotaBytes == 0 {
 		return true
@@ -155,10 +156,14 @@ func (s *Server) room(w http.ResponseWriter, r *http.Request, doc *store.Doc, si
 		return false
 	}
 	if used+size > s.cfg.QuotaBytes {
-		fail(w, http.StatusInsufficientStorage, "the storage of this document's owner is full")
+		storageFull(w)
 		return false
 	}
 	return true
+}
+
+func storageFull(w http.ResponseWriter) {
+	fail(w, http.StatusInsufficientStorage, "the storage of this document's owner is full")
 }
 
 func (s *Server) changed(r *http.Request, doc *store.Doc) {
@@ -234,7 +239,7 @@ func (s *Server) postUpdate(w http.ResponseWriter, r *http.Request, user *store.
 	if !s.room(w, r, doc, int64(len(data))) {
 		return
 	}
-	seq, err := s.store.AddUpdate(r.Context(), doc, data)
+	seq, err := s.store.AddUpdate(r.Context(), doc, data, s.cfg.QuotaBytes)
 	if err != nil {
 		s.failStore(w, err)
 		return
@@ -371,14 +376,14 @@ func (s *Server) putMedia(w http.ResponseWriter, r *http.Request, user *store.Us
 		fail(w, http.StatusBadRequest, "empty")
 		return
 	}
-	if !s.room(w, r, doc, size) {
-		return
-	}
 	if err := os.Rename(temporary, path); err != nil {
 		s.failStore(w, err)
 		return
 	}
-	if _, err := s.store.AddMedia(r.Context(), doc, id, size); err != nil {
+	if _, err := s.store.AddMedia(r.Context(), doc, id, size, s.cfg.QuotaBytes); err != nil {
+		if errors.Is(err, store.ErrQuota) {
+			_ = os.Remove(path)
+		}
 		s.failStore(w, err)
 		return
 	}

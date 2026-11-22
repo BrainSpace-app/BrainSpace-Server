@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The quota is checked as an upload is stored, so parallel uploads cannot overshoot it.
+
 ## 0.1.0 (2026-11-21)
 
 The first release of the sync server on its own, split out of the BrainSpace app repository.
