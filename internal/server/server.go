@@ -31,7 +31,7 @@ const APIVersion = 1
 
 // Features names the optional abilities of this server, which /api/v1/info lists. An app uses one only when the
 // server lists it; openapi.yaml says what each one means.
-var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce"}
+var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "clients"}
 
 // Server serves the sign-in pages and the API.
 type Server struct {
@@ -47,14 +47,20 @@ type Server struct {
 	// mail sends the links that confirm an address and reset a password; nil when the server has no SMTP host
 	mail Mailer
 	// when a mail of a kind last went to an address
-	mailed recent
-	// formAction is the CSP form-action of the pages: the sign-in form sends the window back to a client
+	mailed     recent
 	formAction string
+	// corsOrigins are the registered clients' origins, which may call /token and the API from a browser
+	corsOrigins []string
 }
 
 // New makes a server; it looks the OIDC providers up, so they must be reachable.
 func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Logger) (*Server, error) {
-	s := &Server{cfg: cfg, store: st, log: log, hub: newHub(), formAction: formAction(cfg.Clients)}
+	s := &Server{cfg: cfg, store: st, log: log, hub: newHub(), formAction: formAction(cfg.Clients), corsOrigins: clientOrigins(cfg.Clients)}
+	if n, err := st.DeleteTokensOfOtherClients(ctx, clientIDs(cfg.Clients)); err != nil {
+		return nil, err
+	} else if n > 0 {
+		log.Info("signed out the clients no longer in the configuration", "tokens", n)
+	}
 	if cfg.RateLimit > 0 {
 		s.limiter = newLimiter(cfg.RateLimit)
 	}
@@ -70,17 +76,50 @@ func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Log
 // formAction lists where the pages' forms may send the window: the server itself, the BrainSpace apps' redirects,
 // and the origins of the registered clients' redirects.
 func formAction(clients []config.Client) string {
-	sources := []string{"'self'", "http://127.0.0.1:*", "http://localhost:*", "brainspace:"}
+	return strings.Join(append([]string{"'self'", "http://127.0.0.1:*", "http://localhost:*", "brainspace:"}, clientOrigins(clients)...), " ")
+}
+
+func clientOrigins(clients []config.Client) []string {
+	var origins []string
 	for _, c := range clients {
 		for _, raw := range c.RedirectURIs {
 			if u, err := url.Parse(raw); err == nil {
-				if origin := u.Scheme + "://" + u.Host; !slices.Contains(sources, origin) {
-					sources = append(sources, origin)
+				if origin := u.Scheme + "://" + u.Host; !slices.Contains(origins, origin) {
+					origins = append(origins, origin)
 				}
 			}
 		}
 	}
-	return strings.Join(sources, " ")
+	return origins
+}
+
+func clientIDs(clients []config.Client) []string {
+	ids := []string{config.BuiltInClient}
+	for _, c := range clients {
+		ids = append(ids, c.ID)
+	}
+	return ids
+}
+
+// cors lets a registered client's web page call /token and the API from another origin. Tokens travel in the
+// Authorization header, never in cookies, so no credentials are allowed.
+func (s *Server) cors(w http.ResponseWriter, r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" || !slices.Contains(s.corsOrigins, origin) || (r.URL.Path != "/token" && !strings.HasPrefix(r.URL.Path, "/api/")) {
+		return false
+	}
+	h := w.Header()
+	h.Set("Access-Control-Allow-Origin", origin)
+	h.Add("Vary", "Origin")
+	h.Set("Access-Control-Expose-Headers", "ETag, Retry-After, X-More, X-Update-Count, X-Role")
+	if r.Method != http.MethodOptions || r.Header.Get("Access-Control-Request-Method") == "" {
+		return false
+	}
+	h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE")
+	h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, If-Match")
+	h.Set("Access-Control-Max-Age", "600")
+	w.WriteHeader(http.StatusNoContent)
+	return true
 }
 
 // Handler is the server's routes.
@@ -141,6 +180,9 @@ func (s *Server) secure(next http.Handler) http.Handler {
 		h.Set("Cache-Control", "no-store")
 		if strings.HasPrefix(s.cfg.PublicURL, "https://") {
 			h.Set("Strict-Transport-Security", "max-age=31536000")
+		}
+		if s.cors(w, r) {
+			return
 		}
 		next.ServeHTTP(w, r)
 	})

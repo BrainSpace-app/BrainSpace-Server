@@ -97,8 +97,7 @@ type Config struct {
 	TrustedProxies []netip.Prefix
 	Auth           Auth
 	Mail           Mail
-	// Clients are the registered clients besides the built-in one.
-	Clients []Client
+	Clients        []Client
 }
 
 // Mail is how the server sends mail: links to confirm an address and to set a new password. Without a host it
@@ -280,8 +279,13 @@ var clientIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 func (c *Config) validateClients() error {
 	seen := map[string]bool{BuiltInClient: true}
 	for i, client := range c.Clients {
-		if !clientIDPattern.MatchString(client.ID) || seen[client.ID] {
-			return fmt.Errorf("clients[%d]: id must be unique, not %q, and made of lower-case letters, digits, dots, dashes and underscores", i, BuiltInClient)
+		switch {
+		case client.ID == BuiltInClient:
+			return fmt.Errorf("clients[%d]: the id %q is the BrainSpace apps' own", i, client.ID)
+		case seen[client.ID]:
+			return fmt.Errorf("clients[%d]: the id %q is used twice", i, client.ID)
+		case !clientIDPattern.MatchString(client.ID):
+			return fmt.Errorf("clients[%d]: the id %q must be lower-case letters, digits, dots, dashes and underscores", i, client.ID)
 		}
 		seen[client.ID] = true
 		if len(client.RedirectURIs) == 0 {
@@ -300,7 +304,7 @@ func (c *Config) validateClients() error {
 // computer for trying a client out, with no fragment and no user in it.
 func RegistrableRedirect(raw string) bool {
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || u.Fragment != "" || u.User != nil || strings.Contains(raw, "#") {
+	if err != nil || u.Host == "" || u.Fragment != "" || u.User != nil || strings.Contains(raw, "#") || !plainHost(u) {
 		return false
 	}
 	switch u.Scheme {
@@ -311,4 +315,21 @@ func RegistrableRedirect(raw string) bool {
 		return host == "localhost" || host == "127.0.0.1" || host == "::1"
 	}
 	return false
+}
+
+var hostnamePattern = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$`)
+
+// plainHost tells whether the address's host is a plain name or IP address with an optional port: the host goes
+// into the pages' Content-Security-Policy, where other characters could change it.
+func plainHost(u *url.URL) bool {
+	host, port := u.Hostname(), u.Port()
+	if _, err := netip.ParseAddr(host); err != nil && !hostnamePattern.MatchString(host) {
+		return false
+	}
+	if port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return false
+		}
+	}
+	return true
 }

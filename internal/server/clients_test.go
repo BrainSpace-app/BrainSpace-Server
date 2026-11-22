@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"net/http"
@@ -92,4 +93,57 @@ func TestPagesMaySendTheWindowToRegisteredClients(t *testing.T) {
 	if !strings.Contains(csp, "form-action 'self' http://127.0.0.1:* http://localhost:* brainspace: http://127.0.0.1:1 https://app.example.org;") {
 		t.Fatalf("CSP: %s", csp)
 	}
+}
+
+func TestAWebClientElsewhereMayCallTheServer(t *testing.T) {
+	f := start(t, "", withWebClient)
+	preflight, _ := http.NewRequest("OPTIONS", f.server.URL+"/token", nil)
+	preflight.Header.Set("Origin", "https://app.example.org")
+	preflight.Header.Set("Access-Control-Request-Method", "POST")
+	res, err := http.DefaultClient.Do(preflight)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 204 || res.Header.Get("Access-Control-Allow-Origin") != "https://app.example.org" || !strings.Contains(res.Header.Get("Access-Control-Allow-Headers"), "Authorization") {
+		t.Fatalf("preflight: %d %v", res.StatusCode, res.Header)
+	}
+	for origin, allowed := range map[string]bool{"https://app.example.org": true, "https://evil.example": false} {
+		req, _ := http.NewRequest("GET", f.server.URL+"/api/v1/info", nil)
+		req.Header.Set("Origin", origin)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if got := res.Header.Get("Access-Control-Allow-Origin") == origin; got != allowed || res.Header.Get("Access-Control-Allow-Credentials") != "" {
+			t.Errorf("CORS for %s: %v", origin, res.Header)
+		}
+	}
+	req, _ := http.NewRequest("GET", f.server.URL+"/login", nil)
+	req.Header.Set("Origin", "https://app.example.org")
+	if res, err := http.DefaultClient.Do(req); err == nil {
+		res.Body.Close()
+		if res.Header.Get("Access-Control-Allow-Origin") != "" {
+			t.Fatal("CORS on the sign-in pages")
+		}
+	}
+}
+
+func TestARemovedClientIsSignedOut(t *testing.T) {
+	f := start(t, "", withWebClient)
+	f.addUser("ada", "correct horse battery")
+	app := f.signIn("ada", "correct horse battery")
+	code := f.codeFor("web", webRedirect, "ada", "correct horse battery", "verifier-for-the-web-client-0123456789")
+	tokens, _ := f.tokens(url.Values{"grant_type": {"authorization_code"}, "code": {code}, "code_verifier": {"verifier-for-the-web-client-0123456789"},
+		"redirect_uri": {webRedirect}, "client_id": {"web"}})
+	web := &session{f: f, access: tokens.AccessToken}
+	web.expect(200, "GET", "/me", nil)
+
+	f.cfg.Clients = nil
+	if _, err := New(context.Background(), f.cfg, f.store, f.srv.log); err != nil {
+		t.Fatal(err)
+	}
+	web.expect(401, "GET", "/me", nil)
+	app.expect(200, "GET", "/me", nil)
 }

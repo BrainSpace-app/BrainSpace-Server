@@ -692,6 +692,16 @@ func (s *Store) UseRefreshToken(ctx context.Context, clientID, hash string, grac
 	return grant, nil
 }
 
+// DeleteTokensOfOtherClients signs out every client not in the list, e.g. one removed from the configuration.
+func (s *Store) DeleteTokensOfOtherClients(ctx context.Context, clientIDs []string) (int64, error) {
+	marks := strings.TrimSuffix(strings.Repeat("?, ", len(clientIDs)), ", ")
+	args := make([]any, len(clientIDs))
+	for i, id := range clientIDs {
+		args[i] = id
+	}
+	return s.exec(ctx, s.db, `DELETE FROM tokens WHERE client_id NOT IN (`+marks+`)`, args...)
+}
+
 // TokenUser returns the account and session of a valid token of the kind.
 func (s *Store) TokenUser(ctx context.Context, hash, kind string) (*User, string, error) {
 	var userID int64

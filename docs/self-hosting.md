@@ -111,7 +111,9 @@ clients:
 
 It may then sign in with `client_id: web` and be sent back to one of its `redirect_uris`, exactly. Codes and refresh
 tokens belong to the client they were issued to: another client cannot use them. Clients have no secret, so they
-sign in with PKCE like the apps.
+sign in with PKCE like the apps. A web page on the origin of one of the `redirect_uris` may call `/token` and the API
+from the browser (CORS); the sign-in pages stay closed to other origins. Removing a client from `config.yaml` signs
+it out everywhere at the next start.
 
 ### Mail: confirming addresses and forgotten passwords
 

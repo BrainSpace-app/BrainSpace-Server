@@ -336,18 +336,18 @@ func (s *Server) pending(r *http.Request) (*store.AuthRequest, error) {
 }
 
 func (s *Server) expired(w http.ResponseWriter) {
-	s.message(w, http.StatusBadRequest, "Signing in took too long", "Close this window and start signing in again from BrainSpace.")
+	s.message(w, http.StatusBadRequest, "Signing in took too long", "Close this window and start signing in again from the app.")
 }
 
 func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	client, redirect := q.Get("client_id"), q.Get("redirect_uri")
 	if !s.validRedirect(client, redirect) {
-		s.message(w, http.StatusBadRequest, "This sign-in link is not valid", "Start signing in from BrainSpace (Settings › Sync).")
+		s.message(w, http.StatusBadRequest, "This sign-in link is not valid", "Start signing in again from the app.")
 		return
 	}
 	if q.Get("response_type") != "code" || q.Get("code_challenge_method") != "S256" || len(q.Get("code_challenge")) < 43 || q.Get("state") == "" {
-		s.message(w, http.StatusBadRequest, "This sign-in link is not valid", "This version of BrainSpace cannot sign in to this server.")
+		s.message(w, http.StatusBadRequest, "This sign-in link is not valid", "This version of the app cannot sign in to this server.")
 		return
 	}
 	request := store.AuthRequest{ID: randomToken(), ClientID: client, RedirectURI: redirect, Challenge: q.Get("code_challenge"), State: q.Get("state")}

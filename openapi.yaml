@@ -118,8 +118,9 @@ paths:
                       it does not know. `share`: documents with several members, their keys and roles (`/keys`,
                       `/members`). `events`: `/api/v1/events` tells about new updates as they come. `snapshot-owner`:
                       only a document's owner writes its snapshot. `oidc-pkce`: sign-in through OpenID Connect
-                      providers uses PKCE.
-                    examples: [[share, events, snapshot-owner, oidc-pkce]]
+                      providers uses PKCE. `clients`: clients registered in the server's configuration sign in with their own
+                      `client_id` and may call `/token` and the API from their redirect addresses' origins (CORS).
+                    examples: [[share, events, snapshot-owner, oidc-pkce, clients]]
                   maxUploadBytes: { type: integer }
                   auth:
                     type: object
