@@ -3,6 +3,8 @@
 ## Unreleased
 
 - `POST /api/v1/logout/all` (feature `logout-all`) and `user signout` sign an account out everywhere.
+- An account's sign-ins have the device's name (`device_name` at `/token`), when they began and were last used, and
+  can be listed and ended one by one (`/api/v1/sessions`, feature `sessions`).
 
 ## 0.1.0 (2026-11-21)
 

@@ -831,7 +831,7 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 			oauthError(w, "invalid_grant")
 			return
 		}
-		s.issue(w, r, store.Grant{UserID: request.UserID, Session: randomToken(), SessionEnds: s.sessionEnds()})
+		s.issue(w, r, store.Grant{UserID: request.UserID, Session: randomToken(), SessionEnds: s.sessionEnds(), DeviceName: deviceName(r.PostFormValue("device_name"))})
 	case "refresh_token":
 		// a refresh token works once: the app gets a new one with the new access token
 		grant, err := s.store.UseRefreshToken(r.Context(), hashToken(r.PostFormValue("refresh_token")), refreshGrace, s.sessionEnds())
@@ -842,6 +842,7 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 			oauthError(w, "invalid_grant")
 			return
 		}
+		grant.DeviceName = deviceName(r.PostFormValue("device_name"))
 		s.issue(w, r, *grant)
 
 	default:
