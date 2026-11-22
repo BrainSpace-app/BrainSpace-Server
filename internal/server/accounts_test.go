@@ -5,8 +5,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrainSpace-app/BrainSpace-Server/internal/config"
 	"github.com/BrainSpace-app/BrainSpace-Server/internal/store"
@@ -189,5 +191,99 @@ func TestAProviderThatIsDownDoesNotStopTheServer(t *testing.T) {
 	defer res.Body.Close()
 	if !strings.Contains(string(f.exchange(res, verifier).expect(200, "GET", "/me", nil)), `"name":"grace"`) {
 		t.Fatal("not signed in through the provider once it is back")
+	}
+}
+
+func TestSignInsFollowTheProvider(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			idp := newIssuer(t)
+			f := start(t, database, withProvider(idp, func(p *config.OIDCProvider) { p.SessionDays = 2 }))
+			ctx := context.Background()
+
+			// a sign-in through the provider ends after its session_days
+			res, verifier := f.throughProvider("idp")
+			f.exchange(res, verifier)
+			res.Body.Close()
+			if idp.prompt != "select_account" {
+				t.Fatalf("prompt sent to the provider: %q", idp.prompt)
+			}
+			soon, later := time.Now().AddDate(0, 0, 2), time.Now().AddDate(0, 0, 2).Add(time.Minute)
+			if n, err := f.store.Exec(ctx, `UPDATE tokens SET kind = kind WHERE session_ends BETWEEN ? AND ?`, soon.Add(-time.Minute).UnixMilli(), later.UnixMilli()); err != nil || n != 2 {
+				t.Fatalf("tokens that end with the provider's session_days: %d %v", n, err)
+			}
+
+			// an address changed at the provider is taken over, unless another account has it
+			idp.email = "grace@new.example.org"
+			res, verifier = f.throughProvider("idp")
+			f.exchange(res, verifier)
+			res.Body.Close()
+			grace, err := f.store.UserByName(ctx, "grace")
+			if err != nil || grace.Email != "grace@new.example.org" || !grace.EmailVerified {
+				t.Fatalf("grace after her address changed: %+v %v", grace, err)
+			}
+			other, err := f.store.CreateUser(ctx, "other", "", HashPassword("other's password"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.store.SetEmail(ctx, other.ID, "taken@example.org", true); err != nil {
+				t.Fatal(err)
+			}
+			idp.email = "taken@example.org"
+			res, verifier = f.throughProvider("idp")
+			f.exchange(res, verifier)
+			res.Body.Close()
+			if grace, _ = f.store.UserByName(ctx, "grace"); grace.Email != "grace@new.example.org" {
+				t.Fatalf("grace took another account's address: %s", grace.Email)
+			}
+			// an address the provider has not verified changes nothing
+			idp.email, idp.verified = "unverified@example.org", false
+			res, verifier = f.throughProvider("idp")
+			f.exchange(res, verifier)
+			res.Body.Close()
+			if grace, _ = f.store.UserByName(ctx, "grace"); grace.Email != "grace@new.example.org" {
+				t.Fatalf("grace's address after an unverified one: %s", grace.Email)
+			}
+		})
+	}
+}
+
+func TestTheAppNamesTheAccountToSignIn(t *testing.T) {
+	idp := newIssuer(t)
+	none := ""
+	f := start(t, "", withProvider(idp, func(p *config.OIDCProvider) { p.Prompt = &none }))
+	window, page, _ := f.authorizeWith(url.Values{"login_hint": {"grace@example.org"}})
+	if !strings.Contains(page, `value="grace@example.org"`) {
+		t.Fatal("the sign-in page does not fill in the account the app asked for")
+	}
+	// the page shown again for the sign-in keeps it
+	if _, page := get(t, window, f.server.URL+"/login"); !strings.Contains(page, `value="grace@example.org"`) {
+		t.Fatal("the sign-in page shown again lost the account")
+	}
+	res, err := window.Get(f.server.URL + "/oidc/idp/start")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if idp.loginHint != "grace@example.org" || idp.prompt != "" {
+		t.Fatalf("sent to the provider: login_hint %q, prompt %q", idp.loginHint, idp.prompt)
+	}
+}
+
+func TestInfoTellsWhichProvidersCanBeReached(t *testing.T) {
+	idp := newIssuer(t)
+	idp.down.Store(true)
+	f := start(t, "", withProvider(idp, nil))
+	if info := string(mustGet(t, f.server.URL+"/api/v1/info")); !strings.Contains(info, `"id":"idp","name":"Company","available":false`) {
+		t.Fatalf("info while the provider is down: %s", info)
+	}
+	idp.down.Store(false)
+	retry := oidcRetry
+	oidcRetry = 0
+	t.Cleanup(func() { oidcRetry = retry })
+	res, _ := f.throughProvider("idp")
+	res.Body.Close()
+	if info := string(mustGet(t, f.server.URL+"/api/v1/info")); !strings.Contains(info, `"available":true`) {
+		t.Fatalf("info once the provider is back: %s", info)
 	}
 }

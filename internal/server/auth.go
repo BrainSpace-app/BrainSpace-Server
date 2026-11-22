@@ -335,19 +335,30 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 		s.message(w, http.StatusBadRequest, "This sign-in link is not valid", "This version of BrainSpace cannot sign in to this server.")
 		return
 	}
-	request := store.AuthRequest{ID: randomToken(), RedirectURI: redirect, Challenge: q.Get("code_challenge"), State: q.Get("state")}
+	request := store.AuthRequest{ID: randomToken(), RedirectURI: redirect, Challenge: q.Get("code_challenge"), State: q.Get("state"),
+		LoginHint: loginHint(q.Get("login_hint"))}
 	if err := s.store.CreateAuthRequest(r.Context(), request, authRequestTTL); err != nil {
 		s.failStore(w, err)
 		return
 	}
 	s.setAuthCookie(w, request.ID)
-	s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID})
+	s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID, Name: request.LoginHint})
 }
 
-// finish sends the window back to the app with a code for the user who signed in.
-func (s *Server) finish(w http.ResponseWriter, r *http.Request, request *store.AuthRequest, user *store.User) {
+// loginHint is the account an app asks to sign in (an email address or a user name), when it is a plausible one.
+func loginHint(hint string) string {
+	hint = strings.TrimSpace(hint)
+	if len(hint) > 254 || strings.ContainsFunc(hint, func(r rune) bool { return r < ' ' }) {
+		return ""
+	}
+	return hint
+}
+
+// finish sends the window back to the app with a code for the user who signed in, through the provider (empty for
+// a password).
+func (s *Server) finish(w http.ResponseWriter, r *http.Request, request *store.AuthRequest, user *store.User, provider string) {
 	code := randomToken()
-	if err := s.store.CompleteAuthRequest(r.Context(), request.ID, user.ID, hashToken(code), codeTTL); err != nil {
+	if err := s.store.CompleteAuthRequest(r.Context(), request.ID, user.ID, provider, hashToken(code), codeTTL); err != nil {
 		s.expired(w)
 		return
 	}
@@ -407,7 +418,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 			Info: "Confirm your email address first: open the link we sent to " + user.Email + "."})
 		return
 	}
-	s.finish(w, r, request, user)
+	s.finish(w, r, request, user, "")
 }
 
 // loginPage shows the sign-in page again for the sign-in in progress, e.g. coming back from the account form.
@@ -417,7 +428,7 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
 		s.expired(w)
 		return
 	}
-	s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID})
+	s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID, Name: request.LoginHint})
 }
 
 func (s *Server) registerPage(w http.ResponseWriter, r *http.Request) {
@@ -532,7 +543,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.mail == nil {
 		// a server that cannot send mail takes the address as given
-		s.finish(w, r, request, user)
+		s.finish(w, r, request, user, "")
 		return
 	}
 	s.sendVerification(r.Context(), user)
@@ -670,6 +681,12 @@ func (p *oidcProvider) discover() error {
 	return nil
 }
 
+func (p *oidcProvider) isReady() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.ready
+}
+
 // setupOIDC looks the providers up once; one that cannot be reached is tried again when someone signs in with it.
 func (s *Server) setupOIDC() {
 	s.oidc = map[string]*oidcProvider{}
@@ -714,7 +731,14 @@ func (s *Server) oidcStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// the state is the sign-in's id, which this window also holds in its cookie
-	http.Redirect(w, r, provider.oauth.AuthCodeURL(request.ID, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)), http.StatusSeeOther)
+	options := []oauth2.AuthCodeOption{oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)}
+	if prompt := provider.config.PromptValue(); prompt != "" {
+		options = append(options, oauth2.SetAuthURLParam("prompt", prompt))
+	}
+	if request.LoginHint != "" {
+		options = append(options, oauth2.SetAuthURLParam("login_hint", request.LoginHint))
+	}
+	http.Redirect(w, r, provider.oauth.AuthCodeURL(request.ID, options...), http.StatusSeeOther)
 }
 
 func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
@@ -780,6 +804,8 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 			name = "user"
 		}
 		user, err = s.store.CreateIdentityUser(r.Context(), idToken.Issuer, idToken.Subject, name, claims.Email)
+	} else if err == nil {
+		s.followAddress(r.Context(), user, store.CleanName(claims.Email))
 	}
 	if err != nil {
 		s.failStore(w, err)
@@ -789,7 +815,25 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		s.message(w, http.StatusForbidden, "Account blocked", "This account is blocked. Ask the server's administrator.")
 		return
 	}
-	s.finish(w, r, request, user)
+	s.finish(w, r, request, user, provider.config.ID)
+}
+
+// followAddress takes over the address the provider has verified for the account, when it changed there and no
+// other account has it confirmed.
+func (s *Server) followAddress(ctx context.Context, user *store.User, email string) {
+	if email == "" || (email == user.Email && user.EmailVerified) {
+		return
+	}
+	err := s.store.SetEmail(ctx, user.ID, email, true)
+	switch {
+	case err == nil:
+		s.log.Info("email address taken over from the provider", "user", user.Name)
+		user.Email, user.EmailVerified = email, true
+	case errors.Is(err, store.ErrEmailTaken):
+		s.log.Info("the provider's address for an account belongs to another account; kept the old one", "user", user.Name)
+	default:
+		s.log.Error("email address from the provider", "error", err)
+	}
 }
 
 // allowed tells why the provider's allow list refuses someone, or is empty when it lets them in. email is their
@@ -839,12 +883,19 @@ type tokenResponse struct {
 	ExpiresIn    int    `json:"expires_in"`
 }
 
-// sessionEnds is when a sign-in that starts now ends, however often its tokens are renewed.
-func (s *Server) sessionEnds() time.Time {
-	if s.cfg.SessionLifetime <= 0 {
-		return time.Now().AddDate(100, 0, 0)
+// sessionEnds is when a sign-in that starts now ends, however often its tokens are renewed: after SESSION_MAX_DAYS,
+// or the session_days of the provider it went through, whichever comes first.
+func (s *Server) sessionEnds(provider string) time.Time {
+	ends := time.Now().AddDate(100, 0, 0)
+	if s.cfg.SessionLifetime > 0 {
+		ends = time.Now().Add(s.cfg.SessionLifetime)
 	}
-	return time.Now().Add(s.cfg.SessionLifetime)
+	if p, ok := s.oidc[provider]; ok && p.config.SessionDays > 0 {
+		if byProvider := time.Now().AddDate(0, 0, p.config.SessionDays); byProvider.Before(ends) {
+			ends = byProvider
+		}
+	}
+	return ends
 }
 
 func (s *Server) issue(w http.ResponseWriter, r *http.Request, grant store.Grant) {
@@ -883,10 +934,10 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 			oauthError(w, "invalid_grant")
 			return
 		}
-		s.issue(w, r, store.Grant{UserID: request.UserID, Session: randomToken(), SessionEnds: s.sessionEnds()})
+		s.issue(w, r, store.Grant{UserID: request.UserID, Session: randomToken(), SessionEnds: s.sessionEnds(request.Provider)})
 	case "refresh_token":
 		// a refresh token works once: the app gets a new one with the new access token
-		grant, err := s.store.UseRefreshToken(r.Context(), hashToken(r.PostFormValue("refresh_token")), refreshGrace, s.sessionEnds())
+		grant, err := s.store.UseRefreshToken(r.Context(), hashToken(r.PostFormValue("refresh_token")), refreshGrace, s.sessionEnds(""))
 		if errors.Is(err, store.ErrReused) {
 			s.log.Warn("a used refresh token came again: its sign-in was ended")
 		}

@@ -27,3 +27,9 @@ auth:
         # allowed_domains: [example.org]
         # Only people whose identity token has this claim with this value, or a list that holds it (optional).
         # required_claim: { name: groups, value: brainspace }
+        # Sign in at the provider again after this many days, so its decisions (someone removed, a lost group) apply
+        # by then at the latest (optional; SESSION_MAX_DAYS in .env applies to every sign-in).
+        # session_days: 7
+        # Sent to the provider as prompt. The default, select_account, lets a person with several accounts there pick
+        # one; "login" asks for the password each time; "" sends none.
+        # prompt: select_account

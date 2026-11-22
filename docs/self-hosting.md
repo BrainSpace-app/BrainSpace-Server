@@ -82,6 +82,8 @@ auth:
         create_users: true                        # default false: only people who have an account here already
         allowed_domains: [example.org]            # optional: only verified addresses in these domains
         required_claim: { name: groups, value: brainspace }   # optional: only with this claim value
+        session_days: 7                           # optional: sign in at the provider again after 7 days
+        prompt: select_account                    # the default; "" sends none
 ```
 
 - `auth.local.enabled: false` removes the password form; `auth.oidc.enabled: false` removes all providers. At least
@@ -97,6 +99,42 @@ auth:
   `preferred_username` (or the email's first part); a taken name gets a number. It keeps the email address only when
   the provider says it is verified and no other account has it. An account is tied to the provider's issuer and
   subject, never to an email address.
+- On every later sign-in, an address the provider has verified replaces the account's address when it changed
+  there, unless another account has it confirmed. The user name stays: others share decks with it.
+- A provider that leaves out `email_verified`, or sends it as false, gives no address: the account then has none, and
+  `allowed_domains` refuses it.
+
+#### When the provider removes someone
+
+The provider decides at sign-in. A device that is signed in renews its tokens with this server, not with the
+provider, so a person removed at the provider (or who lost the group in `required_claim`) keeps their devices
+signed in until the sign-in ends: after `session_days` of that provider, or `SESSION_MAX_DAYS` when that comes
+first. Then the device has to sign in at the provider again, which refuses them. To lock someone out at once, run
+`user disable <name>` as well.
+
+#### Signing in to the right account
+
+The server asks the provider to let the person pick the account (`prompt: select_account`), so someone with a
+private and a work account there is not signed in with the last one silently. An app that renews or adds a
+particular account sends `login_hint` to `/authorize`: the sign-in page shows it filled in, and the provider gets it
+too. Set `prompt` to `login` to have the provider ask for the password every time, or to `""` to send nothing.
+
+#### Notes on providers
+
+Not tested with each provider; from their documentation. Register a confidential client with the redirect address
+`<PUBLIC_URL>/oidc/<id>/callback`, and the scopes `openid email profile`.
+
+- **Keycloak**: `issuer: https://<host>/realms/<realm>`. Groups need a "Group Membership" mapper on the client
+  (claim name `groups`, "Full group path" off) for `required_claim`.
+- **Authentik**: `issuer: https://<host>/application/o/<application slug>/`. The `groups` claim comes with the
+  `profile` scope.
+- **Authelia**: `issuer: https://<host>`. Set `require_pkce: true` and `pkce_challenge_method: S256` on the client;
+  groups come with the `groups` scope (add it to `scopes`).
+- **Entra ID**: `issuer: https://login.microsoftonline.com/<tenant id>/v2.0`. Entra does not send `email_verified`
+  in every tenant: without it, accounts get no address, so use `required_claim` (e.g. a group's object id in `groups`)
+  instead of `allowed_domains`.
+- **Google**: `issuer: https://accounts.google.com`. Google refuses to sign in inside an app window: "Sign in with
+  the browser" in the app works. Anyone has a Google account, so with `create_users: true` set `allowed_domains`.
 
 ### Mail: confirming addresses and forgotten passwords
 
