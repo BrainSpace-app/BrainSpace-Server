@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The docs say that shared decks need no accepting, that the server runs as one instance, and how media ids are
+  checked.
+
 ## 0.1.0 (2026-11-21)
 
 The first release of the sync server on its own, split out of the BrainSpace app repository.
