@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -628,35 +629,83 @@ func (s *Server) reset(w http.ResponseWriter, r *http.Request) {
 // --- OpenID Connect ---
 
 type oidcProvider struct {
-	config   config.OIDCProvider
+	config    config.OIDCProvider
+	publicURL string
+
+	mu       sync.Mutex
 	oauth    oauth2.Config
 	verifier *oidc.IDTokenVerifier
+	ready    bool
+	failedAt time.Time
 }
 
-func (s *Server) setupOIDC(ctx context.Context) error {
-	s.oidc = map[string]*oidcProvider{}
-	for _, p := range s.cfg.Auth.OIDC.Providers {
-		provider, err := oidc.NewProvider(ctx, p.Issuer)
-		if err != nil {
-			return fmt.Errorf("OIDC provider %s: %w", p.ID, err)
-		}
-		s.oidc[p.ID] = &oidcProvider{
-			config: p,
-			oauth: oauth2.Config{
-				ClientID: p.ClientID, ClientSecret: p.ClientSecret, Endpoint: provider.Endpoint(), Scopes: p.Scopes,
-				RedirectURL: s.cfg.PublicURL + "/oidc/" + p.ID + "/callback",
-			},
-			verifier: provider.Verifier(&oidc.Config{ClientID: p.ClientID}),
-		}
+// oidcRetry is how long a provider that could not be looked up is left alone before the next try.
+var oidcRetry = 30 * time.Second
+
+// oidcClient is the HTTP client for the providers; the keys of their tokens are fetched with it later too.
+var oidcClient = &http.Client{Timeout: 10 * time.Second}
+
+// discover looks the provider up the first time it is needed, and after a failure again once oidcRetry has passed,
+// so a provider that is down neither stops the server from starting nor is asked on every request.
+func (p *oidcProvider) discover() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.ready {
+		return nil
 	}
+	if time.Since(p.failedAt) < oidcRetry {
+		return errors.New("the provider could not be reached a moment ago")
+	}
+	provider, err := oidc.NewProvider(oidc.ClientContext(context.Background(), oidcClient), p.config.Issuer)
+	if err != nil {
+		p.failedAt = time.Now()
+		return err
+	}
+	p.oauth = oauth2.Config{
+		ClientID: p.config.ClientID, ClientSecret: p.config.ClientSecret, Endpoint: provider.Endpoint(), Scopes: p.config.Scopes,
+		RedirectURL: p.publicURL + "/oidc/" + p.config.ID + "/callback",
+	}
+	p.verifier = provider.Verifier(&oidc.Config{ClientID: p.config.ClientID})
+	p.ready = true
 	return nil
 }
 
-func (s *Server) oidcStart(w http.ResponseWriter, r *http.Request) {
+// setupOIDC looks the providers up once; one that cannot be reached is tried again when someone signs in with it.
+func (s *Server) setupOIDC() {
+	s.oidc = map[string]*oidcProvider{}
+	for _, p := range s.cfg.Auth.OIDC.Providers {
+		provider := &oidcProvider{config: p, publicURL: s.cfg.PublicURL}
+		if err := provider.discover(); err != nil {
+			s.log.Warn("OIDC provider cannot be reached; signing in through it is tried again later", "provider", p.ID, "error", err)
+		}
+		s.oidc[p.ID] = provider
+	}
+}
+
+// readyProvider finds the provider named in the path, looked up; it answers itself when that is not possible.
+func (s *Server) readyProvider(w http.ResponseWriter, r *http.Request) *oidcProvider {
 	provider, ok := s.oidc[r.PathValue("provider")]
-	request, err := s.pending(r)
-	if !ok || err != nil {
+	if !ok {
 		s.expired(w)
+		return nil
+	}
+	if err := provider.discover(); err != nil {
+		s.log.Warn("OIDC provider cannot be reached", "provider", provider.config.ID, "error", err)
+		s.messageBack(w, r, http.StatusServiceUnavailable, "Not possible right now",
+			provider.config.Name+" cannot be reached. Try again in a minute, or sign in another way.")
+		return nil
+	}
+	return provider
+}
+
+func (s *Server) oidcStart(w http.ResponseWriter, r *http.Request) {
+	request, err := s.pending(r)
+	if err != nil {
+		s.expired(w)
+		return
+	}
+	provider := s.readyProvider(w, r)
+	if provider == nil {
 		return
 	}
 	nonce, verifier := randomToken(), oauth2.GenerateVerifier()
@@ -669,10 +718,13 @@ func (s *Server) oidcStart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
-	provider, ok := s.oidc[r.PathValue("provider")]
 	request, err := s.pending(r)
-	if !ok || err != nil || request.Provider != provider.config.ID || subtle.ConstantTimeCompare([]byte(request.ID), []byte(r.URL.Query().Get("state"))) != 1 {
+	if err != nil || request.Provider != r.PathValue("provider") || subtle.ConstantTimeCompare([]byte(request.ID), []byte(r.URL.Query().Get("state"))) != 1 {
 		s.expired(w)
+		return
+	}
+	provider := s.readyProvider(w, r)
+	if provider == nil {
 		return
 	}
 	refused := func(why string) {

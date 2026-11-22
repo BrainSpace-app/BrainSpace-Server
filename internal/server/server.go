@@ -48,7 +48,7 @@ type Server struct {
 	mailed recent
 }
 
-// New makes a server; it looks the OIDC providers up, so they must be reachable.
+// New makes a server. It looks the OIDC providers up; one that cannot be reached is tried again later.
 func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Logger) (*Server, error) {
 	s := &Server{cfg: cfg, store: st, log: log, hub: newHub()}
 	if cfg.RateLimit > 0 {
@@ -57,9 +57,7 @@ func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Log
 	if cfg.Mail.Enabled() {
 		s.mail = smtpMailer{cfg: cfg.Mail}
 	}
-	if err := s.setupOIDC(ctx); err != nil {
-		return nil, err
-	}
+	s.setupOIDC()
 	return s, nil
 }
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The server starts while an OpenID Connect provider cannot be reached, and tries it again later.
+
 ## 0.1.0 (2026-11-21)
 
 The first release of the sync server on its own, split out of the BrainSpace app repository.
