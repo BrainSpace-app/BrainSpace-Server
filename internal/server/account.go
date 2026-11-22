@@ -19,8 +19,10 @@ import (
 
 const (
 	accountCookie = "bs_account"
-	browserTTL    = 12 * time.Hour
-	emailTTL      = 24 * time.Hour
+	// accountAuthCookie holds a sign-in to the account page in progress, apart from an app's sign-in in authCookie
+	accountAuthCookie = "bs_account_auth"
+	browserTTL        = 12 * time.Hour
+	emailTTL          = 24 * time.Hour
 )
 
 var _ = must(pages.Parse(`
@@ -40,6 +42,7 @@ var _ = must(pages.Parse(`
 <form method="post" action="/account/email" class="form-grid">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <label><span>Email {{if and .Email (not .Confirmed)}}<span class="hint">· not confirmed</span>{{end}}</span><input name="email" type="email" autocomplete="email" required value="{{.Email}}"></label>
+  {{if .HasPassword}}<label>Current password<input name="current" type="password" autocomplete="current-password" required></label>{{end}}
   <button>Change email</button>
 </form>
 
@@ -108,13 +111,17 @@ func (s *Server) accountForm(w http.ResponseWriter, r *http.Request) (*store.Use
 func (s *Server) account(w http.ResponseWriter, r *http.Request) {
 	user, cookie, ok := s.accountUser(r)
 	if !ok {
-		request := store.AuthRequest{ID: randomToken(), ForAccount: true}
-		if err := s.store.CreateAuthRequest(r.Context(), request, authRequestTTL); err != nil {
-			s.failStore(w, err)
-			return
+		request, err := s.pendingAccount(r)
+		if err != nil {
+			request = &store.AuthRequest{ID: randomToken(), ForAccount: true}
+			if err := s.store.CreateAuthRequest(r.Context(), *request, authRequestTTL); err != nil {
+				s.failStore(w, err)
+				return
+			}
+			http.SetCookie(w, &http.Cookie{Name: accountAuthCookie, Value: request.ID, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
+				Secure: strings.HasPrefix(s.cfg.PublicURL, "https://"), MaxAge: int(authRequestTTL.Seconds())})
 		}
-		s.setAuthCookie(w, request.ID)
-		s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID})
+		s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID, ForAccount: true})
 		return
 	}
 	s.accountPage(w, r, http.StatusOK, user, cookie, r.URL.Query().Get("done"), "")
@@ -159,7 +166,7 @@ func (s *Server) finishAccount(w http.ResponseWriter, r *http.Request, request *
 		s.failStore(w, err)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: authCookie, Path: "/", MaxAge: -1})
+	http.SetCookie(w, &http.Cookie{Name: accountAuthCookie, Path: "/", MaxAge: -1})
 	http.SetCookie(w, &http.Cookie{Name: accountCookie, Value: cookie, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		Secure: strings.HasPrefix(s.cfg.PublicURL, "https://"), MaxAge: int(browserTTL.Seconds())})
 	s.log.Info("signed in to the account page", "user", user.Name, "address", s.clientIP(r))
@@ -171,33 +178,38 @@ func (s *Server) accountName(w http.ResponseWriter, r *http.Request) {
 	if user == nil {
 		return
 	}
-	if problem := s.rename(r.Context(), user, r.PostFormValue("username")); problem != "" {
+	changed, problem, err := s.rename(r.Context(), user, r.PostFormValue("username"))
+	switch {
+	case err != nil:
+		s.failStore(w, err)
+	case problem != "":
 		s.accountPage(w, r, http.StatusBadRequest, user, cookie, "", problem)
-		return
+	case changed:
+		http.Redirect(w, r, "/account?done=name", http.StatusSeeOther)
+	default:
+		http.Redirect(w, r, "/account", http.StatusSeeOther)
 	}
-	http.Redirect(w, r, "/account?done=name", http.StatusSeeOther)
 }
 
-// rename gives the account another user name; it tells what is wrong, or is empty.
-func (s *Server) rename(ctx context.Context, user *store.User, name string) string {
+// rename gives the account another user name. It tells whether the name changed, or what is wrong with it.
+func (s *Server) rename(ctx context.Context, user *store.User, name string) (bool, string, error) {
 	name = store.CleanName(name)
 	switch {
 	case name == user.Name:
-		return ""
+		return false, "", nil
 	case !ValidName(name) || strings.Contains(name, "@"):
-		return "A user name has 2 to 63 letters, digits, dots, dashes or underscores."
+		return false, "A user name has 2 to 63 letters, digits, dots, dashes or underscores.", nil
 	}
 	err := s.store.SetName(ctx, user.ID, name)
 	if errors.Is(err, store.ErrConflict) {
-		return "That user name is taken."
+		return false, "That user name is taken.", nil
 	}
 	if err != nil {
-		s.log.Error("renaming", "error", err)
-		return "The server could not do that."
+		return false, "", err
 	}
 	s.failures.forget(user.Name)
 	s.log.Info("user name changed", "user", user.Name, "to", name)
-	return ""
+	return true, "", nil
 }
 
 func (s *Server) accountEmail(w http.ResponseWriter, r *http.Request) {
@@ -205,50 +217,63 @@ func (s *Server) accountEmail(w http.ResponseWriter, r *http.Request) {
 	if user == nil {
 		return
 	}
-	done, problem := s.changeEmail(r.Context(), user, r.PostFormValue("email"))
-	if problem != "" {
+	done, problem, err := s.changeEmail(r, user, r.PostFormValue("email"), r.PostFormValue("current"))
+	switch {
+	case err != nil:
+		s.failStore(w, err)
+	case problem != "":
 		s.accountPage(w, r, http.StatusBadRequest, user, cookie, "", problem)
-		return
+	default:
+		http.Redirect(w, r, "/account?done="+done, http.StatusSeeOther)
 	}
-	http.Redirect(w, r, "/account?done="+done, http.StatusSeeOther)
 }
 
-// changeEmail gives the account another address. With mail, a link to the new address confirms it, and the page
-// says the same whether or not another account has it; without mail, it is set unconfirmed. It returns what was
-// done (a key of accountNotices) or what is wrong.
-func (s *Server) changeEmail(ctx context.Context, user *store.User, email string) (string, string) {
+// changeEmail gives the account another address. An account with a password must give it: the address sets a new
+// password through "Forgot your password?", so a session or token alone must not be able to change it. With mail,
+// a link to the new address confirms it, and the answer is the same whether or not another account has it;
+// without mail, it is set unconfirmed. The current address cancels a change under way. It returns what was done (a
+// key of accountNotices) or what is wrong.
+func (s *Server) changeEmail(r *http.Request, user *store.User, email, current string) (string, string, error) {
+	ctx, client := r.Context(), s.clientIP(r)
 	email = store.CleanName(email)
-	switch {
-	case email == user.Email:
-		return "", ""
-	case !validEmail(email):
-		return "", "Enter one email address."
-	case s.mail == nil:
+	if !validEmail(email) {
+		return "", "Enter one email address.", nil
+	}
+	if user.PasswordHash != "" {
+		if wait := s.failures.wait(user.Name, client); wait > 0 {
+			return "", "Too many wrong passwords. Try again in " + strconv.Itoa(int(wait.Seconds())+1) + " seconds.", nil
+		}
+		if !CheckPassword(user.PasswordHash, current) {
+			s.failures.add(user.Name, client)
+			s.log.Warn("email change with a wrong password", "user", user.Name, "address", client)
+			return "", "The current password is wrong.", nil
+		}
+		s.failures.clear(user.Name, client)
+	}
+	if email == user.Email {
+		return "", "", s.store.CancelEmailChange(ctx, user.ID)
+	}
+	if s.mail == nil {
 		err := s.store.SetEmail(ctx, user.ID, email, false)
 		if errors.Is(err, store.ErrEmailTaken) {
-			return "", "There is an account with this email address already."
+			return "", "There is an account with this email address already.", nil
 		}
 		if err != nil {
-			s.log.Error("changing an address", "error", err)
-			return "", "The server could not do that."
+			return "", "", err
 		}
 		s.log.Info("email address changed, unconfirmed", "user", user.Name)
-		return "email", ""
+		return "email", "", nil
 	}
-	if _, err := s.store.UserByEmail(ctx, email); err == nil {
-		return "emailsent", ""
-	}
-	if !s.mailed.once("email "+email, mailGap) {
-		return "emailsent", ""
+	if _, err := s.store.UserByEmail(ctx, email); err == nil || !s.mailed.once("email "+email, mailGap) {
+		return "emailsent", "", nil
 	}
 	token := randomToken()
 	if err := s.store.AddEmailChange(ctx, hashToken(token), user.ID, email, emailTTL); err != nil {
-		s.log.Error("email change", "error", err)
-		return "", "The server could not do that."
+		return "", "", err
 	}
 	s.send(email, "Confirm your new email address for BrainSpace sync", "Hello "+user.Name+",\n\nsomeone, hopefully you, asked to use this address for a BrainSpace sync account. Open this link to confirm it; it works for a day:\n\n"+
 		s.cfg.PublicURL+"/account/email/confirm?token="+token+"\n\nIf this was not you, ignore this mail; nothing changes.\n")
-	return "emailsent", ""
+	return "emailsent", "", nil
 }
 
 // send sends a mail without making the request wait for it; failures are logged.
@@ -318,11 +343,7 @@ func (s *Server) accountPassword(w http.ResponseWriter, r *http.Request) {
 		again(http.StatusBadRequest, "The two new passwords differ.")
 		return
 	}
-	if err := s.store.SetPassword(r.Context(), user.ID, HashPassword(password)); err != nil {
-		s.failStore(w, err)
-		return
-	}
-	if err := s.store.DeleteOtherSessions(r.Context(), user.ID, hashToken(cookie)); err != nil {
+	if err := s.store.ChangePassword(r.Context(), user.ID, HashPassword(password), hashToken(cookie)); err != nil {
 		s.failStore(w, err)
 		return
 	}
@@ -371,26 +392,34 @@ func (s *Server) apiName(w http.ResponseWriter, r *http.Request, user *store.Use
 	if !readJSON(w, r, &body) {
 		return
 	}
-	if problem := s.rename(r.Context(), user, body.Name); problem != "" {
+	_, problem, err := s.rename(r.Context(), user, body.Name)
+	switch {
+	case err != nil:
+		s.failStore(w, err)
+	case problem != "":
 		fail(w, http.StatusBadRequest, problem)
-		return
+	default:
+		w.WriteHeader(http.StatusNoContent)
 	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) apiEmail(w http.ResponseWriter, r *http.Request, user *store.User) {
 	var body struct {
-		Email string `json:"email"`
+		Email   string `json:"email"`
+		Current string `json:"current"`
 	}
 	if !readJSON(w, r, &body) {
 		return
 	}
-	done, problem := s.changeEmail(r.Context(), user, body.Email)
-	if problem != "" {
+	done, problem, err := s.changeEmail(r, user, body.Email, body.Current)
+	switch {
+	case err != nil:
+		s.failStore(w, err)
+	case problem != "":
 		fail(w, http.StatusBadRequest, problem)
-		return
+	default:
+		writeJSON(w, http.StatusOK, map[string]bool{"confirming": done == "emailsent"})
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"confirming": done == "emailsent"})
 }
 
 // readJSON reads a small JSON body into value; it answers itself when that fails.

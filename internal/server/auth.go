@@ -144,11 +144,11 @@ var pages = template.Must(template.New("pages").Parse(`
 {{end}}
 {{if and .Local .Providers}}<p class="or small">or</p>{{end}}
 {{if .Providers}}<div class="providers">
-  {{range .Providers}}<a class="button" href="/oidc/{{.ID}}/start">Continue with {{.Name}}</a>{{end}}
+  {{range .Providers}}<a class="button" href="/oidc/{{.ID}}/start{{if $.ForAccount}}?account=1{{end}}">Continue with {{.Name}}</a>{{end}}
 </div>{{end}}
 {{if .Local}}{{if or .Registration .Reset}}<p class="row small">
   {{if .Reset}}<a href="/forgot">Forgot your password?</a>{{end}}
-  {{if .Registration}}<a href="/register">Create an account</a>{{end}}
+  {{if and .Registration (not .ForAccount)}}<a href="/register">Create an account</a>{{end}}
 </p>{{end}}{{end}}
 {{template "foot" .}}{{end}}
 
@@ -256,6 +256,8 @@ type pageData struct {
 	CSRF                   string
 	Confirmed, HasPassword bool
 	SignOutAt              string
+	// ForAccount tells that the sign-in page is for the account page, not for an app
+	ForAccount bool
 }
 
 func (s *Server) page(w http.ResponseWriter, status int, name string, data pageData) {
@@ -325,7 +327,7 @@ func (s *Server) pending(r *http.Request) (*store.AuthRequest, error) {
 }
 
 func (s *Server) expired(w http.ResponseWriter) {
-	s.message(w, http.StatusBadRequest, "Signing in took too long", "Close this window and start signing in again from BrainSpace.")
+	s.message(w, http.StatusBadRequest, "Signing in took too long", "Close this window and start signing in again.")
 }
 
 func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
@@ -371,12 +373,35 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, request *store.A
 // formRequest finds the sign-in a form belongs to: the one of this window (cookie), named by the form too, so
 // another site cannot post the form for the user.
 func (s *Server) formRequest(w http.ResponseWriter, r *http.Request) *store.AuthRequest {
-	request, err := s.pending(r)
-	if err != nil || subtle.ConstantTimeCompare([]byte(request.ID), []byte(r.PostFormValue("request"))) != 1 {
-		s.expired(w)
-		return nil
+	if request := s.windowRequest(r, r.PostFormValue("request")); request != nil {
+		return request
 	}
-	return request
+	s.expired(w)
+	return nil
+}
+
+// windowRequest finds the sign-in of this window whose id is given: the app's (authCookie) or the account page's
+// (accountAuthCookie). A window can have both at once.
+func (s *Server) windowRequest(r *http.Request, id string) *store.AuthRequest {
+	for _, find := range []func(*http.Request) (*store.AuthRequest, error){s.pending, s.pendingAccount} {
+		if request, err := find(r); err == nil && subtle.ConstantTimeCompare([]byte(request.ID), []byte(id)) == 1 {
+			return request
+		}
+	}
+	return nil
+}
+
+// pendingAccount finds the sign-in to the account page in progress in this browser window.
+func (s *Server) pendingAccount(r *http.Request) (*store.AuthRequest, error) {
+	cookie, err := r.Cookie(accountAuthCookie)
+	if err != nil {
+		return nil, store.ErrNotFound
+	}
+	request, err := s.store.AuthRequest(r.Context(), cookie.Value)
+	if err == nil && !request.ForAccount {
+		return nil, store.ErrNotFound
+	}
+	return request, err
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
@@ -422,10 +447,13 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
 	request, err := s.pending(r)
 	if err != nil {
+		request, err = s.pendingAccount(r)
+	}
+	if err != nil {
 		s.expired(w)
 		return
 	}
-	s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID})
+	s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID, ForAccount: request.ForAccount})
 }
 
 func (s *Server) registerPage(w http.ResponseWriter, r *http.Request) {
@@ -662,16 +690,30 @@ func (s *Server) setupOIDC(ctx context.Context) error {
 		var logout struct {
 			EndSession string `json:"end_session_endpoint"`
 		}
-		if provider.Claims(&logout) == nil && (strings.HasPrefix(logout.EndSession, "https://") || strings.HasPrefix(logout.EndSession, "http://127.0.0.1")) {
+		if provider.Claims(&logout) == nil && signOutAddress(logout.EndSession) {
 			s.oidc[p.ID].endSession = logout.EndSession
 		}
 	}
 	return nil
 }
 
+// signOutAddress tells whether the browser may be sent to a provider's end_session_endpoint with an identity token:
+// https, or http on this computer only.
+func signOutAddress(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return u.Scheme == "https" || (u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost"))
+}
+
 func (s *Server) oidcStart(w http.ResponseWriter, r *http.Request) {
 	provider, ok := s.oidc[r.PathValue("provider")]
-	request, err := s.pending(r)
+	find := s.pending
+	if r.URL.Query().Get("account") == "1" {
+		find = s.pendingAccount
+	}
+	request, err := find(r)
 	if !ok || err != nil {
 		s.expired(w)
 		return
@@ -687,14 +729,14 @@ func (s *Server) oidcStart(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	provider, ok := s.oidc[r.PathValue("provider")]
-	request, err := s.pending(r)
-	if !ok || err != nil || request.Provider != provider.config.ID || subtle.ConstantTimeCompare([]byte(request.ID), []byte(r.URL.Query().Get("state"))) != 1 {
+	request := s.windowRequest(r, r.URL.Query().Get("state"))
+	if !ok || request == nil || request.Provider != provider.config.ID {
 		s.expired(w)
 		return
 	}
 	refused := func(why string) {
 		s.log.Warn("OIDC sign-in failed", "provider", provider.config.ID, "reason", why)
-		s.message(w, http.StatusUnauthorized, "Signing in did not work", "The sign-in through "+provider.config.Name+" failed. Close this window and try again from BrainSpace.")
+		s.message(w, http.StatusUnauthorized, "Signing in did not work", "The sign-in through "+provider.config.Name+" failed. Close this window and try again.")
 	}
 	if problem := r.URL.Query().Get("error"); problem != "" {
 		refused(problem)

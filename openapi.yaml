@@ -156,13 +156,15 @@ paths:
     put:
       summary: Change the account's email address (feature `account`)
       description: |
-        With mail, a link goes to the new address and changes it once opened (for a day), and the old address gets a
-        notice; the answer is the same whether or not another account has the address. Without mail, the address is
+        An account with a password sends it as `current`: the address can set a new password, so a token alone does
+        not change it. With mail, a link goes to the new address and changes it once opened (for a day), and the old
+        address gets a notice; the answer is the same whether or not another account has the address. The current
+        address cancels a change under way, and changing the password cancels it too. Without mail, the address is
         set at once, unconfirmed. Counts toward RATE_LIMIT like the sign-in routes.
-      requestBody: { content: { application/json: { schema: { type: object, required: [email], properties: { email: { type: string } } } } } }
+      requestBody: { content: { application/json: { schema: { type: object, required: [email], properties: { email: { type: string }, current: { type: string } } } } } }
       responses:
         "200": { description: "Done or under way", content: { application/json: { schema: { type: object, properties: { confirming: { type: boolean, description: "true: a link went to the new address." } } } } } }
-        "400": { description: "Not an email address, or (without mail) another account has it." }
+        "400": { description: "Not an email address, the current password is wrong, or (without mail) another account has the address." }
   /api/v1/logout:
     post:
       summary: End this sign-in; its tokens stop working

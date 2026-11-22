@@ -465,22 +465,52 @@ func (s *Store) AddEmailChange(ctx context.Context, hash string, userID int64, e
 	})
 }
 
-// ConfirmEmailChange gives the link's account the address the link was sent to, confirmed; the link works once. It
-// returns the account as it was before and the new address; ErrEmailTaken when another account has it meanwhile.
+// ConfirmEmailChange gives the link's account the address the link was sent to, confirmed; the link works once,
+// and nothing changes when it fails. It returns the account as it was before and the new address; ErrEmailTaken
+// when another account has the address meanwhile.
 func (s *Store) ConfirmEmailChange(ctx context.Context, hash string) (*User, string, error) {
-	var userID int64
+	var before *User
 	var email string
-	if err := s.row(ctx, s.db, `SELECT user_id, email FROM mail_tokens WHERE hash = ? AND kind = 'email' AND expires_at >= ?`, hash, now()).Scan(&userID, &email); err != nil {
-		return nil, "", notFound(err)
-	}
-	before, err := s.User(ctx, userID)
-	if err != nil {
-		return nil, "", err
-	}
-	if _, err := s.exec(ctx, s.db, `DELETE FROM mail_tokens WHERE hash = ?`, hash); err != nil {
-		return nil, "", err
-	}
-	return before, email, s.SetEmail(ctx, userID, email, true)
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		var userID int64
+		if err := s.row(ctx, tx, `SELECT user_id, email FROM mail_tokens WHERE hash = ? AND kind = 'email' AND expires_at >= ?`, hash, now()).Scan(&userID, &email); err != nil {
+			return notFound(err)
+		}
+		u, err := scanUser(s.row(ctx, tx, `SELECT `+userColumns+` FROM users WHERE id = ?`, userID))
+		if err != nil {
+			return err
+		}
+		before = u
+		if n, err := s.exec(ctx, tx, `DELETE FROM mail_tokens WHERE hash = ?`, hash); err != nil {
+			return err
+		} else if n == 0 {
+			return ErrNotFound
+		}
+		_, err = s.exec(ctx, tx, `UPDATE users SET email = ?, email_verified = 1 WHERE id = ?`, email, userID)
+		return userConflict(err)
+	})
+	return before, email, err
+}
+
+// CancelEmailChange drops the account's links to a new address.
+func (s *Store) CancelEmailChange(ctx context.Context, userID int64) error {
+	_, err := s.exec(ctx, s.db, `DELETE FROM mail_tokens WHERE user_id = ? AND kind = 'email'`, userID)
+	return err
+}
+
+// ChangePassword sets the account's password and ends all its other sign-ins and links sent by mail, but the
+// sign-in keep.
+func (s *Store) ChangePassword(ctx context.Context, userID int64, hash, keep string) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if _, err := s.exec(ctx, tx, `UPDATE users SET password_hash = ? WHERE id = ?`, hash, userID); err != nil {
+			return err
+		}
+		if _, err := s.exec(ctx, tx, `DELETE FROM mail_tokens WHERE user_id = ?`, userID); err != nil {
+			return err
+		}
+		_, err := s.exec(ctx, tx, `DELETE FROM tokens WHERE user_id = ? AND session <> ?`, userID, keep)
+		return err
+	})
 }
 
 // Users lists all accounts.
@@ -752,12 +782,6 @@ func (s *Store) TokenUser(ctx context.Context, hash, kind string) (*User, string
 		return nil, "", ErrNotFound
 	}
 	return u, session, nil
-}
-
-// DeleteOtherSessions signs the account out everywhere but in the sign-in keep: apps and browsers.
-func (s *Store) DeleteOtherSessions(ctx context.Context, userID int64, keep string) error {
-	_, err := s.exec(ctx, s.db, `DELETE FROM tokens WHERE user_id = ? AND session <> ?`, userID, keep)
-	return err
 }
 
 // AddBrowserSession stores the token of a browser session on the account page, through the provider (empty for a
