@@ -14,4 +14,4 @@
 <!-- The checks you ran for the changed behavior and what you saw. "Tests pass" alone is not enough. State anything
 you could not check, for example Postgres or the Docker image. -->
 
-<!-- If an agent did the work, end with its model and harness. -->
+<!-- No attribution lines such as `Co-Authored-By: …` or `Generated with …`, also when an agent did the work (see AGENTS.md). -->
