@@ -1,6 +1,6 @@
-# The server's tests on SQLite and Postgres, the licenses of what it is built from, its Docker image, and whether the
-# copies of the app's look are those of the app commit assets/app.json names. Every job runs on the self-hosted runner
-# in a container.
+# The server's tests on SQLite and Postgres, the licenses of what it is built from, its Docker image, the app's tests
+# against the server at the app commit app-version.json names, and whether the copies of the app's look are those of
+# the app commit assets/app.json names. Every job runs on the self-hosted runner in a container.
 name: CI
 
 on:
@@ -101,6 +101,10 @@ jobs:
         run: |
           docker rm -f "$NAME" || true
           docker image rm "$IMAGE" || true
+
+  app:
+    uses: ./.github/workflows/app.yml
+    secrets: inherit
 
   assets:
     name: app assets

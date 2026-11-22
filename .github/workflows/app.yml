@@ -1,0 +1,92 @@
+# The app's tests against this server (`pnpm test:server` in the app), at the app commit app-version.json names or the
+# one a caller gives. Called by ci.yml and app-update.yml.
+name: App
+
+on:
+  workflow_call:
+    inputs:
+      commit:
+        description: The app commit to test, else the one app-version.json names
+        type: string
+        default: ''
+    secrets:
+      APP_REPO_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    name: app against the server
+    runs-on: [self-hosted, Linux, X64]
+    container: node:24-trixie
+    timeout-minutes: 20
+    env:
+      GOPATH: /root/go
+      GOCACHE: /root/.cache/go-build
+      # a token that can read the private app repository; without it (as in pull requests from forks) the tests are
+      # skipped
+      APP_REPO_TOKEN: ${{ secrets.APP_REPO_TOKEN }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: No token
+        if: env.APP_REPO_TOKEN == ''
+        run: echo "::notice::APP_REPO_TOKEN is not set, so the app was not tested against the server"
+
+      - uses: actions/checkout@v7
+        if: env.APP_REPO_TOKEN != ''
+        with:
+          path: server
+          persist-credentials: false
+
+      - name: App commit
+        id: app
+        if: env.APP_REPO_TOKEN != ''
+        env:
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          pinned() { node -p "require('./server/app-version.json').$1"; }
+          echo "repository=$(pinned repository)" >> "$GITHUB_OUTPUT"
+          echo "commit=${COMMIT:-$(pinned commit)}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-go@v7
+        if: env.APP_REPO_TOKEN != ''
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      - name: Build the server
+        if: env.APP_REPO_TOKEN != ''
+        working-directory: server
+        run: go build -buildvcs=false -o "$RUNNER_TEMP/brainspace-sync" ./cmd/brainspace-sync
+
+      - uses: actions/checkout@v7
+        if: env.APP_REPO_TOKEN != ''
+        with:
+          repository: ${{ steps.app.outputs.repository }}
+          ref: ${{ steps.app.outputs.commit }}
+          token: ${{ secrets.APP_REPO_TOKEN }}
+          path: app
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v6
+        if: env.APP_REPO_TOKEN != ''
+        with:
+          package_json_file: app/package.json
+
+      - uses: actions/setup-node@v7
+        if: env.APP_REPO_TOKEN != ''
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+
+      - name: The app's tests against the server
+        if: env.APP_REPO_TOKEN != ''
+        working-directory: app
+        run: |
+          pnpm install --frozen-lockfile
+          BRAINSPACE_SYNC_SERVER="$RUNNER_TEMP/brainspace-sync" pnpm run test:server
