@@ -220,7 +220,11 @@ func user(ctx context.Context, cfg *config.Config, st *store.Store, args []strin
 	case "enable":
 		return st.SetDisabled(ctx, u.ID, false)
 	case "signout":
-		return st.DeleteSessions(ctx, u.ID)
+		if err := st.DeleteSessions(ctx, u.ID); err != nil {
+			return err
+		}
+		fmt.Println("Signed", name, "out on every device")
+		return nil
 	case "delete":
 		err := server.DeleteAccount(ctx, st, cfg.DataDir, u.ID)
 		if errors.Is(err, store.ErrShared) {

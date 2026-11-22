@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -344,5 +345,26 @@ func TestDeletingAnAccountKeepsWhatOthersHave(t *testing.T) {
 				t.Fatalf("bob's own document: %v", got)
 			}
 		})
+	}
+}
+
+func TestSignInsAndSharingAreLogged(t *testing.T) {
+	f := start(t, "", nil)
+	var logged strings.Builder
+	f.srv.log = slog.New(slog.NewTextHandler(&logged, nil))
+	f.addUser("ada", "password of ada")
+	f.addUser("bob", "password of bob")
+	window, page, _ := f.authorize()
+	post(t, window, f.server.URL+"/login", url.Values{"request": {formValue(page, "request")}, "username": {"ada"}, "password": {"wrong password"}})
+	ada, bob := f.signIn("ada", "password of ada"), f.signIn("bob", "password of bob")
+	bob.expect(204, "PUT", "/keys", []byte(`{"publicKey":"bob-public"}`))
+	ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("card"))
+	ada.expect(204, "PUT", "/docs/"+deck+"/members/bob", []byte(`{"role":"read","keys":[]}`))
+	bob.expect(204, "DELETE", "/docs/"+deck+"/members/bob", nil)
+	for _, line := range []string{`"sign-in failed" login=ada`, `"signed in" user=ada with=password`, `msg=shared owner=ada doc=` + deck + ` with=bob role=read`,
+		`"sharing ended" doc=` + deck + ` owner=ada member=bob by=bob`} {
+		if !strings.Contains(logged.String(), line) {
+			t.Errorf("not in the log: %s\n%s", line, logged.String())
+		}
 	}
 }
