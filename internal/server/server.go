@@ -52,7 +52,7 @@ type Server struct {
 	swept recent
 }
 
-// New makes a server; it looks the OIDC providers up, so they must be reachable.
+// New makes a server. It looks the OIDC providers up; one that cannot be reached is tried again later.
 func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Logger) (*Server, error) {
 	s := &Server{cfg: cfg, store: st, log: log, hub: newHub()}
 	if cfg.RateLimit > 0 {
@@ -64,9 +64,7 @@ func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Log
 	} else if cfg.Auth.Local.Registration {
 		log.Warn("registration is open but the server cannot send mail: anyone can create an account with any email address, unconfirmed; set SMTP_HOST")
 	}
-	if err := s.setupOIDC(ctx); err != nil {
-		return nil, err
-	}
+	s.setupOIDC()
 	return s, nil
 }
 

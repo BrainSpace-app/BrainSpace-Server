@@ -268,3 +268,34 @@ func TestAConfirmedAddressReplacesAnUnconfirmedOne(t *testing.T) {
 		t.Fatalf("an administrator setting an address an unconfirmed account has: %v", err)
 	}
 }
+
+func TestAProviderThatIsDownDoesNotStopTheServer(t *testing.T) {
+	idp := newIssuer(t)
+	idp.down.Store(true)
+	f := start(t, "", withProvider(idp, nil))
+	f.addUser("ada", "correct horse battery")
+	f.signIn("ada", "correct horse battery").expect(200, "GET", "/me", nil)
+
+	res, _ := f.throughProvider("idp")
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(body), "cannot be reached") {
+		t.Fatalf("signing in through a provider that is down: %d", res.StatusCode)
+	}
+
+	// once it is back, the next try after oidcRetry looks it up
+	idp.down.Store(false)
+	res, _ = f.throughProvider("idp")
+	res.Body.Close()
+	if res.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("asked again within oidcRetry: %d", res.StatusCode)
+	}
+	retry := oidcRetry
+	oidcRetry = 0
+	t.Cleanup(func() { oidcRetry = retry })
+	res, verifier := f.throughProvider("idp")
+	defer res.Body.Close()
+	if !strings.Contains(string(f.exchange(res, verifier).expect(200, "GET", "/me", nil)), `"name":"grace"`) {
+		t.Fatal("not signed in through the provider once it is back")
+	}
+}
