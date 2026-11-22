@@ -185,7 +185,7 @@ paths:
     get:
       summary: Be told when a document changes (server-sent events)
       responses:
-        "200": { description: "A stream: `event: doc` with the document's id as data whenever a document of the user got an update, a member or a key.", content: { text/event-stream: {} } }
+        "200": { description: "A stream: `event: doc` with the document's id as data whenever a document of the user got an update, a member or a key. It needs the Authorization header like every API route, which a browser's EventSource cannot send.", content: { text/event-stream: {} } }
   /api/v1/docs:
     get:
       summary: The user's documents, their own and those shared with them
@@ -254,6 +254,10 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
     put:
       summary: Store an image; storing one that is there changes nothing
+      description: |
+        The id is meant to be the hash of the image, but the server cannot check that: it stores ciphertext. Any
+        member who may write can store other bytes under an id, and a later upload of the real image under that id
+        changes nothing. An app checks the hash after decrypting and, on a mismatch, stores the image under a new id.
       requestBody: { content: { application/octet-stream: {} } }
       responses:
         "204": { description: Stored }
@@ -289,6 +293,7 @@ paths:
       - { name: name, in: path, required: true, schema: { type: string } }
     put:
       summary: Share the document with a user, or change their role (owner only)
+      description: The user is a member at once; there is no invitation to accept yet. A member can leave with DELETE.
       requestBody:
         content:
           application/json:

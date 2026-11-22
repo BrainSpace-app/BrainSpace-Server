@@ -32,7 +32,11 @@ docker compose -f docker-compose.yml -f docker-compose.postgres.yml up -d
 
 Accounts and documents then go to Postgres (volume `db`); images stay in `data`. The server waits for Postgres to be
 ready. Use the same two `-f` options for every later `docker compose` command. SQLite is enough for a household, a
-study group or a school; Postgres is for those who run it anyway or want several server instances.
+study group or a school; Postgres is for those who run it anyway.
+
+Run one instance of the server, with either database. It keeps a few things in memory that several instances
+behind a load balancer would not share: who is told about changes (`/api/v1/events`), the rate limits and the count
+of wrong passwords.
 
 ## HTTPS
 
@@ -106,10 +110,16 @@ Set the `SMTP_…` values in `.env` (see [`.env.example`](../.env.example)) and 
   password. The link works once, for an hour; setting the password signs the account out on all devices.
 - Someone who creates an account themselves (with `registration: true`) gets a link to confirm their address and can
   sign in after opening it. An address you give with `user add` or `user email` needs no confirming.
+- An account that was never confirmed does not hold its address: someone else who creates an account with it
+  replaces it, and whoever opens the link the address gets owns the account. After 48 hours, when the link no
+  longer works, such accounts are deleted and their names are free again. Only accounts that hold nothing yet are
+  deleted or replaced.
 - The pages say the same whether or not an address has an account, and send at most one mail a minute to an address.
 
 Without SMTP the server sends nothing: you set forgotten passwords with `user passwd`, and addresses are taken as
-given. With open registration, set up mail.
+given, unconfirmed. With open registration, set up mail: without it anyone can create an account with someone else's
+address, and the server says so in its log when it starts. An address that is confirmed later (by `user add`,
+`user email`, or an OpenID Connect provider that has checked it) is taken from an account that has it unconfirmed.
 
 The app shows the server's sign-in page in a window of its own. Some providers (Google, for one) refuse to work
 inside an app window: "Sign in with the browser" in the app does the same in the system's browser.
@@ -142,7 +152,28 @@ period for a lost answer) signs that device out, since someone else may have a c
 
 `RATE_LIMIT` (default 30, 0 for none) is how many requests one address may send per minute to the sign-in routes
 (`/authorize`, `/login`, `/register`, `/forgot`, `/reset`, `/token`). After five wrong passwords for a name, further
-tries for that name from the same address wait, up to five minutes; the name still signs in from anywhere else.
+tries for that name from the same address wait, up to five minutes; the name still signs in from anywhere else. The
+same number limits how often a signed-in account may name other users per minute (looking up a user to share with,
+adding or removing a member), so the API cannot be used to list the names that have an account.
+
+Requests have 10 minutes to send their body, an upload of up to `MAX_UPLOAD_MB`; idle connections close after 2
+minutes.
+
+## Sharing
+
+The owner of a deck shares it with another user by their user name: that person is a member at once and sees the
+deck in their app. There is no invitation to accept yet, and nothing to block a person who shares with you
+([#11](https://github.com/BrainSpace-app/BrainSpace-Server/issues/11)); a member can always leave a deck. On a server
+with open registration, keep this in mind: anyone with an account can put a deck on anyone whose user name they know.
+
+An account that owns a deck shared with others is not deleted (`user delete` refuses): its decks would be deleted
+for the others too. The owner ends the sharing first.
+
+## Lost devices and the log
+
+`user signout <name>` signs an account out on every device without blocking it, and an app can do the same for its
+own account (`POST /api/v1/logout/all`). The server logs sign-ins (with the way and the address), wrong passwords,
+new accounts, confirmed addresses, passwords set through a mail, and the start and end of sharing.
 
 ## Backup
 
