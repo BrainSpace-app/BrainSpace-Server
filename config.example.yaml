@@ -27,3 +27,10 @@ auth:
         # allowed_domains: [example.org]
         # Only people whose identity token has this claim with this value, or a list that holds it (optional).
         # required_claim: { name: groups, value: brainspace }
+
+# Apps other than BrainSpace's own that sign in here, such as a web app. Each one may send people back only to its
+# redirect_uris, exactly (https, or http on localhost for trying one out). The BrainSpace apps sign in as the client
+# "brainspace" and need no entry.
+# clients:
+#   - id: web
+#     redirect_uris: [https://sync.example.org/app/callback]

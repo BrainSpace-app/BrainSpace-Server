@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Clients besides the BrainSpace apps can be registered in `config.yaml` (`clients`), each with the exact addresses it
+  may be sent back to. Codes and refresh tokens are bound to the client they were issued to.
+
 ## 0.1.0 (2026-11-21)
 
 The first release of the sync server on its own, split out of the BrainSpace app repository.

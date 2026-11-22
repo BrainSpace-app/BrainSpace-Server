@@ -42,8 +42,6 @@ const (
 	// refreshGrace is how long a used refresh token still works once more, for an app whose answer got lost
 	refreshGrace = 30 * time.Second
 	authCookie   = "bs_auth"
-	// appClientID is the client id BrainSpace apps sign in with.
-	appClientID = "brainspace"
 )
 
 // --- passwords ---
@@ -263,7 +261,7 @@ func (s *Server) page(w http.ResponseWriter, status int, name string, data pageD
 	data.Providers = s.cfg.Auth.OIDC.Providers
 	data.Look = look
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self' http://127.0.0.1:* http://localhost:* brainspace:; base-uri 'none'")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; form-action "+s.formAction+"; base-uri 'none'")
 	w.WriteHeader(status)
 	if err := pages.ExecuteTemplate(w, name, data); err != nil {
 		s.log.Error("page", "error", err)
@@ -286,9 +284,27 @@ func (s *Server) home(w http.ResponseWriter, _ *http.Request) {
 
 // --- the sign-in flow ---
 
-// validRedirect tells whether the app may be sent back to the address: a port on the same computer (desktop
-// apps listen there for the answer) or the mobile app's own scheme. Nothing on the network.
-func validRedirect(raw string) bool {
+// validRedirect tells whether the client may be sent back to the address: one of a registered client's addresses,
+// exactly; for BrainSpace's own apps, a port on the same computer (desktop apps listen there for the answer) or
+// the mobile app's own scheme, nothing on the network.
+func (s *Server) validRedirect(clientID, raw string) bool {
+	if clientID == config.BuiltInClient {
+		return appRedirect(raw)
+	}
+	for _, c := range s.cfg.Clients {
+		if c.ID == clientID {
+			return slices.Contains(c.RedirectURIs, raw)
+		}
+	}
+	return false
+}
+
+// knownClient tells whether the client may sign in.
+func (s *Server) knownClient(clientID string) bool {
+	return clientID == config.BuiltInClient || slices.ContainsFunc(s.cfg.Clients, func(c config.Client) bool { return c.ID == clientID })
+}
+
+func appRedirect(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u.Fragment != "" {
 		return false
@@ -325,16 +341,16 @@ func (s *Server) expired(w http.ResponseWriter) {
 
 func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	redirect := q.Get("redirect_uri")
-	if !validRedirect(redirect) {
+	client, redirect := q.Get("client_id"), q.Get("redirect_uri")
+	if !s.validRedirect(client, redirect) {
 		s.message(w, http.StatusBadRequest, "This sign-in link is not valid", "Start signing in from BrainSpace (Settings › Sync).")
 		return
 	}
-	if q.Get("client_id") != appClientID || q.Get("response_type") != "code" || q.Get("code_challenge_method") != "S256" || len(q.Get("code_challenge")) < 43 || q.Get("state") == "" {
+	if q.Get("response_type") != "code" || q.Get("code_challenge_method") != "S256" || len(q.Get("code_challenge")) < 43 || q.Get("state") == "" {
 		s.message(w, http.StatusBadRequest, "This sign-in link is not valid", "This version of BrainSpace cannot sign in to this server.")
 		return
 	}
-	request := store.AuthRequest{ID: randomToken(), RedirectURI: redirect, Challenge: q.Get("code_challenge"), State: q.Get("state")}
+	request := store.AuthRequest{ID: randomToken(), ClientID: client, RedirectURI: redirect, Challenge: q.Get("code_challenge"), State: q.Get("state")}
 	if err := s.store.CreateAuthRequest(r.Context(), request, authRequestTTL); err != nil {
 		s.failStore(w, err)
 		return
@@ -813,7 +829,8 @@ func oauthError(w http.ResponseWriter, code string) {
 }
 
 func (s *Server) token(w http.ResponseWriter, r *http.Request) {
-	if r.PostFormValue("client_id") != appClientID {
+	client := r.PostFormValue("client_id")
+	if !s.knownClient(client) {
 		oauthError(w, "invalid_client")
 		return
 	}
@@ -827,14 +844,14 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 		}
 		sum := sha256.Sum256([]byte(r.PostFormValue("code_verifier")))
 		challenge := base64.RawURLEncoding.EncodeToString(sum[:])
-		if subtle.ConstantTimeCompare([]byte(challenge), []byte(request.Challenge)) != 1 || r.PostFormValue("redirect_uri") != request.RedirectURI {
+		if subtle.ConstantTimeCompare([]byte(challenge), []byte(request.Challenge)) != 1 || r.PostFormValue("redirect_uri") != request.RedirectURI || client != request.ClientID {
 			oauthError(w, "invalid_grant")
 			return
 		}
-		s.issue(w, r, store.Grant{UserID: request.UserID, Session: randomToken(), SessionEnds: s.sessionEnds()})
+		s.issue(w, r, store.Grant{ClientID: client, UserID: request.UserID, Session: randomToken(), SessionEnds: s.sessionEnds()})
 	case "refresh_token":
 		// a refresh token works once: the app gets a new one with the new access token
-		grant, err := s.store.UseRefreshToken(r.Context(), hashToken(r.PostFormValue("refresh_token")), refreshGrace, s.sessionEnds())
+		grant, err := s.store.UseRefreshToken(r.Context(), client, hashToken(r.PostFormValue("refresh_token")), refreshGrace, s.sessionEnds())
 		if errors.Is(err, store.ErrReused) {
 			s.log.Warn("a used refresh token came again: its sign-in was ended")
 		}

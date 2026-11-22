@@ -98,6 +98,21 @@ auth:
   the provider says it is verified and no other account has it. An account is tied to the provider's issuer and
   subject, never to an email address.
 
+### Other clients
+
+The BrainSpace apps sign in as the client `brainspace`, which may send the window back only to a port on the same
+computer or to the mobile app (`brainspace:`). Another app, such as a web app, needs an entry in `config.yaml`:
+
+```yaml
+clients:
+  - id: web
+    redirect_uris: [https://sync.example.org/app/callback]
+```
+
+It may then sign in with `client_id: web` and be sent back to one of its `redirect_uris`, exactly. Codes and refresh
+tokens belong to the client they were issued to: another client cannot use them. Clients have no secret, so they
+sign in with PKCE like the apps.
+
 ### Mail: confirming addresses and forgotten passwords
 
 Set the `SMTP_…` values in `.env` (see [`.env.example`](../.env.example)) and the server can send mail. Then:

@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
-
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -57,8 +57,20 @@ type Auth struct {
 	} `yaml:"oidc"`
 }
 
+// Client is an app other than BrainSpace's own that signs in to the server, such as a web app: it may send
+// people back only to its registered redirect addresses.
+type Client struct {
+	ID           string   `yaml:"id"`
+	RedirectURIs []string `yaml:"redirect_uris"`
+}
+
+// BuiltInClient is the client id of the BrainSpace apps, which sign in through a port on the same computer or
+// the brainspace: scheme and need no registration.
+const BuiltInClient = "brainspace"
+
 type file struct {
-	Auth Auth `yaml:"auth"`
+	Auth    Auth     `yaml:"auth"`
+	Clients []Client `yaml:"clients"`
 }
 
 // Config is everything the server needs to run.
@@ -85,6 +97,8 @@ type Config struct {
 	TrustedProxies []netip.Prefix
 	Auth           Auth
 	Mail           Mail
+	// Clients are the registered clients besides the built-in one.
+	Clients []Client
 }
 
 // Mail is how the server sends mail: links to confirm an address and to set a new password. Without a host it
@@ -181,6 +195,7 @@ func Load() (*Config, error) {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 		c.Auth = f.Auth
+		c.Clients = f.Clients
 	case errors.Is(err, os.ErrNotExist) && os.Getenv("CONFIG_FILE") == "":
 		// the defaults
 	default:
@@ -245,6 +260,9 @@ func (c *Config) validate() error {
 			return fmt.Errorf("auth.oidc.providers[%s]: required_claim needs a name and a value", p.ID)
 		}
 	}
+	if err := c.validateClients(); err != nil {
+		return err
+	}
 	if !c.Auth.Local.Enabled && len(c.Auth.OIDC.Providers) == 0 {
 		return errors.New("nobody could sign in: enable auth.local or auth.oidc with at least one provider")
 	}
@@ -256,3 +274,41 @@ func (c *Config) validate() error {
 
 // CreatesUsers tells whether a first sign-in through the provider makes an account.
 func (p OIDCProvider) CreatesUsers() bool { return p.CreateUsers != nil && *p.CreateUsers }
+
+var clientIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+
+func (c *Config) validateClients() error {
+	seen := map[string]bool{BuiltInClient: true}
+	for i, client := range c.Clients {
+		if !clientIDPattern.MatchString(client.ID) || seen[client.ID] {
+			return fmt.Errorf("clients[%d]: id must be unique, not %q, and made of lower-case letters, digits, dots, dashes and underscores", i, BuiltInClient)
+		}
+		seen[client.ID] = true
+		if len(client.RedirectURIs) == 0 {
+			return fmt.Errorf("clients[%s]: redirect_uris must name at least one address", client.ID)
+		}
+		for _, raw := range client.RedirectURIs {
+			if !RegistrableRedirect(raw) {
+				return fmt.Errorf("clients[%s]: %q must be a full https:// address without a fragment (http:// only for localhost)", client.ID, raw)
+			}
+		}
+	}
+	return nil
+}
+
+// RegistrableRedirect tells whether a client may register the address to be sent back to: https, or http on this
+// computer for trying a client out, with no fragment and no user in it.
+func RegistrableRedirect(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.Fragment != "" || u.User != nil || strings.Contains(raw, "#") {
+		return false
+	}
+	switch u.Scheme {
+	case "https":
+		return true
+	case "http":
+		host := u.Hostname()
+		return host == "localhost" || host == "127.0.0.1" || host == "::1"
+	}
+	return false
+}

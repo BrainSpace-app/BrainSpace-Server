@@ -12,6 +12,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -46,11 +48,13 @@ type Server struct {
 	mail Mailer
 	// when a mail of a kind last went to an address
 	mailed recent
+	// formAction is the CSP form-action of the pages: the sign-in form sends the window back to a client
+	formAction string
 }
 
 // New makes a server; it looks the OIDC providers up, so they must be reachable.
 func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Logger) (*Server, error) {
-	s := &Server{cfg: cfg, store: st, log: log, hub: newHub()}
+	s := &Server{cfg: cfg, store: st, log: log, hub: newHub(), formAction: formAction(cfg.Clients)}
 	if cfg.RateLimit > 0 {
 		s.limiter = newLimiter(cfg.RateLimit)
 	}
@@ -61,6 +65,22 @@ func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Log
 		return nil, err
 	}
 	return s, nil
+}
+
+// formAction lists where the pages' forms may send the window: the server itself, the BrainSpace apps' redirects,
+// and the origins of the registered clients' redirects.
+func formAction(clients []config.Client) string {
+	sources := []string{"'self'", "http://127.0.0.1:*", "http://localhost:*", "brainspace:"}
+	for _, c := range clients {
+		for _, raw := range c.RedirectURIs {
+			if u, err := url.Parse(raw); err == nil {
+				if origin := u.Scheme + "://" + u.Host; !slices.Contains(sources, origin) {
+					sources = append(sources, origin)
+				}
+			}
+		}
+	}
+	return strings.Join(sources, " ")
 }
 
 // Handler is the server's routes.

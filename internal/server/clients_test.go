@@ -1,0 +1,95 @@
+package server
+
+import (
+	"crypto/sha256"
+	"encoding/base64"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/BrainSpace-app/BrainSpace-Server/internal/config"
+)
+
+const webRedirect = "http://127.0.0.1:1/callback/web"
+
+func withWebClient(c *config.Config) {
+	c.Clients = []config.Client{{ID: "web", RedirectURIs: []string{webRedirect, "https://app.example.org/callback"}}}
+}
+
+// codeFor signs in as a client with a redirect address; it returns the code the window was sent back with.
+func (f *fixture) codeFor(client, redirect, name, password, verifier string) string {
+	f.t.Helper()
+	sum := sha256.Sum256([]byte(verifier))
+	window := browser()
+	status, page := get(f.t, window, f.server.URL+"/authorize?"+url.Values{"client_id": {client}, "response_type": {"code"}, "redirect_uri": {redirect},
+		"state": {"xyz"}, "code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "code_challenge_method": {"S256"}}.Encode())
+	if status != 200 {
+		f.t.Fatalf("authorize for %s: %d", client, status)
+	}
+	_, _, res := post(f.t, window, f.server.URL+"/login", url.Values{"request": {formValue(page, "request")}, "username": {name}, "password": {password}})
+	location, err := res.Location()
+	if err != nil || !strings.HasPrefix(location.String(), redirect+"?") {
+		f.t.Fatalf("not sent back to %s: %v", redirect, location)
+	}
+	return location.Query().Get("code")
+}
+
+func TestRegisteredClients(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, withWebClient)
+			f.addUser("ada", "correct horse battery")
+			authorize := func(client, redirect string) int {
+				status, _ := get(t, browser(), f.server.URL+"/authorize?"+url.Values{"client_id": {client}, "response_type": {"code"}, "redirect_uri": {redirect},
+					"state": {"xyz"}, "code_challenge": {strings.Repeat("a", 43)}, "code_challenge_method": {"S256"}}.Encode())
+				return status
+			}
+			for _, refused := range [][2]string{{"web", "https://app.example.org/other"}, {"web", "http://127.0.0.1:5555/callback"}, {"nobody", webRedirect},
+				{"brainspace", "https://app.example.org/callback"}} {
+				if status := authorize(refused[0], refused[1]); status != 400 {
+					t.Errorf("client %s with %s: %d", refused[0], refused[1], status)
+				}
+			}
+			if status := authorize("web", "https://app.example.org/callback"); status != 200 {
+				t.Fatalf("the web client: %d", status)
+			}
+
+			code := f.codeFor("web", webRedirect, "ada", "correct horse battery", "verifier-for-the-web-client-0123456789")
+			form := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "code_verifier": {"verifier-for-the-web-client-0123456789"}, "redirect_uri": {webRedirect}}
+			form.Set("client_id", "brainspace")
+			if _, status := f.tokens(form); status != 400 {
+				t.Fatalf("another client exchanging the web client's code: %d", status)
+			}
+			code = f.codeFor("web", webRedirect, "ada", "correct horse battery", "verifier-for-the-web-client-0123456789")
+			form.Set("code", code)
+			form.Set("client_id", "web")
+			tokens, status := f.tokens(form)
+			if status != 200 {
+				t.Fatalf("the web client's exchange: %d", status)
+			}
+			if _, status := f.tokens(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tokens.RefreshToken}, "client_id": {"brainspace"}}); status != 400 {
+				t.Fatalf("another client using the web client's refresh token: %d", status)
+			}
+			if _, status := f.tokens(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tokens.RefreshToken}, "client_id": {"web"}}); status != 200 {
+				t.Fatalf("the web client's refresh after another client tried it: %d", status)
+			}
+			if _, status := f.tokens(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {"x"}, "client_id": {"nobody"}}); status != 400 {
+				t.Fatalf("an unknown client: %d", status)
+			}
+		})
+	}
+}
+
+func TestPagesMaySendTheWindowToRegisteredClients(t *testing.T) {
+	f := start(t, "", withWebClient)
+	res, err := http.Get(f.server.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	csp := res.Header.Get("Content-Security-Policy")
+	if !strings.Contains(csp, "form-action 'self' http://127.0.0.1:* http://localhost:* brainspace: http://127.0.0.1:1 https://app.example.org;") {
+		t.Fatalf("CSP: %s", csp)
+	}
+}
