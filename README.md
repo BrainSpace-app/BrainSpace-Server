@@ -68,6 +68,10 @@ them; it needs `gh` with access to the app repository.
 So an older app works with a newer server, and a newer app works with an older server, without the functions that
 server lacks. [openapi.yaml](openapi.yaml) says what each feature means.
 
+The CI runs the app's tests against the server (`pnpm test:server` in the app) at the app commit `app-version.json`
+names. Each day the workflow `App update` tries the newest commit of the app branch named there. When that commit
+fails, it opens a pull request that names it in `app-version.json`; the fix for the server goes onto that branch.
+
 ## License
 
 [AGPL-3.0-or-later](LICENSE), like BrainSpace.

@@ -1,0 +1,110 @@
+# Each day: does the newest app commit (the branch app-version.json names) still work with this server? When it does
+# not, a pull request names that commit in app-version.json, so its checks show the failure and the fix goes onto its
+# branch. A newer failing commit is added to an open pull request instead of opening another one.
+name: App update
+
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+
+permissions:
+  contents: read
+
+jobs:
+  newest:
+    name: newest app commit
+    runs-on: [self-hosted, Linux, X64]
+    container: node:24-trixie
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.newest.outputs.commit }}
+      changed: ${{ steps.newest.outputs.changed }}
+    env:
+      APP_REPO_TOKEN: ${{ secrets.APP_REPO_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: No token
+        if: env.APP_REPO_TOKEN == ''
+        run: echo "::notice::APP_REPO_TOKEN is not set, so the newest app commit was not tested"
+
+      - id: newest
+        if: env.APP_REPO_TOKEN != ''
+        run: |
+          pinned() { node -p "require('./app-version.json').$1"; }
+          commit=$(curl -fsS -H "Authorization: Bearer $APP_REPO_TOKEN" -H "Accept: application/vnd.github.sha" \
+            "https://api.github.com/repos/$(pinned repository)/commits/$(pinned ref)")
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "changed=$([ "$commit" != "$(pinned commit)" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: newest
+    if: needs.newest.outputs.changed == 'true'
+    uses: ./.github/workflows/app.yml
+    with:
+      commit: ${{ needs.newest.outputs.commit }}
+    secrets: inherit
+
+  propose:
+    name: pull request
+    needs: [newest, test]
+    if: always() && needs.test.result == 'failure'
+    runs-on: [self-hosted, Linux, X64]
+    container: node:24-trixie
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      COMMIT: ${{ needs.newest.outputs.commit }}
+      RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install Debian packages
+        run: apt-get update && apt-get install -y --no-install-recommends gh
+
+      - uses: actions/checkout@v7
+
+      - name: Name the commit in a pull request
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          repository=$(node -p "require('./app-version.json').repository")
+          open=$(gh pr list --label app-update --state open --json headRefName --jq '.[0].headRefName // ""')
+          if [ -n "$open" ]; then
+            git fetch origin "$open:$open"
+            git switch "$open"
+          else
+            git switch -c "app-update/${COMMIT::7}"
+          fi
+          node -e '
+            const fs = require("fs")
+            const pin = JSON.parse(fs.readFileSync("app-version.json", "utf8"))
+            fs.writeFileSync("app-version.json", JSON.stringify({ ...pin, commit: process.env.COMMIT }, null, 2) + "\n")'
+          if git diff --quiet; then
+            echo "::notice::The pull request from $open names $COMMIT already"
+            exit 0
+          fi
+          git commit -am "test(app): test against the app at ${COMMIT::7}"
+          branch=$(git branch --show-current)
+          git push origin "$branch"
+          if [ -z "$open" ]; then
+            gh label create app-update --color 0E8A16 --description 'A newer app commit fails against the server' 2>/dev/null || true
+            gh pr create --head "$branch" --label app-update \
+              --title "fix(app): work with the app at ${COMMIT::7}" \
+              --body "The app at $repository@$COMMIT fails its tests against this server: $RUN
+
+          This pull request names that commit in \`app-version.json\`, so its checks show the failure. The fix for the server goes onto this branch."
+          fi
+          # a push and a pull request made with GITHUB_TOKEN start no workflow; a dispatch does
+          gh workflow run ci.yml --ref "$branch"

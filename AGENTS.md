@@ -27,6 +27,8 @@ end-to-end encrypted. See `README.md` and `docs/self-hosting.md`.
 - A new ability is added to `features` in `/api/v1/info` and documented in `openapi.yaml`; the app uses it only when
   the server lists it. Keep what older apps rely on working.
 - A change the app needs: merge it here first and tag a release, then raise `server-version.json` in the app.
+- The CI runs the app's tests against this server at the app commit `app-version.json` names. A pull request from the
+  workflow `App update` names a newer app commit that fails them: fix the server on its branch.
 - `internal/server/assets/theme.css` and `icon.svg` are copies of the app's files (`assets/app.json` names the app
   commit). Update them with `scripts/update-assets.sh <app-ref>`, not by hand.
 - New dependencies must be MIT, BSD, ISC, Apache-2.0 or MPL-2.0 (the CI's license check).
