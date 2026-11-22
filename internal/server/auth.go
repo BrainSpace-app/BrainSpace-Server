@@ -251,6 +251,11 @@ type pageData struct {
 	// Look is the version of the assets, part of their addresses.
 	Look      string
 	Providers []config.OIDCProvider
+	// for the account page: the form's CSRF token, whether the address is confirmed and the account has a
+	// password, and the provider to sign out at too
+	CSRF                   string
+	Confirmed, HasPassword bool
+	SignOutAt              string
 }
 
 func (s *Server) page(w http.ResponseWriter, status int, name string, data pageData) {
@@ -263,7 +268,7 @@ func (s *Server) page(w http.ResponseWriter, status int, name string, data pageD
 	data.Providers = s.cfg.Auth.OIDC.Providers
 	data.Look = look
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self' http://127.0.0.1:* http://localhost:* brainspace:; base-uri 'none'")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; form-action "+s.formAction+"; base-uri 'none'")
 	w.WriteHeader(status)
 	if err := pages.ExecuteTemplate(w, name, data); err != nil {
 		s.log.Error("page", "error", err)
@@ -345,6 +350,10 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 
 // finish sends the window back to the app with a code for the user who signed in.
 func (s *Server) finish(w http.ResponseWriter, r *http.Request, request *store.AuthRequest, user *store.User) {
+	if request.ForAccount {
+		s.finishAccount(w, r, request, user, "", "")
+		return
+	}
 	code := randomToken()
 	if err := s.store.CompleteAuthRequest(r.Context(), request.ID, user.ID, hashToken(code), codeTTL); err != nil {
 		s.expired(w)
@@ -631,6 +640,8 @@ type oidcProvider struct {
 	config   config.OIDCProvider
 	oauth    oauth2.Config
 	verifier *oidc.IDTokenVerifier
+	// endSession is the provider's end_session_endpoint, empty when it has none
+	endSession string
 }
 
 func (s *Server) setupOIDC(ctx context.Context) error {
@@ -647,6 +658,12 @@ func (s *Server) setupOIDC(ctx context.Context) error {
 				RedirectURL: s.cfg.PublicURL + "/oidc/" + p.ID + "/callback",
 			},
 			verifier: provider.Verifier(&oidc.Config{ClientID: p.ClientID}),
+		}
+		var logout struct {
+			EndSession string `json:"end_session_endpoint"`
+		}
+		if provider.Claims(&logout) == nil && (strings.HasPrefix(logout.EndSession, "https://") || strings.HasPrefix(logout.EndSession, "http://127.0.0.1")) {
+			s.oidc[p.ID].endSession = logout.EndSession
 		}
 	}
 	return nil
@@ -735,6 +752,10 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	if user.Disabled {
 		s.message(w, http.StatusForbidden, "Account blocked", "This account is blocked. Ask the server's administrator.")
+		return
+	}
+	if request.ForAccount {
+		s.finishAccount(w, r, request, user, provider.config.ID, raw)
 		return
 	}
 	s.finish(w, r, request, user)

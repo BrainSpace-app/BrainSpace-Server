@@ -118,8 +118,9 @@ paths:
                       it does not know. `share`: documents with several members, their keys and roles (`/keys`,
                       `/members`). `events`: `/api/v1/events` tells about new updates as they come. `snapshot-owner`:
                       only a document's owner writes its snapshot. `oidc-pkce`: sign-in through OpenID Connect
-                      providers uses PKCE.
-                    examples: [[share, events, snapshot-owner, oidc-pkce]]
+                      providers uses PKCE. `account`: `/api/v1/account/name` and `/api/v1/account/email`, and the
+                      account page at `/account`.
+                    examples: [[share, events, snapshot-owner, oidc-pkce, account]]
                   maxUploadBytes: { type: integer }
                   auth:
                     type: object
@@ -143,6 +144,25 @@ paths:
                   email: { type: string }
                   usedBytes: { type: integer }
                   quotaBytes: { type: integer, description: 0 for no limit. }
+  /api/v1/account/name:
+    put:
+      summary: Change the account's user name (feature `account`)
+      description: Others share decks with the user name; decks shared already stay shared.
+      requestBody: { content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string } } } } } }
+      responses:
+        "204": { description: Changed }
+        "400": { description: "Not a valid user name, or another account has it." }
+  /api/v1/account/email:
+    put:
+      summary: Change the account's email address (feature `account`)
+      description: |
+        With mail, a link goes to the new address and changes it once opened (for a day), and the old address gets a
+        notice; the answer is the same whether or not another account has the address. Without mail, the address is
+        set at once, unconfirmed. Counts toward RATE_LIMIT like the sign-in routes.
+      requestBody: { content: { application/json: { schema: { type: object, required: [email], properties: { email: { type: string } } } } } }
+      responses:
+        "200": { description: "Done or under way", content: { application/json: { schema: { type: object, properties: { confirming: { type: boolean, description: "true: a link went to the new address." } } } } } }
+        "400": { description: "Not an email address, or (without mail) another account has it." }
   /api/v1/logout:
     post:
       summary: End this sign-in; its tokens stop working

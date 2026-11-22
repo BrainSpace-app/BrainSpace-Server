@@ -12,6 +12,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -29,7 +31,7 @@ const APIVersion = 1
 
 // Features names the optional abilities of this server, which /api/v1/info lists. An app uses one only when the
 // server lists it; openapi.yaml says what each one means.
-var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce"}
+var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "account"}
 
 // Server serves the sign-in pages and the API.
 type Server struct {
@@ -46,6 +48,8 @@ type Server struct {
 	mail Mailer
 	// when a mail of a kind last went to an address
 	mailed recent
+	// formAction is the pages' CSP form-action: where their forms may send the window
+	formAction string
 }
 
 // New makes a server; it looks the OIDC providers up, so they must be reachable.
@@ -60,7 +64,22 @@ func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Log
 	if err := s.setupOIDC(ctx); err != nil {
 		return nil, err
 	}
+	s.formAction = s.formTargets()
 	return s, nil
+}
+
+// formTargets lists where the pages' forms may send the window: the server itself, the BrainSpace apps' redirects,
+// and the providers' sign-out pages, which signing out of the account page goes on to.
+func (s *Server) formTargets() string {
+	targets := []string{"'self'", "http://127.0.0.1:*", "http://localhost:*", "brainspace:"}
+	for _, p := range s.oidc {
+		if u, err := url.Parse(p.endSession); err == nil && p.endSession != "" {
+			if origin := u.Scheme + "://" + u.Host; !slices.Contains(targets, origin) {
+				targets = append(targets, origin)
+			}
+		}
+	}
+	return strings.Join(targets, " ")
 }
 
 // Handler is the server's routes.
@@ -85,12 +104,22 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /oidc/{provider}/start", s.oidcStart)
 	mux.HandleFunc("GET /oidc/{provider}/callback", s.oidcCallback)
 	mux.HandleFunc("POST /token", s.limited(s.token))
+	mux.HandleFunc("GET /account", s.limited(s.account))
+	mux.HandleFunc("POST /account/name", s.accountName)
+	mux.HandleFunc("POST /account/email", s.limited(s.accountEmail))
+	mux.HandleFunc("POST /account/password", s.limited(s.accountPassword))
+	mux.HandleFunc("POST /account/logout", s.accountLogout)
+	mux.HandleFunc("GET /account/email/confirm", s.limited(s.confirmEmail))
+	mux.HandleFunc("GET /account/signed-out", s.signedOut)
 
 	mux.HandleFunc("GET /api/v1/info", s.info)
 	api := func(pattern string, h func(http.ResponseWriter, *http.Request, *store.User)) {
 		mux.HandleFunc(pattern, s.authenticated(h))
 	}
 	api("GET /api/v1/me", s.me)
+	api("PUT /api/v1/account/name", s.apiName)
+	// it can send a mail, so it counts toward the sign-in routes' limit
+	mux.HandleFunc("PUT /api/v1/account/email", s.limited(s.authenticated(s.apiEmail)))
 	api("POST /api/v1/logout", s.logout)
 	api("GET /api/v1/keys", s.getKeys)
 	api("PUT /api/v1/keys", s.putKeys)

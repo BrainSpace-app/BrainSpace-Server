@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- An account page at `/account`: change the user name, the email address (confirmed by mail) and the password, and
+  sign out, at the provider too. The apps can change the name and address too (feature `account`).
+
 ## 0.1.0 (2026-11-21)
 
 The first release of the sync server on its own, split out of the BrainSpace app repository.

@@ -116,6 +116,14 @@ inside an app window: "Sign in with the browser" in the app does the same in the
 
 ## Accounts
 
+Everyone can manage their own account at `<PUBLIC_URL>/account` in a browser, signed in with the same sign-in page
+as the apps: change the user name, the email address (confirmed by a link to the new address, with a notice to the
+old one) and the password (which signs out the other devices), and sign out, at the provider too where it supports
+that. The page keeps its own session in a cookie for 12 hours and checks a CSRF token on every form. To sign out at a
+provider, register `<PUBLIC_URL>/account/signed-out` there as a redirect address after sign-out.
+
+For administrators, on the command line:
+
 ```sh
 docker compose exec server brainspace-sync user list
 docker compose exec server brainspace-sync user add <name> [email]
