@@ -271,6 +271,11 @@ ALTER TABLE auth_requests ADD COLUMN provider_verifier TEXT NOT NULL DEFAULT '';
 `, `
 -- the account the app asked to sign in, to fill in and to pass to the provider
 ALTER TABLE auth_requests ADD COLUMN login_hint TEXT NOT NULL DEFAULT '';
+`, `
+-- user or admin
+ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user';
+-- what the account's documents may hold, NULL for the server's QUOTA_MB and 0 for no limit
+ALTER TABLE users ADD COLUMN quota_bytes BIGINT;
 `}
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -322,19 +327,48 @@ type User struct {
 	EmailVerified bool
 	Keys          string
 	PublicKey     string
+	Role          string
+	// Quota is what the account's documents may hold in bytes, 0 for no limit; nil for the server's default.
+	Quota *int64
 }
 
-const userColumns = `id, name, email, password_hash, disabled, email_verified, keys, public_key`
+// The roles of an account.
+const (
+	RoleUser  = "user"
+	RoleAdmin = "admin"
+)
+
+const userColumns = `id, name, email, password_hash, disabled, email_verified, keys, public_key, role, quota_bytes`
 
 func scanUser(row interface{ Scan(...any) error }) (*User, error) {
 	var u User
 	var disabled, verified int
-	if err := row.Scan(&u.ID, &u.Name, &u.Email, &u.PasswordHash, &disabled, &verified, &u.Keys, &u.PublicKey); err != nil {
+	var quota sql.NullInt64
+	if err := row.Scan(&u.ID, &u.Name, &u.Email, &u.PasswordHash, &disabled, &verified, &u.Keys, &u.PublicKey, &u.Role, &quota); err != nil {
 		return nil, notFound(err)
 	}
 	u.Disabled = disabled != 0
 	u.EmailVerified = verified != 0
+	if quota.Valid {
+		u.Quota = &quota.Int64
+	}
 	return &u, nil
+}
+
+// SetRole makes the account an administrator or a user.
+func (s *Store) SetRole(ctx context.Context, id int64, role string) error {
+	_, err := s.exec(ctx, s.db, `UPDATE users SET role = ? WHERE id = ?`, role, id)
+	return err
+}
+
+// SetQuota sets what the account's documents may hold in bytes (0 for no limit), or nil for the server's default.
+func (s *Store) SetQuota(ctx context.Context, id int64, quota *int64) error {
+	var value any
+	if quota != nil {
+		value = *quota
+	}
+	_, err := s.exec(ctx, s.db, `UPDATE users SET quota_bytes = ? WHERE id = ?`, value, id)
+	return err
 }
 
 // CleanName is a user name as it is stored and compared.
