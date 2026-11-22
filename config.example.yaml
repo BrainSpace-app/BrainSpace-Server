@@ -31,5 +31,5 @@ auth:
         # by then at the latest (optional; SESSION_MAX_DAYS in .env applies to every sign-in).
         # session_days: 7
         # Sent to the provider as prompt. The default, select_account, lets a person with several accounts there pick
-        # one; "login" asks for the password each time; "" sends none.
+        # one; "login" asks for the password each time; "" sends none ("none" is refused).
         # prompt: select_account

@@ -119,8 +119,9 @@ paths:
                       it does not know. `share`: documents with several members, their keys and roles (`/keys`,
                       `/members`). `events`: `/api/v1/events` tells about new updates as they come. `snapshot-owner`:
                       only a document's owner writes its snapshot. `oidc-pkce`: sign-in through OpenID Connect
-                      providers uses PKCE.
-                    examples: [[share, events, snapshot-owner, oidc-pkce]]
+                      providers uses PKCE. `login-hint`: `/authorize` takes `login_hint`. `oidc-available`: each provider
+                      in `auth.oidc` has `available`; without the feature, treat every provider as available.
+                    examples: [[share, events, snapshot-owner, oidc-pkce, login-hint, oidc-available]]
                   maxUploadBytes: { type: integer }
                   auth:
                     type: object

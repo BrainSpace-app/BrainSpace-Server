@@ -140,7 +140,7 @@ auth:
 	if p[0].SessionDays != 7 || p[0].PromptValue() != "select_account" || p[1].PromptValue() != "login consent" || p[2].PromptValue() != "" {
 		t.Fatalf("providers: %+v", p)
 	}
-	for _, bad := range []string{"session_days: -1", `prompt: "always"`} {
+	for _, bad := range []string{"session_days: -1", `prompt: "always"`, `prompt: "none"`, `prompt: "none login"`} {
 		if _, err := load(t, "auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: one, issuer: https://one.example, client_id: a, "+bad+" }\n", nil); err == nil {
 			t.Errorf("accepted %s", bad)
 		}

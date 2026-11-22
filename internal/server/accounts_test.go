@@ -184,9 +184,8 @@ func TestAProviderThatIsDownDoesNotStopTheServer(t *testing.T) {
 	if res.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("asked again within oidcRetry: %d", res.StatusCode)
 	}
-	retry := oidcRetry
-	oidcRetry = 0
-	t.Cleanup(func() { oidcRetry = retry })
+	retry := oidcRetry.Swap(0)
+	t.Cleanup(func() { oidcRetry.Store(retry) })
 	res, verifier := f.throughProvider("idp")
 	defer res.Body.Close()
 	if !strings.Contains(string(f.exchange(res, verifier).expect(200, "GET", "/me", nil)), `"name":"grace"`) {
@@ -201,7 +200,6 @@ func TestSignInsFollowTheProvider(t *testing.T) {
 			f := start(t, database, withProvider(idp, func(p *config.OIDCProvider) { p.SessionDays = 2 }))
 			ctx := context.Background()
 
-			// a sign-in through the provider ends after its session_days
 			res, verifier := f.throughProvider("idp")
 			f.exchange(res, verifier)
 			res.Body.Close()
@@ -213,7 +211,6 @@ func TestSignInsFollowTheProvider(t *testing.T) {
 				t.Fatalf("tokens that end with the provider's session_days: %d %v", n, err)
 			}
 
-			// an address changed at the provider is taken over, unless another account has it
 			idp.email = "grace@new.example.org"
 			res, verifier = f.throughProvider("idp")
 			f.exchange(res, verifier)
@@ -236,7 +233,6 @@ func TestSignInsFollowTheProvider(t *testing.T) {
 			if grace, _ = f.store.UserByName(ctx, "grace"); grace.Email != "grace@new.example.org" {
 				t.Fatalf("grace took another account's address: %s", grace.Email)
 			}
-			// an address the provider has not verified changes nothing
 			idp.email, idp.verified = "unverified@example.org", false
 			res, verifier = f.throughProvider("idp")
 			f.exchange(res, verifier)
@@ -256,7 +252,6 @@ func TestTheAppNamesTheAccountToSignIn(t *testing.T) {
 	if !strings.Contains(page, `value="grace@example.org"`) {
 		t.Fatal("the sign-in page does not fill in the account the app asked for")
 	}
-	// the page shown again for the sign-in keeps it
 	if _, page := get(t, window, f.server.URL+"/login"); !strings.Contains(page, `value="grace@example.org"`) {
 		t.Fatal("the sign-in page shown again lost the account")
 	}
@@ -278,12 +273,50 @@ func TestInfoTellsWhichProvidersCanBeReached(t *testing.T) {
 		t.Fatalf("info while the provider is down: %s", info)
 	}
 	idp.down.Store(false)
-	retry := oidcRetry
-	oidcRetry = 0
-	t.Cleanup(func() { oidcRetry = retry })
-	res, _ := f.throughProvider("idp")
+	retry := oidcRetry.Swap(0)
+	t.Cleanup(func() { oidcRetry.Store(retry) })
+	// asking for info is enough to have the provider tried again
+	for range 100 {
+		if strings.Contains(string(mustGet(t, f.server.URL+"/api/v1/info")), `"available":true`) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("the provider stays unavailable once it is back")
+}
+
+func TestALoginHintThatIsNoTextIsIgnored(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			for _, hint := range []string{"\xff\xfe", "ada\x7f", strings.Repeat("a", 255)} {
+				_, page, _ := f.authorizeWith(url.Values{"login_hint": {hint}})
+				if !strings.Contains(page, `name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus value=""`) {
+					t.Errorf("the hint %q was filled in", hint)
+				}
+			}
+		})
+	}
+}
+
+func TestABlockedAccountKeepsItsAddress(t *testing.T) {
+	idp := newIssuer(t)
+	f := start(t, "", withProvider(idp, nil))
+	ctx := context.Background()
+	res, verifier := f.throughProvider("idp")
+	f.exchange(res, verifier)
 	res.Body.Close()
-	if info := string(mustGet(t, f.server.URL+"/api/v1/info")); !strings.Contains(info, `"available":true`) {
-		t.Fatalf("info once the provider is back: %s", info)
+	grace, _ := f.store.UserByName(ctx, "grace")
+	if err := f.store.SetDisabled(ctx, grace.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	idp.email = "grace@new.example.org"
+	res, _ = f.throughProvider("idp")
+	res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("a blocked account signing in: %d", res.StatusCode)
+	}
+	if grace, _ = f.store.UserByName(ctx, "grace"); grace.Email != "grace@example.org" {
+		t.Fatalf("the blocked account's address: %s", grace.Email)
 	}
 }

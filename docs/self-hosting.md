@@ -100,9 +100,9 @@ auth:
   the provider says it is verified and no other account has it. An account is tied to the provider's issuer and
   subject, never to an email address.
 - On every later sign-in, an address the provider has verified replaces the account's address when it changed
-  there, unless another account has it confirmed. The user name stays: others share decks with it.
-- A provider that leaves out `email_verified`, or sends it as false, gives no address: the account then has none, and
-  `allowed_domains` refuses it.
+  there, unless another account has it. The user name stays: others share decks with it.
+- A provider that leaves out `email_verified`, or sends it as false, gives no address: a new account gets none, an
+  existing one keeps the address it has, and `allowed_domains` refuses the sign-in.
 
 #### When the provider removes someone
 
@@ -110,7 +110,8 @@ The provider decides at sign-in. A device that is signed in renews its tokens wi
 provider, so a person removed at the provider (or who lost the group in `required_claim`) keeps their devices
 signed in until the sign-in ends: after `session_days` of that provider, or `SESSION_MAX_DAYS` when that comes
 first. Then the device has to sign in at the provider again, which refuses them. To lock someone out at once, run
-`user disable <name>` as well.
+`user disable <name>` as well. `session_days` counts for sign-ins made after it is set: one made before keeps the
+end it got then.
 
 #### Signing in to the right account
 
@@ -118,6 +119,7 @@ The server asks the provider to let the person pick the account (`prompt: select
 private and a work account there is not signed in with the last one silently. An app that renews or adds a
 particular account sends `login_hint` to `/authorize`: the sign-in page shows it filled in, and the provider gets it
 too. Set `prompt` to `login` to have the provider ask for the password every time, or to `""` to send nothing.
+`none` is refused: it would fail for everyone not signed in at the provider already.
 
 #### Notes on providers
 

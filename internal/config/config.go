@@ -262,11 +262,15 @@ func (c *Config) validate() error {
 		if p.SessionDays < 0 {
 			return fmt.Errorf("auth.oidc.providers[%s]: session_days must be a number of days", p.ID)
 		}
-		for _, value := range strings.Fields(p.PromptValue()) {
+		values := strings.Fields(p.PromptValue())
+		for _, value := range values {
 			switch value {
-			case "none", "login", "consent", "select_account":
+			case "login", "consent", "select_account":
+			case "none":
+				// a sign-in with none fails for anyone not signed in at the provider already, and it may not be combined
+				return fmt.Errorf("auth.oidc.providers[%s]: prompt none would fail every sign-in of someone not signed in at the provider", p.ID)
 			default:
-				return fmt.Errorf("auth.oidc.providers[%s]: prompt may hold none, login, consent and select_account, not %q", p.ID, value)
+				return fmt.Errorf("auth.oidc.providers[%s]: prompt may hold login, consent and select_account, not %q", p.ID, value)
 			}
 		}
 	}

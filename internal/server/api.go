@@ -36,7 +36,7 @@ func (s *Server) info(w http.ResponseWriter, _ *http.Request) {
 	}
 	providers := []provider{}
 	for _, p := range s.cfg.Auth.OIDC.Providers {
-		providers = append(providers, provider{ID: p.ID, Name: p.Name, Available: s.oidc[p.ID].isReady()})
+		providers = append(providers, provider{ID: p.ID, Name: p.Name, Available: s.oidc[p.ID].available()})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"name":     "brainspace-sync",

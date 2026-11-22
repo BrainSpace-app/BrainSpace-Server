@@ -20,7 +20,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/crypto/argon2"
@@ -348,7 +351,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 // loginHint is the account an app asks to sign in (an email address or a user name), when it is a plausible one.
 func loginHint(hint string) string {
 	hint = strings.TrimSpace(hint)
-	if len(hint) > 254 || strings.ContainsFunc(hint, func(r rune) bool { return r < ' ' }) {
+	if len(hint) > 254 || !utf8.ValidString(hint) || strings.ContainsFunc(hint, unicode.IsControl) {
 		return ""
 	}
 	return hint
@@ -643,15 +646,21 @@ type oidcProvider struct {
 	config    config.OIDCProvider
 	publicURL string
 
+	// mu is held while the provider is looked up; ready is read without it, so nothing waits for a slow provider
 	mu       sync.Mutex
 	oauth    oauth2.Config
 	verifier *oidc.IDTokenVerifier
-	ready    bool
+	ready    atomic.Bool
 	failedAt time.Time
+	retrying atomic.Bool
 }
 
 // oidcRetry is how long a provider that could not be looked up is left alone before the next try.
-var oidcRetry = 30 * time.Second
+var oidcRetry = func() *atomic.Int64 {
+	var d atomic.Int64
+	d.Store(int64(30 * time.Second))
+	return &d
+}()
 
 // oidcClient is the HTTP client for the providers; the keys of their tokens are fetched with it later too.
 var oidcClient = &http.Client{Timeout: 10 * time.Second}
@@ -659,12 +668,15 @@ var oidcClient = &http.Client{Timeout: 10 * time.Second}
 // discover looks the provider up the first time it is needed, and after a failure again once oidcRetry has passed,
 // so a provider that is down neither stops the server from starting nor is asked on every request.
 func (p *oidcProvider) discover() error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.ready {
+	if p.ready.Load() {
 		return nil
 	}
-	if time.Since(p.failedAt) < oidcRetry {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.ready.Load() {
+		return nil
+	}
+	if time.Since(p.failedAt) < time.Duration(oidcRetry.Load()) {
 		return errors.New("the provider could not be reached a moment ago")
 	}
 	provider, err := oidc.NewProvider(oidc.ClientContext(context.Background(), oidcClient), p.config.Issuer)
@@ -677,14 +689,23 @@ func (p *oidcProvider) discover() error {
 		RedirectURL: p.publicURL + "/oidc/" + p.config.ID + "/callback",
 	}
 	p.verifier = provider.Verifier(&oidc.Config{ClientID: p.config.ClientID})
-	p.ready = true
+	p.ready.Store(true)
 	return nil
 }
 
-func (p *oidcProvider) isReady() bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.ready
+// available tells whether the provider has been looked up. One that has not is tried again in the background, so
+// it becomes available without anyone having to try signing in through it.
+func (p *oidcProvider) available() bool {
+	if p.ready.Load() {
+		return true
+	}
+	if p.retrying.CompareAndSwap(false, true) {
+		go func() {
+			defer p.retrying.Store(false)
+			_ = p.discover()
+		}()
+	}
+	return false
 }
 
 // setupOIDC looks the providers up once; one that cannot be reached is tried again when someone signs in with it.
@@ -732,7 +753,7 @@ func (s *Server) oidcStart(w http.ResponseWriter, r *http.Request) {
 	}
 	// the state is the sign-in's id, which this window also holds in its cookie
 	options := []oauth2.AuthCodeOption{oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)}
-	if prompt := provider.config.PromptValue(); prompt != "" {
+	if prompt := strings.Join(strings.Fields(provider.config.PromptValue()), " "); prompt != "" {
 		options = append(options, oauth2.SetAuthURLParam("prompt", prompt))
 	}
 	if request.LoginHint != "" {
@@ -804,8 +825,6 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 			name = "user"
 		}
 		user, err = s.store.CreateIdentityUser(r.Context(), idToken.Issuer, idToken.Subject, name, claims.Email)
-	} else if err == nil {
-		s.followAddress(r.Context(), user, store.CleanName(claims.Email))
 	}
 	if err != nil {
 		s.failStore(w, err)
@@ -815,11 +834,12 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		s.message(w, http.StatusForbidden, "Account blocked", "This account is blocked. Ask the server's administrator.")
 		return
 	}
+	s.followAddress(r.Context(), user, store.CleanName(claims.Email))
 	s.finish(w, r, request, user, provider.config.ID)
 }
 
-// followAddress takes over the address the provider has verified for the account, when it changed there and no
-// other account has it confirmed.
+// followAddress takes over the address the provider has verified for the account, when it changed there and the
+// store lets it have it (store.SetEmail with a confirmed address).
 func (s *Server) followAddress(ctx context.Context, user *store.User, email string) {
 	if email == "" || (email == user.Email && user.EmailVerified) {
 		return
@@ -830,7 +850,7 @@ func (s *Server) followAddress(ctx context.Context, user *store.User, email stri
 		s.log.Info("email address taken over from the provider", "user", user.Name)
 		user.Email, user.EmailVerified = email, true
 	case errors.Is(err, store.ErrEmailTaken):
-		s.log.Info("the provider's address for an account belongs to another account; kept the old one", "user", user.Name)
+		s.log.Info("another account has the provider's address for this account; kept the old one", "user", user.Name)
 	default:
 		s.log.Error("email address from the provider", "error", err)
 	}

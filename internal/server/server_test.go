@@ -436,8 +436,7 @@ type issuer struct {
 	extra map[string]any
 	nonce string
 	// the PKCE challenge of the last sign-in
-	challenge string
-	// the prompt and login_hint of the last sign-in
+	challenge         string
 	prompt, loginHint string
 	// down makes the provider answer 503 to everything
 	down atomic.Bool
