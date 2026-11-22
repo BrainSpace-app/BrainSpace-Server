@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/url"
+	"sync"
 	"testing"
 	"time"
 
@@ -94,6 +95,44 @@ func TestASessionEndsAfterItsLifetime(t *testing.T) {
 				t.Fatalf("refreshing an ended sign-in: %d", status)
 			}
 			short.expect(401, "GET", "/me", nil)
+		})
+	}
+}
+
+func TestARefreshTokenUsedManyTimesAtOnce(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			f.addUser("ada", "correct horse battery")
+			for round := range 10 {
+				ada := f.signIn("ada", "correct horse battery")
+				answers := make(chan tokenResponse, 8)
+				var wg sync.WaitGroup
+				for range cap(answers) {
+					wg.Go(func() {
+						if fresh, status := f.refresh(ada.refresh); status == 200 {
+							answers <- fresh
+						}
+					})
+				}
+				wg.Wait()
+				close(answers)
+				// the first use and its one retry may get tokens; the third use ends the sign-in, and nothing
+				// that was handed out keeps working
+				granted := 0
+				for fresh := range answers {
+					granted++
+					if status, _, _ := (&session{f: f, access: fresh.AccessToken}).call("GET", "/me", nil); status != 401 {
+						t.Fatalf("round %d: an access token handed out to a reused refresh token works: %d", round, status)
+					}
+					if _, status := f.refresh(fresh.RefreshToken); status != 400 {
+						t.Fatalf("round %d: a refresh token handed out to a reused refresh token works: %d", round, status)
+					}
+				}
+				if granted > 2 {
+					t.Fatalf("round %d: %d uses got tokens", round, granted)
+				}
+			}
 		})
 	}
 }
