@@ -97,18 +97,26 @@ func (s *Server) putKeys(w http.ResponseWriter, r *http.Request, user *store.Use
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) userKey(w http.ResponseWriter, r *http.Request, _ *store.User) {
+// noSuchUser is the answer for a user who does not exist, is blocked or has no key yet, the same for all three so
+// the API does not tell which names have an account.
+func noSuchUser(w http.ResponseWriter) {
+	fail(w, http.StatusNotFound, "there is no such user, or they have not set up sync yet")
+}
+
+// shareable finds the user named in the path whom a deck can be shared with; it answers itself when there is none.
+func (s *Server) shareable(w http.ResponseWriter, r *http.Request) *store.User {
 	other, err := s.store.UserByName(r.Context(), r.PathValue("name"))
-	if err != nil || other.Disabled {
-		fail(w, http.StatusNotFound, "there is no such user")
-		return
+	if err != nil || other.Disabled || other.PublicKey == "" {
+		noSuchUser(w)
+		return nil
 	}
-	// an account that never connected an app: it has no key to share with yet
-	if other.PublicKey == "" {
-		fail(w, http.StatusConflict, "this user has not set up sync yet")
-		return
+	return other
+}
+
+func (s *Server) userKey(w http.ResponseWriter, r *http.Request, _ *store.User) {
+	if other := s.shareable(w, r); other != nil {
+		writeJSON(w, http.StatusOK, map[string]string{"name": other.Name, "publicKey": other.PublicKey})
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"name": other.Name, "publicKey": other.PublicKey})
 }
 
 // --- documents ---
@@ -529,9 +537,12 @@ func (s *Server) putMember(w http.ResponseWriter, r *http.Request, user *store.U
 		fail(w, http.StatusBadRequest, "the role must be read or write")
 		return
 	}
-	other, err := s.store.UserByName(r.Context(), r.PathValue("name"))
-	if err != nil || other.Disabled || other.ID == user.ID {
-		fail(w, http.StatusNotFound, "there is no such user")
+	other := s.shareable(w, r)
+	if other == nil {
+		return
+	}
+	if other.ID == user.ID {
+		fail(w, http.StatusBadRequest, "a deck cannot be shared with its owner")
 		return
 	}
 	keys := []store.DocKey{}
@@ -563,7 +574,7 @@ func (s *Server) deleteMember(w http.ResponseWriter, r *http.Request, user *stor
 	}
 	other, err := s.store.UserByName(r.Context(), r.PathValue("name"))
 	if err != nil {
-		s.failStore(w, err)
+		fail(w, http.StatusNotFound, "not found")
 		return
 	}
 	if doc.Role != "owner" && other.ID != user.ID {

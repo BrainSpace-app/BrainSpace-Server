@@ -140,7 +140,9 @@ period for a lost answer) signs that device out, since someone else may have a c
 
 `RATE_LIMIT` (default 30, 0 for none) is how many requests one address may send per minute to the sign-in routes
 (`/authorize`, `/login`, `/register`, `/forgot`, `/reset`, `/token`). After five wrong passwords for a name, further
-tries for that name from the same address wait, up to five minutes; the name still signs in from anywhere else.
+tries for that name from the same address wait, up to five minutes; the name still signs in from anywhere else. The
+same number limits how often a signed-in account may name other users per minute (looking up a user to share with,
+adding or removing a member), so the API cannot be used to list the names that have an account.
 
 ## Backup
 

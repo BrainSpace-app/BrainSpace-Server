@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The API no longer tells which user names have an account: one answer for unknown, blocked and not set up, and a
+  limit per account on looking users up.
+
 ## 0.1.0 (2026-11-21)
 
 The first release of the sync server on its own, split out of the BrainSpace app repository.

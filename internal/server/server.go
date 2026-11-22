@@ -42,6 +42,8 @@ type Server struct {
 	failures failures
 	// requests to the sign-in routes by address; nil without a limit
 	limiter *limiter
+	// requests that name another user, by account; nil without a limit
+	lookups *limiter
 	// mail sends the links that confirm an address and reset a password; nil when the server has no SMTP host
 	mail Mailer
 	// when a mail of a kind last went to an address
@@ -53,6 +55,7 @@ func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Log
 	s := &Server{cfg: cfg, store: st, log: log, hub: newHub()}
 	if cfg.RateLimit > 0 {
 		s.limiter = newLimiter(cfg.RateLimit)
+		s.lookups = newLimiter(cfg.RateLimit)
 	}
 	if cfg.Mail.Enabled() {
 		s.mail = smtpMailer{cfg: cfg.Mail}
@@ -94,7 +97,7 @@ func (s *Server) Handler() http.Handler {
 	api("POST /api/v1/logout", s.logout)
 	api("GET /api/v1/keys", s.getKeys)
 	api("PUT /api/v1/keys", s.putKeys)
-	api("GET /api/v1/users/{name}/key", s.userKey)
+	api("GET /api/v1/users/{name}/key", s.lookingUp(s.userKey))
 	api("GET /api/v1/events", s.events)
 	api("GET /api/v1/docs", s.listDocs)
 	api("GET /api/v1/docs/{doc}/updates", s.getUpdates)
@@ -106,8 +109,8 @@ func (s *Server) Handler() http.Handler {
 	api("GET /api/v1/docs/{doc}/keys", s.getDocKeys)
 	api("PUT /api/v1/docs/{doc}/keys/{key}", s.putDocKey)
 	api("GET /api/v1/docs/{doc}/members", s.getMembers)
-	api("PUT /api/v1/docs/{doc}/members/{name}", s.putMember)
-	api("DELETE /api/v1/docs/{doc}/members/{name}", s.deleteMember)
+	api("PUT /api/v1/docs/{doc}/members/{name}", s.lookingUp(s.putMember))
+	api("DELETE /api/v1/docs/{doc}/members/{name}", s.lookingUp(s.deleteMember))
 	return s.secure(mux)
 }
 

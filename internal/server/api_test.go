@@ -19,6 +19,8 @@ func TestWhatMembersMayUpload(t *testing.T) {
 			share := func(role string) []byte {
 				return []byte(`{"role":"` + role + `","keys":[{"id":"aaaaaaaaaaaaaaaa","wrapped":"` + base64.StdEncoding.EncodeToString([]byte("key")) + `"}]}`)
 			}
+			bob.expect(204, "PUT", "/keys", []byte(`{"publicKey":"bob-public"}`))
+			eve.expect(204, "PUT", "/keys", []byte(`{"publicKey":"eve-public"}`))
 			ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("one"))
 			ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("two"))
 			ada.expect(204, "PUT", "/docs/"+deck+"/members/bob", share("read"))
