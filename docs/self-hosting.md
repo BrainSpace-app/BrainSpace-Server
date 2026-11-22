@@ -123,6 +123,7 @@ docker compose exec server brainspace-sync user email <name> <email>   # the add
 docker compose exec server brainspace-sync user passwd <name>
 docker compose exec server brainspace-sync user disable <name>    # blocks the account and signs it out everywhere
 docker compose exec server brainspace-sync user enable <name>
+docker compose exec server brainspace-sync user signout <name>    # signs the account out on every device, e.g. after a lost phone
 ```
 
 The account's password is not the sync password. A new account password, set by you or through the link in a mail,
@@ -141,6 +142,11 @@ period for a lost answer) signs that device out, since someone else may have a c
 `RATE_LIMIT` (default 30, 0 for none) is how many requests one address may send per minute to the sign-in routes
 (`/authorize`, `/login`, `/register`, `/forgot`, `/reset`, `/token`). After five wrong passwords for a name, further
 tries for that name from the same address wait, up to five minutes; the name still signs in from anywhere else.
+
+## Lost devices
+
+`user signout <name>` signs an account out on every device without blocking it, and an app can do the same for its
+own account (`POST /api/v1/logout/all`).
 
 ## Backup
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `POST /api/v1/logout/all` (feature `logout-all`) and `user signout` sign an account out everywhere.
+
 ## 0.1.0 (2026-11-21)
 
 The first release of the sync server on its own, split out of the BrainSpace app repository.

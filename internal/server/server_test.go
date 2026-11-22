@@ -327,6 +327,15 @@ func TestSignInWithPassword(t *testing.T) {
 			ada.expect(401, "GET", "/me", nil)
 			(&session{f: f, access: fresh.AccessToken}).expect(401, "GET", "/me", nil)
 
+			// signing out everywhere ends every sign-in of the account
+			phone, laptop := f.signIn("ada", "correct horse battery"), f.signIn("ada", "correct horse battery")
+			laptop.expect(204, "POST", "/logout/all", nil)
+			phone.expect(401, "GET", "/me", nil)
+			laptop.expect(401, "GET", "/me", nil)
+			if _, status := f.refresh(phone.refresh); status != 400 {
+				t.Fatalf("refreshing after signing out everywhere: %d", status)
+			}
+
 			// a blocked account cannot sign in, and is signed out
 			bob := func() *session { f.addUser("bob", "another password"); return f.signIn("bob", "another password") }()
 			user, _ := f.store.UserByName(context.Background(), "bob")
