@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- An account whose address was never confirmed no longer holds it: with mail, a new account for the address replaces
+  it, and such accounts are deleted after 48 hours. A confirmed address is taken from an account that has it
+  unconfirmed. Open registration without mail logs a warning.
+
 ## 0.1.0 (2026-11-21)
 
 The first release of the sync server on its own, split out of the BrainSpace app repository.

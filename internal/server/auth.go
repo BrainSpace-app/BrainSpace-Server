@@ -512,6 +512,12 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		}
 		again(http.StatusConflict, "There is an account with this email address already.")
 	}
+	if s.mail != nil {
+		if err := s.releaseUnconfirmed(r.Context(), email); err != nil {
+			s.failStore(w, err)
+			return
+		}
+	}
 	if _, err := s.store.UserByEmail(r.Context(), email); err == nil {
 		emailTaken()
 		return
@@ -537,6 +543,21 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	s.sendVerification(r.Context(), user)
 	s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID, Name: email, Unverified: true,
 		Info: "Check your mail: we sent a link to " + email + ". Open it, then sign in here."})
+}
+
+// releaseUnconfirmed frees what accounts that were never confirmed hold: every name and address of those older than
+// their confirmation link, and the address of a new account. Without mail nothing is confirmed, so nothing is freed.
+func (s *Server) releaseUnconfirmed(ctx context.Context, email string) error {
+	if s.swept.once("unconfirmed", time.Hour) {
+		n, err := s.store.DeleteUnconfirmed(ctx, time.Now().Add(-verifyTTL))
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			s.log.Info("deleted accounts whose address was never confirmed", "count", n)
+		}
+	}
+	return s.store.DeleteUnconfirmedHolder(ctx, email)
 }
 
 // resendVerification sends the confirmation link again to an account that has not confirmed its address.
