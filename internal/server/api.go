@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -280,7 +281,26 @@ func (s *Server) putSnapshot(w http.ResponseWriter, r *http.Request, user *store
 // --- images ---
 
 func (s *Server) mediaPath(doc *store.Doc, id string) string {
-	return filepath.Join(s.cfg.DataDir, "media", strconv.FormatInt(doc.PK, 10), id)
+	return filepath.Join(mediaDir(s.cfg.DataDir, doc.PK), id)
+}
+
+func mediaDir(dataDir string, docPK int64) string {
+	return filepath.Join(dataDir, "media", strconv.FormatInt(docPK, 10))
+}
+
+// DeleteAccount deletes an account, its documents and their images. It refuses (store.ErrShared) while the account
+// owns a document shared with others: that would delete it for them too.
+func DeleteAccount(ctx context.Context, st *store.Store, dataDir string, userID int64) error {
+	docs, err := st.DeleteUser(ctx, userID)
+	if err != nil {
+		return err
+	}
+	for _, pk := range docs {
+		if err := os.RemoveAll(mediaDir(dataDir, pk)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // queryMedia tells which of the ids in the body the document has.
