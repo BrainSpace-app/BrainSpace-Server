@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/BrainSpace-app/BrainSpace-Server/internal/store"
 )
 
 // pruneEvery is how often the in-memory tables drop what no longer matters.
@@ -79,6 +81,23 @@ func (s *Server) limited(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		s.message(w, http.StatusTooManyRequests, "Too many attempts", "Wait a minute, then try again.")
+	}
+}
+
+// lookingUp answers 429 to an account that names too many other users: the answers of these routes tell whether a
+// name has an account.
+func (s *Server) lookingUp(next func(http.ResponseWriter, *http.Request, *store.User)) func(http.ResponseWriter, *http.Request, *store.User) {
+	return func(w http.ResponseWriter, r *http.Request, user *store.User) {
+		if s.lookups == nil {
+			next(w, r, user)
+			return
+		}
+		if ok, wait := s.lookups.allow(strconv.FormatInt(user.ID, 10)); !ok {
+			w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+			fail(w, http.StatusTooManyRequests, "too many requests")
+			return
+		}
+		next(w, r, user)
 	}
 }
 
