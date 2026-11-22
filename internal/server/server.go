@@ -46,11 +46,17 @@ type Server struct {
 	mail Mailer
 	// when a mail of a kind last went to an address
 	mailed recent
+	// bodyTimeout is how long a request may take to send its body
+	bodyTimeout time.Duration
 }
+
+// bodyTimeout is how long a request may take to send its body: an upload of MAX_UPLOAD_MB at a slow connection's
+// pace, not a connection held open for as long as the client likes.
+const bodyTimeout = 10 * time.Minute
 
 // New makes a server; it looks the OIDC providers up, so they must be reachable.
 func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Logger) (*Server, error) {
-	s := &Server{cfg: cfg, store: st, log: log, hub: newHub()}
+	s := &Server{cfg: cfg, store: st, log: log, hub: newHub(), bodyTimeout: bodyTimeout}
 	if cfg.RateLimit > 0 {
 		s.limiter = newLimiter(cfg.RateLimit)
 	}
@@ -121,6 +127,10 @@ func (s *Server) secure(next http.Handler) http.Handler {
 		h.Set("Cache-Control", "no-store")
 		if strings.HasPrefix(s.cfg.PublicURL, "https://") {
 			h.Set("Strict-Transport-Security", "max-age=31536000")
+		}
+		// per request and only for a body: a deadline for the whole connection would cut /api/v1/events
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(s.bodyTimeout))
 		}
 		next.ServeHTTP(w, r)
 	})

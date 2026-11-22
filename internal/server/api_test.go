@@ -1,11 +1,16 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/base64"
+	"fmt"
+	"net"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestWhatMembersMayUpload(t *testing.T) {
@@ -71,5 +76,46 @@ func TestInfoTellsNoVersion(t *testing.T) {
 	}
 	if !strings.Contains(info, `"features":["share","events","snapshot-owner","oidc-pkce"]`) {
 		t.Fatalf("info lists other features: %s", info)
+	}
+}
+
+func TestABodyThatComesTooSlowlyIsCut(t *testing.T) {
+	f := start(t, "", nil)
+	f.addUser("ada", "password of ada")
+	ada := f.signIn("ada", "password of ada")
+	f.srv.bodyTimeout = 200 * time.Millisecond
+
+	conn, err := net.Dial("tcp", strings.TrimPrefix(f.server.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	fmt.Fprintf(conn, "POST /api/v1/docs/%s/updates HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nContent-Length: 1000\r\n\r\nonly a part", deck, ada.access)
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("no answer to a body that stopped coming: %v", err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("a body that stopped coming: %d", res.StatusCode)
+	}
+	// the events stream, which sends no body, stays open past that time
+	req, _ := http.NewRequest("GET", f.server.URL+"/api/v1/events", nil)
+	req.Header.Set("Authorization", "Bearer "+ada.access)
+	stream, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Body.Close()
+	time.Sleep(400 * time.Millisecond)
+	ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("change"))
+	events := bufio.NewReader(stream.Body)
+	line, err := events.ReadString('\n')
+	for err == nil && !strings.HasPrefix(line, "event: doc") {
+		line, err = events.ReadString('\n')
+	}
+	if err != nil {
+		t.Fatalf("the events stream after the body timeout: %v", err)
 	}
 }
