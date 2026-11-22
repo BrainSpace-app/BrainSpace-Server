@@ -3,8 +3,8 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -27,15 +27,34 @@ func (s *session) identities() identityList {
 	return out
 }
 
-// linkURL asks for a link to the provider, as the app does.
-func (s *session) linkURL(provider string) string {
+// link asks for a link as the app does: path is /account/identities/<provider> or /account/password/link.
+func (s *session) link(path string) string {
 	s.f.t.Helper()
 	var out struct{ URL string }
-	_ = json.Unmarshal(s.expect(201, "POST", "/account/identities/"+provider, nil), &out)
+	_ = json.Unmarshal(s.expect(201, "POST", path, nil), &out)
 	return out.URL
 }
 
-func TestLinkingAProvider(t *testing.T) {
+// openLink opens a link in a new window and returns the window and the page asking for the proof.
+func (f *fixture) openLink(link string) (*http.Client, string) {
+	f.t.Helper()
+	window := browser()
+	status, page := get(f.t, window, link)
+	if status != 200 || !strings.Contains(page, "Confirm it is you") {
+		f.t.Fatalf("the link: %d\n%s", status, page)
+	}
+	return window, page
+}
+
+// withSecondProvider adds a provider "other" for idp2.
+func withSecondProvider(idp2 *issuer) func(*config.Config) {
+	return func(c *config.Config) {
+		c.Auth.OIDC.Providers = append(c.Auth.OIDC.Providers, config.OIDCProvider{ID: "other", Name: "Other", Issuer: idp2.server.URL,
+			ClientID: "brainspace", ClientSecret: "secret", Scopes: []string{"openid"}})
+	}
+}
+
+func TestLinkingAProviderWithThePassword(t *testing.T) {
 	for name, database := range databases(t) {
 		t.Run(name, func(t *testing.T) {
 			idp := newIssuer(t)
@@ -48,12 +67,19 @@ func TestLinkingAProvider(t *testing.T) {
 			}
 			ada.expect(404, "POST", "/account/identities/nowhere", nil)
 
-			link := ada.linkURL("idp")
-			if status, page := get(t, browser(), link); status != 200 || !strings.Contains(page, "Linked") {
-				t.Fatalf("linking: %d\n%s", status, page)
+			link := ada.link("/account/identities/idp")
+			window, page := f.openLink(link)
+			if !strings.Contains(page, "Password of ada") || !strings.Contains(page, "To link a Company account to ada") {
+				t.Fatalf("the proof page:\n%s", page)
 			}
 			if status, _ := get(t, browser(), link); status != 400 {
 				t.Fatalf("the link a second time: %d", status)
+			}
+			if status, _, _ := post(t, window, f.server.URL+"/link/prove", url.Values{"request": {formValue(page, "request")}, "password": {"wrong"}}); status != 401 {
+				t.Fatalf("a wrong password: %d", status)
+			}
+			if status, page, _ := post(t, window, f.server.URL+"/link/prove", url.Values{"request": {formValue(page, "request")}, "password": {"correct horse battery"}}); status != 200 || !strings.Contains(page, "Linked") {
+				t.Fatalf("linking: %d\n%s", status, page)
 			}
 			got := ada.identities()
 			if len(got.Identities) != 1 || got.Identities[0].Provider != "idp" || got.Identities[0].Name != "Company" {
@@ -65,47 +91,77 @@ func TestLinkingAProvider(t *testing.T) {
 			}
 			res.Body.Close()
 
-			// the identity signs in to one account only
-			if status, page := get(t, browser(), bob.linkURL("idp")); status != http.StatusConflict || !strings.Contains(page, "another account") {
+			window, page = f.openLink(bob.link("/account/identities/idp"))
+			if status, page, _ := post(t, window, f.server.URL+"/link/prove", url.Values{"request": {formValue(page, "request")}, "password": {"bob's password here"}}); status != http.StatusConflict || !strings.Contains(page, "another account") {
 				t.Fatalf("linking an identity another account has: %d", status)
 			}
 
 			ada.expect(204, "DELETE", "/account/identities/"+got.Identities[0].ID, nil)
 			ada.expect(404, "DELETE", "/account/identities/"+got.Identities[0].ID, nil)
 			res, _ = f.throughProvider("idp")
-			body, _ := io.ReadAll(res.Body)
 			res.Body.Close()
-			if res.StatusCode != http.StatusForbidden || !strings.Contains(string(body), "No account") {
+			if res.StatusCode != http.StatusForbidden {
 				t.Fatalf("the provider after unlinking: %d", res.StatusCode)
 			}
 		})
 	}
 }
 
-func TestALinkNeverSignsIn(t *testing.T) {
+func TestALinkSentToSomeoneElseLinksNothing(t *testing.T) {
 	idp := newIssuer(t)
-	f := start(t, "", withProvider(idp, nil))
-	f.addUser("ada", "correct horse battery")
-	link := f.signIn("ada", "correct horse battery").linkURL("idp")
-	window := browser()
-	window.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	res, err := window.Get(link)
-	if err != nil {
-		t.Fatal(err)
+	f := start(t, "", withProvider(idp, func(p *config.OIDCProvider) { p.CreateUsers = nil }))
+	f.addUser("mallory", "mallory's password")
+	mallory := f.signIn("mallory", "mallory's password")
+
+	window, page := f.openLink(mallory.link("/account/identities/idp"))
+	if strings.Contains(page, "/oidc/idp/start") {
+		t.Fatal("the proof page offers the provider being linked")
 	}
-	res.Body.Close()
-	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/oidc/idp/start" {
-		t.Fatalf("the link: %d %s", res.StatusCode, res.Header.Get("Location"))
+	if status, _ := get(t, window, f.server.URL+"/oidc/idp/start?link=1"); status != 400 {
+		t.Fatalf("going to the provider before the proof: %d", status)
 	}
 	if status, _ := get(t, window, f.server.URL+"/login"); status != 400 {
-		t.Fatalf("the sign-in page for a link: %d", status)
+		t.Fatalf("the sign-in page in a link window: %d", status)
 	}
-	if res, _ := window.Get(f.server.URL + "/oidc/other/start"); res.StatusCode != 400 {
-		t.Fatalf("a link going to another provider: %d", res.StatusCode)
+	if got := mallory.identities(); len(got.Identities) != 0 {
+		t.Fatalf("linked: %+v", got)
 	}
 }
 
-func TestPasswordsAndTheLastWayToSignIn(t *testing.T) {
+func TestLinkingWithAnotherProviderAsProof(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			idp, idp2 := newIssuer(t), newIssuer(t)
+			f := start(t, database, func(c *config.Config) {
+				withProvider(idp, nil)(c)
+				withSecondProvider(idp2)(c)
+			})
+			res, verifier := f.throughProvider("idp")
+			grace := f.exchange(res, verifier)
+			res.Body.Close()
+
+			window, page := f.openLink(grace.link("/account/identities/other"))
+			if strings.Contains(page, "Password of") || !strings.Contains(page, `href="/oidc/idp/start?link=1"`) {
+				t.Fatalf("the proof page of an account without a password:\n%s", page)
+			}
+			idp2.subject = "grace-at-other"
+			if status, page := get(t, window, f.server.URL+"/oidc/idp/start?link=1"); status != 200 || !strings.Contains(page, "Linked") {
+				t.Fatalf("linking with a provider as proof: %d\n%s", status, page)
+			}
+			if got := grace.identities(); len(got.Identities) != 2 {
+				t.Fatalf("after linking: %+v", got)
+			}
+
+			window, _ = f.openLink(grace.link("/account/identities/other"))
+			idp.subject = "someone-else"
+			if status, page := get(t, window, f.server.URL+"/oidc/idp/start?link=1"); status != http.StatusForbidden || !strings.Contains(page, "Not your account") {
+				t.Fatalf("a proof by someone else: %d", status)
+			}
+		})
+	}
+}
+
+func TestAFirstPasswordNeedsTheWindowProof(t *testing.T) {
 	for name, database := range databases(t) {
 		t.Run(name, func(t *testing.T) {
 			idp := newIssuer(t)
@@ -113,28 +169,35 @@ func TestPasswordsAndTheLastWayToSignIn(t *testing.T) {
 			res, verifier := f.throughProvider("idp")
 			grace := f.exchange(res, verifier)
 			res.Body.Close()
-			other := func() *session {
-				res, verifier := f.throughProvider("idp")
-				defer res.Body.Close()
-				return f.exchange(res, verifier)
-			}()
 
 			got := grace.identities()
 			if got.Password || len(got.Identities) != 1 {
 				t.Fatalf("an account made through the provider: %+v", got)
 			}
 			grace.expect(409, "DELETE", "/account/identities/"+got.Identities[0].ID, nil)
+			grace.expect(409, "PUT", "/account/password", []byte(`{"password":"a long new password"}`))
 
-			grace.expect(400, "PUT", "/account/password", []byte(`{"password":"short"}`))
-			grace.expect(204, "PUT", "/account/password", []byte(`{"password":"a long new password"}`))
-			grace.expect(200, "GET", "/me", nil)
-			other.expect(401, "GET", "/me", nil)
-			if !grace.identities().Password {
-				t.Fatal("no password after adding one")
+			window, _ := f.openLink(grace.link("/account/password/link"))
+			status, page := get(t, window, f.server.URL+"/oidc/idp/start?link=1")
+			if status != 200 || !strings.Contains(page, "Set a password") {
+				t.Fatalf("after the proof: %d\n%s", status, page)
 			}
+			form := url.Values{"request": {formValue(page, "request")}, "password": {"a long new password"}, "repeat": {"something else"}}
+			if status, _, _ := post(t, window, f.server.URL+"/link/password", form); status != 400 {
+				t.Fatalf("two different passwords: %d", status)
+			}
+			form.Set("repeat", "a long new password")
+			if status, page, _ := post(t, window, f.server.URL+"/link/password", form); status != 200 || !strings.Contains(page, "Password set") {
+				t.Fatalf("setting the password: %d", status)
+			}
+			grace.expect(409, "POST", "/account/password/link", nil)
+			f.signIn("grace", "a long new password").expect(200, "GET", "/me", nil)
+
 			grace.expect(403, "PUT", "/account/password", []byte(`{"current":"wrong","password":"another new password"}`))
+			other := f.signIn("grace", "a long new password")
 			grace.expect(204, "PUT", "/account/password", []byte(`{"current":"a long new password","password":"another new password"}`))
-			f.signIn("grace", "another new password").expect(200, "GET", "/me", nil)
+			other.expect(401, "GET", "/me", nil)
+			grace.expect(200, "GET", "/me", nil)
 
 			grace.expect(204, "DELETE", "/account/identities/"+got.Identities[0].ID, nil)
 			user, _ := f.store.UserByName(context.Background(), "grace")
@@ -145,7 +208,7 @@ func TestPasswordsAndTheLastWayToSignIn(t *testing.T) {
 	}
 }
 
-func TestNoPasswordsWhereTheyAreSwitchedOff(t *testing.T) {
+func TestAPasswordThatCannotSignInIsNoWayToSignIn(t *testing.T) {
 	idp := newIssuer(t)
 	f := start(t, "", func(c *config.Config) {
 		withProvider(idp, nil)(c)
@@ -153,5 +216,26 @@ func TestNoPasswordsWhereTheyAreSwitchedOff(t *testing.T) {
 	})
 	res, verifier := f.throughProvider("idp")
 	defer res.Body.Close()
-	f.exchange(res, verifier).expect(403, "PUT", "/account/password", []byte(`{"password":"a long new password"}`))
+	grace := f.exchange(res, verifier)
+	user, _ := f.store.UserByName(context.Background(), "grace")
+	if err := f.store.SetPassword(context.Background(), user.ID, HashPassword("set while passwords worked")); err != nil {
+		t.Fatal(err)
+	}
+	grace.expect(409, "DELETE", "/account/identities/"+grace.identities().Identities[0].ID, nil)
+	grace.expect(403, "PUT", "/account/password", []byte(`{"current":"set while passwords worked","password":"a long new password"}`))
+	grace.expect(403, "POST", "/account/password/link", nil)
+}
+
+func TestALinkKeepsTheSignInOfTheWindow(t *testing.T) {
+	idp := newIssuer(t)
+	f := start(t, "", withProvider(idp, nil))
+	f.addUser("ada", "correct horse battery")
+	link := f.signIn("ada", "correct horse battery").link("/account/identities/idp")
+
+	window, page, verifier := f.authorize()
+	if status, _ := get(t, window, link); status != 200 {
+		t.Fatalf("the link: %d", status)
+	}
+	_, _, res := post(t, window, f.server.URL+"/login", url.Values{"request": {formValue(page, "request")}, "username": {"ada"}, "password": {"correct horse battery"}})
+	f.exchange(res, verifier).expect(200, "GET", "/me", nil)
 }

@@ -121,7 +121,7 @@ paths:
                       only a document's owner writes its snapshot. `oidc-pkce`: sign-in through OpenID Connect
                       providers uses PKCE. `login-hint`: `/authorize` takes `login_hint`. `oidc-available`: each provider
                       in `auth.oidc` has `available`; without the feature, treat every provider as available.
-                      `identities`: `/api/v1/account/identities` and `/api/v1/account/password`.
+                          `identities`: `/api/v1/account/identities`, `/api/v1/account/password` and its `/link`.
                     examples: [[share, events, snapshot-owner, oidc-pkce, login-hint, oidc-available, identities]]
                   maxUploadBytes: { type: integer }
                   auth:
@@ -176,9 +176,11 @@ paths:
     post:
       summary: Ask for a link that ties an identity at the provider to this account (feature `identities`)
       description: |
-        The app opens the link in a window. It works once, for 10 minutes: the person signs in at the provider, and
-        the identity they sign in with then signs in to this account too. An identity that signs in to another account
-        here is refused there. Nobody is signed in by the link.
+        The app opens the link in a browser window. It works once, for 10 minutes. The window first shows that it is
+        the account's owner, with the account's password or a sign-in through an identity linked to it already (the
+        link could have been sent to someone else). Then the person signs in at the provider, and that identity signs
+        in to this account too. An identity that signs in to another account here is refused. Nobody is signed in by
+        the link. Counts toward RATE_LIMIT like the sign-in routes.
       parameters:
         - { name: provider, in: path, required: true, schema: { type: string } }
       responses:
@@ -195,22 +197,35 @@ paths:
         "409": { description: "It is the account's last way to sign in: it has no password and no other identity." }
   /api/v1/account/password:
     put:
-      summary: Set the account's password, or change it (feature `identities`)
-      description: An account that has a password must send it as `current`. The account's other sign-ins end.
+      summary: Change the account's password (feature `identities`)
+      description: The account's other sign-ins end. An account without a password gets one through `/api/v1/account/password/link`.
       requestBody:
         content:
           application/json:
             schema:
               type: object
-              required: [password]
+              required: [current, password]
               properties:
                 current: { type: string }
                 password: { type: string, minLength: 10 }
       responses:
-        "204": { description: Set; the other devices are signed out }
+        "204": { description: Changed; the other devices are signed out }
         "400": { description: The password is shorter than 10 characters. }
         "403": { description: "The current password is wrong, or passwords are switched off on this server." }
+        "409": { description: The account has no password yet. }
         "429": { description: Too many wrong passwords from this address; Retry-After tells when to try again. }
+  /api/v1/account/password/link:
+    post:
+      summary: Ask for a link that sets a first password for an account without one (feature `identities`)
+      description: |
+        Like linking a provider: the app opens the link in a browser window, which shows that it is the account's
+        owner with a sign-in through one of the account's identities, and then sets the password on a form. A token
+        alone, which could have been taken from a device, does not give the account a password. Counts toward
+        RATE_LIMIT like the sign-in routes.
+      responses:
+        "201": { description: The link, content: { application/json: { schema: { type: object, properties: { url: { type: string } } } } } }
+        "403": { description: Passwords are switched off on this server. }
+        "409": { description: The account has a password; change it with PUT /api/v1/account/password. }
   /api/v1/keys:
     get:
       summary: The user's key material, as the app stored it
