@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Stored password hashes with parameters the server never makes are refused.
+
 ## 0.1.0 (2026-11-21)
 
 The first release of the sync server on its own, split out of the BrainSpace app repository.

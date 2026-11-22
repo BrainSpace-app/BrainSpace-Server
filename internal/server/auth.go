@@ -85,13 +85,20 @@ func CheckPassword(hash, password string) bool {
 	}
 	salt, err1 := base64.RawStdEncoding.DecodeString(parts[4])
 	want, err2 := base64.RawStdEncoding.DecodeString(parts[5])
-	if err1 != nil || err2 != nil || len(want) == 0 {
+	if err1 != nil || err2 != nil || !sensibleArgon(memory, iterations, threads, len(salt), len(want)) {
 		return false
 	}
 	got := withHashSlot(func() []byte {
 		return argon2.IDKey([]byte(password), salt, iterations, memory, threads, uint32(len(want)))
 	})
 	return subtle.ConstantTimeCompare(got, want) == 1
+}
+
+// sensibleArgon tells whether a stored hash's parameters are ones this server could have made: a broken or planted
+// hash must not make a check take gigabytes, hours, or panic (argon2 does for no threads).
+func sensibleArgon(memory, iterations uint32, threads uint8, saltLen, keyLen int) bool {
+	return memory >= 8*uint32(max(threads, 1)) && memory <= 1<<20 && iterations >= 1 && iterations <= 16 &&
+		threads >= 1 && threads <= 16 && saltLen >= 8 && saltLen <= 64 && keyLen >= 16 && keyLen <= 64
 }
 
 // dummyHash is checked for names without an account.
