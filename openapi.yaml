@@ -72,7 +72,7 @@ paths:
         - { name: state, in: query, required: true, schema: { type: string } }
         - { name: code_challenge, in: query, required: true, description: "BASE64URL(SHA-256(code_verifier))", schema: { type: string } }
         - { name: code_challenge_method, in: query, required: true, schema: { const: S256 } }
-        - { name: login_hint, in: query, required: false, description: "The account to sign in, an email address or a user name: the page shows it filled in, and an OpenID Connect provider gets it as login_hint.", schema: { type: string, maxLength: 254 } }
+        - { name: login_hint, in: query, required: false, description: "The account to sign in, an email address or a user name: the page shows it filled in, and an OpenID Connect provider gets it as login_hint when it is an email address.", schema: { type: string, maxLength: 254 } }
       responses:
         "200": { description: "The page: a form for email address (or user name) and password and a button per OpenID Connect provider, as far as the server's configuration enables them, with links to create an account and to reset a forgotten password where the server offers that. After signing in the browser is redirected to `redirect_uri?code=…&state=…`." }
         "400": { description: The request is not valid, e.g. a redirect to another computer. }

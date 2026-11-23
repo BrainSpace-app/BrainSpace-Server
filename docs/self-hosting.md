@@ -100,7 +100,8 @@ auth:
   the provider says it is verified and no other account has it. An account is tied to the provider's issuer and
   subject, never to an email address.
 - On every later sign-in, an address the provider has verified replaces the account's address when it changed
-  there, unless another account has it. The user name stays: others share decks with it.
+  there, unless another account has it. The user name stays: others share decks with it. An address set with
+  `user email` is replaced the same way at the account's next sign-in through the provider.
 - A provider that leaves out `email_verified`, or sends it as false, gives no address: a new account gets none, an
   existing one keeps the address it has, and `allowed_domains` refuses the sign-in.
 
@@ -118,8 +119,10 @@ end it got then.
 The server asks the provider to let the person pick the account (`prompt: select_account`), so someone with a
 private and a work account there is not signed in with the last one silently. An app that renews or adds a
 particular account sends `login_hint` to `/authorize`: the sign-in page shows it filled in, and the provider gets it
-too. Set `prompt` to `login` to have the provider ask for the password every time, or to `""` to send nothing.
-`none` is refused: it would fail for everyone not signed in at the provider already.
+too when it is an email address. Set `prompt` to `login` to have the provider ask for the password every time, or to `""` to send nothing.
+`none` is refused: it would fail for everyone not signed in at the provider already. A provider without an account
+chooser may handle `select_account` like `login`; if people have to type their password there on every sign-in,
+set `prompt: ""`.
 
 #### Linking a provider to an account
 
@@ -159,7 +162,8 @@ Not tested with each provider; from their documentation. Register a confidential
 Set the `SMTP_…` values in `.env` (see [`.env.example`](../.env.example)) and the server can send mail. Then:
 
 - The sign-in page has "Forgot your password?": the server sends a link to the account's address that sets a new
-  password. The link works once, for an hour; setting the password signs the account out on all devices.
+  password. The link works once, for an hour; setting the password signs the account out on all devices. An account
+  made through a provider has no password and gets no link: it signs in through the provider.
 - Someone who creates an account themselves (with `registration: true`) gets a link to confirm their address and can
   sign in after opening it. An address you give with `user add` or `user email` needs no confirming.
 - The pages say the same whether or not an address has an account, and send at most one mail a minute to an address.
