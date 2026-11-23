@@ -98,6 +98,9 @@ func (s *Server) Handler() http.Handler {
 	api := func(pattern string, h func(http.ResponseWriter, *http.Request, *store.User)) {
 		mux.HandleFunc(pattern, s.authenticated(h))
 	}
+	upload := func(pattern string, h func(http.ResponseWriter, *http.Request, *store.User)) {
+		api(pattern, s.drainedOnRefusal(h))
+	}
 	api("GET /api/v1/me", s.me)
 	api("POST /api/v1/logout", s.logout)
 	api("GET /api/v1/keys", s.getKeys)
@@ -106,12 +109,12 @@ func (s *Server) Handler() http.Handler {
 	api("GET /api/v1/events", s.events)
 	api("GET /api/v1/docs", s.listDocs)
 	api("GET /api/v1/docs/{doc}/updates", s.getUpdates)
-	api("POST /api/v1/docs/{doc}/updates", s.postUpdate)
+	upload("POST /api/v1/docs/{doc}/updates", s.postUpdate)
 	api("DELETE /api/v1/docs/{doc}/updates/{seq}", s.deleteUpdate)
-	api("PUT /api/v1/docs/{doc}/snapshot", s.putSnapshot)
+	upload("PUT /api/v1/docs/{doc}/snapshot", s.putSnapshot)
 	api("POST /api/v1/docs/{doc}/media/query", s.queryMedia)
 	api("GET /api/v1/docs/{doc}/media/{id}", s.getMedia)
-	api("PUT /api/v1/docs/{doc}/media/{id}", s.putMedia)
+	upload("PUT /api/v1/docs/{doc}/media/{id}", s.putMedia)
 	api("GET /api/v1/docs/{doc}/keys", s.getDocKeys)
 	api("PUT /api/v1/docs/{doc}/keys/{key}", s.putDocKey)
 	api("GET /api/v1/docs/{doc}/members", s.getMembers)
@@ -180,6 +183,29 @@ func (s *Server) failStore(w http.ResponseWriter, err error) {
 }
 
 // readBody reads a body of at most limit bytes; it answers itself when the body is too large.
+// drainedOnRefusal reads the rest of an upload's body before a refusal is sent. Unread, a large body makes the server
+// close the connection while the app still sends, and browsers then report a network error instead of the answer.
+func (s *Server) drainedOnRefusal(next func(http.ResponseWriter, *http.Request, *store.User)) func(http.ResponseWriter, *http.Request, *store.User) {
+	return func(w http.ResponseWriter, r *http.Request, user *store.User) {
+		next(&drainingWriter{ResponseWriter: w, body: r.Body, limit: s.cfg.MaxUploadBytes}, r, user)
+	}
+}
+
+type drainingWriter struct {
+	http.ResponseWriter
+	body  io.Reader
+	limit int64
+}
+
+func (d *drainingWriter) WriteHeader(status int) {
+	if status >= 400 && status != http.StatusRequestEntityTooLarge {
+		_, _ = io.CopyN(io.Discard, d.body, d.limit)
+	}
+	d.ResponseWriter.WriteHeader(status)
+}
+
+func (d *drainingWriter) Unwrap() http.ResponseWriter { return d.ResponseWriter }
+
 func readBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {

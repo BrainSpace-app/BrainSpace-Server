@@ -1,11 +1,15 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net"
+	"net/http"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -321,5 +325,30 @@ func TestParallelUploadsOfOneImageKeepIt(t *testing.T) {
 			}
 			ada.expect(200, "GET", image, nil)
 		})
+	}
+}
+
+func TestARefusedLargeUploadIsReadToTheEnd(t *testing.T) {
+	f := start(t, "", func(c *config.Config) { c.MaxUploadBytes = 64 << 20 })
+	f.addUser("ada", "password of ada")
+	ada := f.signIn("ada", "password of ada")
+	for _, update := range []string{"one", "two"} {
+		ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte(update))
+	}
+	conn, err := net.Dial("tcp", strings.TrimPrefix(f.server.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	body := bytes.Repeat([]byte("x"), 32<<20)
+	fmt.Fprintf(conn, "PUT /api/v1/docs/%s/snapshot?upto=2 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nX-Seq: 1\r\nContent-Length: %d\r\n\r\n", deck, ada.access, len(body))
+	for chunk := range slices.Chunk(body, 64<<10) {
+		if _, err := conn.Write(chunk); err != nil {
+			t.Fatalf("the server stopped reading: %v", err)
+		}
+	}
+	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil || res.StatusCode != 409 {
+		t.Fatalf("answer: %v %v", res, err)
 	}
 }

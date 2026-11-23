@@ -230,9 +230,13 @@ func (s *Server) postUpdate(w http.ResponseWriter, r *http.Request, user *store.
 	if doc == nil {
 		return
 	}
+	if r.ContentLength > s.cfg.MaxUploadBytes {
+		fail(w, http.StatusRequestEntityTooLarge, "too large")
+		return
+	}
 	allowance := s.allowance(doc, user)
 	defer allowance.release()
-	if !allowance.takeWrite(w) || !allowance.takeUpTo(w, min(r.ContentLength, s.cfg.MaxUploadBytes)) {
+	if !allowance.takeWrite(w) || !allowance.takeUpTo(w, r.ContentLength) {
 		return
 	}
 	data, ok := readBody(w, r, s.cfg.MaxUploadBytes)
