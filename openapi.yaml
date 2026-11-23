@@ -142,7 +142,10 @@ paths:
                       clients that cannot send the Authorization header.
                       `presence`: `/api/v1/docs/{doc}/presence` passes a member's presence on to the other members'
                       event streams.
-                      `account`: `/api/v1/account/name` and `/api/v1/account/email`, and the account page at `/account`.
+                      `account`: `/api/v1/account/name`, `/api/v1/account/email` and `/api/v1/account/storage`, and the
+                      account pages at `/account` (profile), `/account/devices` (sign-ins, end one), `/account/methods`
+                      (sign-in methods), `/account/storage` (used and quota, per deck) and `/account/decks` (shared decks,
+                      leave or end sharing).
                       `sessions`: `/api/v1/sessions` lists and ends sign-ins, and `/token` takes `device_name`.
                       `collab`: invitations (`?invite=1` on `PUT /members/{name}`,
                       `/api/v1/invitations`), blocking other users (`/api/v1/users/me/blocked`), `state` in the member
@@ -200,6 +203,28 @@ paths:
       responses:
         "200": { description: "Done or under way", content: { application/json: { schema: { type: object, properties: { confirming: { type: boolean, description: "true: a link went to the new address." } } } } } }
         "400": { description: "Not an email address, the current password is wrong, or (without mail) another account has the address." }
+  /api/v1/account/storage:
+    get:
+      summary: What the account's own decks hold, the total and the quota (feature `account`)
+      description: The server cannot read the decks; it sees ids and sizes only. Decks shared with the account count for their owner. The same page is at `/account/storage`.
+      responses:
+        "200":
+          description: The storage
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  usedBytes: { type: integer }
+                  quotaBytes: { type: integer, description: "0 for no limit." }
+                  decks:
+                    type: array
+                    description: The account's own decks, the largest first.
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        bytes: { type: integer }
   /api/v1/logout:
     post:
       summary: End this sign-in; its tokens stop working

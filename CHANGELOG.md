@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The account pages under `/account` (feature `account`) go on from the profile page: `/account/devices` lists the
+  sign-ins and signs one out (as `DELETE /api/v1/sessions/{id}`), `/account/methods` lists the linked providers and
+  unlinks them or sets a first password, `/account/storage` shows the per-deck sizes against the quota (also as JSON
+  at `GET /api/v1/account/storage`), and `/account/decks` lists the own and shared decks and leaves a deck or ends
+  sharing with a member (as `DELETE /api/v1/docs/{doc}/members/{name}`). Every form carries a CSRF token.
 - Stored password hashes whose parameters cost much more than the server's own (more than four times the memory
   times passes), or that are not written exactly in the usual format, are refused.
 - Request bodies have 10 minutes to arrive (more with a `MAX_UPLOAD_MB` above 64) and get `408` after that, and idle

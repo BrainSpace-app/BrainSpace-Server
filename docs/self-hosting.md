@@ -236,6 +236,15 @@ address, with a notice to the old one) and the password (which signs out the oth
 by mail), and sign out, at the provider too where it supports that. The page keeps its own session in a cookie for 12 hours and checks a CSRF token on every form. To sign out at a
 provider, register `<PUBLIC_URL>/account/signed-out` there as a redirect address after sign-out.
 
+Under it, the same pages show more of the account, with the same functions as the API: `/account/devices` lists the
+sign-ins (each app sign-in with its device name, when it began and was last used) and signs one of them out, as
+`/api/v1/sessions` does; `/account/methods` lists the linked sign-in providers and unlinks them (after the password
+or a linked provider proves the window), and sets a first password for an account that has none; `/account/storage`
+shows what the account's own decks hold, deck by deck, against the quota (also as JSON at
+`/api/v1/account/storage`); `/account/decks` lists the decks the account owns and the ones shared with it, with
+their members, and leaves a deck or ends sharing with a member, as
+`DELETE /api/v1/docs/{doc}/members/{name}` does. No JavaScript is needed anywhere.
+
 For administrators, on the command line:
 
 ```sh
