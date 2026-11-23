@@ -67,6 +67,15 @@
 - An owner deletes a single update (`DELETE /api/v1/docs/{doc}/updates/{seq}`); its bytes leave the owner's usage.
   A snapshot is not deleted that way (409).
 - `/api/v1/info` lists `write-limits` for the checked snapshots, the member limits and deleting an update.
+- A snapshot counts against the owner's quota when it holds more than the updates it replaces (507). One that holds
+  the same or less is always accepted, also over the quota.
+- `PUT /api/v1/keys` replaces the keys only if they are still the ones the request saw, so two devices setting up at
+  once no longer overwrite each other's keys (412). `GET /api/v1/keys` sends the `ETag` that `If-Match` needs.
+- Changing the password through the API (`PUT /api/v1/account/password`) ends pending mailed links, such as one to
+  change the address, as the account page does.
+- A refresh at the moment of a password change no longer keeps its new tokens.
+- `GET /api/v1/sessions` lists only the app's sign-ins, not the account page.
+- A failed image upload no longer removes the file of a parallel upload of the same image.
 
 ## 0.1.0 (2026-11-21)
 
