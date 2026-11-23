@@ -204,18 +204,24 @@ type sessionKey struct{}
 
 // --- telling apps that a document changed ---
 
-type hub struct {
-	mu        sync.Mutex
-	listeners map[int64]map[chan string]bool
+// event is what an app's event stream gets: its kind names the SSE event, data is one line.
+type event struct {
+	kind string
+	data string
 }
 
-func newHub() *hub { return &hub{listeners: map[int64]map[chan string]bool{}} }
+type hub struct {
+	mu        sync.Mutex
+	listeners map[int64]map[chan event]bool
+}
 
-func (h *hub) listen(userID int64) (chan string, func()) {
-	ch := make(chan string, 16)
+func newHub() *hub { return &hub{listeners: map[int64]map[chan event]bool{}} }
+
+func (h *hub) listen(userID int64) (chan event, func()) {
+	ch := make(chan event, 16)
 	h.mu.Lock()
 	if h.listeners[userID] == nil {
-		h.listeners[userID] = map[chan string]bool{}
+		h.listeners[userID] = map[chan event]bool{}
 	}
 	h.listeners[userID][ch] = true
 	h.mu.Unlock()
@@ -228,12 +234,16 @@ func (h *hub) listen(userID int64) (chan string, func()) {
 
 // tell tells the users' apps that the document changed. A listener that is behind misses nothing: it syncs anyway.
 func (h *hub) tell(userIDs []int64, docID string) {
+	h.send(userIDs, event{kind: "doc", data: docID})
+}
+
+func (h *hub) send(userIDs []int64, e event) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, id := range userIDs {
 		for ch := range h.listeners[id] {
 			select {
-			case ch <- docID:
+			case ch <- e:
 			default:
 			}
 		}
@@ -258,8 +268,8 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, user *store.User
 		select {
 		case <-r.Context().Done():
 			return
-		case doc := <-ch:
-			_, _ = io.WriteString(w, "event: doc\ndata: "+doc+"\n\n")
+		case e := <-ch:
+			_, _ = io.WriteString(w, "event: "+e.kind+"\ndata: "+e.data+"\n\n")
 		case <-ping.C:
 			_, _ = io.WriteString(w, ": ping\n\n")
 		}
