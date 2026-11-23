@@ -303,11 +303,11 @@ paths:
                 role: { enum: [read, write] }
                 keys: { type: array, items: { $ref: "#/components/schemas/WrappedKey" }, description: The document's keys wrapped for that user. }
       responses:
-        "202": { description: "Invited; the body is `{\"state\": \"invited\"}`.", content: { application/json: { schema: { type: object, properties: { state: { enum: [invited] } } } } } }
+        "202": { description: "Invited, also when the user had an invitation already and the request did not ask for one; the body is `{\"state\": \"invited\"}`.", content: { application/json: { schema: { type: object, properties: { state: { enum: [invited] } } } } } }
         "204": { description: Shared, or the role changed }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { description: "The document, or a user to share with (as for the user's key).", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
-        "409": { description: The user has a document of the same id already, e.g. their own copy of the deck. }
+        "409": { description: "The user has a document of the same id already, e.g. their own copy of the deck; also for an invitation." }
         "429": { description: "Too many lookups (see TooManyLookups), or too many invitations this hour (`INVITE_LIMIT`). `Retry-After` says when to try again." }
     delete:
       summary: End sharing with a user, or take an invitation back; a member can leave by naming themselves

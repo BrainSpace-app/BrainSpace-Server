@@ -75,7 +75,6 @@ func TestInvitations(t *testing.T) {
 				t.Fatalf("members with an invitation: %s", got)
 			}
 
-			// before accepting, nothing of the deck reaches bob
 			bob.expect(404, "GET", "/docs/"+deck+"/updates", nil)
 			bob.expect(404, "GET", "/docs/"+deck+"/keys", nil)
 			if got := string(bob.expect(200, "GET", "/docs", nil)); strings.Contains(got, deck) {
@@ -100,7 +99,6 @@ func TestInvitations(t *testing.T) {
 				t.Fatalf("bob's invitations after accepting: %s", got)
 			}
 			bob.expect(404, "POST", "/invitations/ada/"+deck+"/accept", nil)
-			// a role change for a member needs no new invitation
 			ada.expect(204, "PUT", "/docs/"+deck+"/members/bob?invite=1", shareBody("read", keyID))
 			if got := string(ada.expect(200, "GET", "/docs/"+deck+"/members", nil)); !strings.Contains(got, `{"name":"bob","role":"read","state":"member"}`) {
 				t.Fatalf("members after the role change: %s", got)
@@ -145,12 +143,13 @@ func TestDecliningAndTakingBack(t *testing.T) {
 			}
 
 			// an own deck of the same id stops accepting, and the invitation stays
-			p.dave.expect(200, "POST", "/docs/"+deck+"/updates", []byte("dave's own"))
 			ada.expect(202, "PUT", "/docs/"+deck+"/members/dave?invite=1", shareBody("read", keyID))
+			p.dave.expect(200, "POST", "/docs/"+deck+"/updates", []byte("dave's own"))
 			p.dave.expect(409, "POST", "/invitations/ada/"+deck+"/accept", nil)
 			if got := string(p.dave.expect(200, "GET", "/invitations", nil)); !strings.Contains(got, deck) {
 				t.Fatalf("dave's invitations after the conflict: %s", got)
 			}
+			ada.expect(409, "PUT", "/docs/"+deck+"/members/dave?invite=1", shareBody("read", keyID))
 		})
 	}
 }
@@ -177,7 +176,6 @@ func TestBlocking(t *testing.T) {
 				t.Fatalf("inviting a blocking user: %s", got)
 			}
 			ada.expect(404, "PUT", "/docs/"+deck+"/members/bob", shareBody("read", keyID))
-			// the block goes one way only
 			bob.expect(200, "GET", "/users/ada/key", nil)
 
 			bob.expect(204, "PUT", "/users/me/blocked/nobody", nil)
@@ -198,6 +196,28 @@ func TestBlocking(t *testing.T) {
 	}
 }
 
+func TestBlockingHoldsBesideAThirdPersonsDeck(t *testing.T) {
+	p := collaborators(t, "", nil)
+	const carolsDeck = "d-88888888-2222-4333-8444-555555555555"
+	p.carol.expect(200, "POST", "/docs/"+carolsDeck+"/updates", []byte("carol's"))
+	p.carol.expect(204, "PUT", "/docs/"+carolsDeck+"/members/ada", shareBody("read", keyID))
+	p.carol.expect(204, "PUT", "/docs/"+carolsDeck+"/members/bob", shareBody("read", keyID))
+	p.bob.expect(204, "PUT", "/users/me/blocked/ada", nil)
+	p.ada.expect(404, "GET", "/users/bob/key", nil)
+	p.ada.expect(404, "PUT", "/docs/"+deck+"/members/bob?invite=1", shareBody("read", keyID))
+}
+
+func TestBlockingKeepsWhatIsSharedAlready(t *testing.T) {
+	p := collaborators(t, "", nil)
+	p.ada.expect(204, "PUT", "/docs/"+deck+"/members/bob", shareBody("read", keyID))
+	p.bob.expect(204, "PUT", "/users/me/blocked/ada", nil)
+	p.ada.expect(200, "GET", "/users/bob/key", nil)
+	p.ada.expect(204, "PUT", "/docs/"+deck+"/members/bob", shareBody("write", keyID))
+	const another = "d-77777777-2222-4333-8444-555555555555"
+	p.ada.expect(200, "POST", "/docs/"+another+"/updates", []byte("two"))
+	p.ada.expect(404, "PUT", "/docs/"+another+"/members/bob?invite=1", shareBody("read", keyID))
+}
+
 func TestInvitationLimit(t *testing.T) {
 	p := collaborators(t, "", func(c *config.Config) { c.InviteLimit = 2 })
 	p.ada.expect(202, "PUT", "/docs/"+deck+"/members/bob?invite=1", shareBody("read", keyID))
@@ -216,6 +236,9 @@ func TestAppsThatDoNotInvite(t *testing.T) {
 	p := collaborators(t, "", nil)
 	p.ada.expect(204, "PUT", "/docs/"+deck+"/members/bob", shareBody("read", keyID))
 	p.bob.expect(200, "GET", "/docs/"+deck+"/updates", nil)
+	p.ada.expect(202, "PUT", "/docs/"+deck+"/members/carol?invite=1", shareBody("read", keyID))
+	p.ada.expect(202, "PUT", "/docs/"+deck+"/members/carol", shareBody("write", keyID))
+	p.carol.expect(404, "GET", "/docs/"+deck+"/updates", nil)
 
 	required := collaborators(t, "", func(c *config.Config) { c.InvitationsRequired = true })
 	required.ada.expect(202, "PUT", "/docs/"+deck+"/members/bob", shareBody("read", keyID))

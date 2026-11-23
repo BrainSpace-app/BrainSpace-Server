@@ -1044,9 +1044,16 @@ func (s *Store) IsMember(ctx context.Context, doc *Doc, userID int64) (bool, err
 
 // Invite offers the document to a user with a role and stores their copies of its keys, which they get once they
 // accept. Inviting again changes the role and adds keys; for someone who is a member by now it changes their role,
-// and invited is false.
+// and invited is false. ErrConflict when the user has another document of that id, as for Share.
 func (s *Store) Invite(ctx context.Context, doc *Doc, userID int64, role string, keys []DocKey) (invited bool, err error) {
 	err = s.tx(ctx, func(tx *sql.Tx) error {
+		var taken int
+		if err := s.row(ctx, tx, `SELECT COUNT(*) FROM doc_members WHERE user_id = ? AND doc_id = ? AND doc_pk <> ?`, userID, doc.ID, doc.PK).Scan(&taken); err != nil {
+			return err
+		}
+		if taken > 0 {
+			return ErrConflict
+		}
 		member, err := s.exec(ctx, tx, `UPDATE doc_members SET role = ? WHERE doc_pk = ? AND user_id = ? AND role <> 'owner'`, role, doc.PK, userID)
 		if err != nil {
 			return err
@@ -1055,14 +1062,9 @@ func (s *Store) Invite(ctx context.Context, doc *Doc, userID int64, role string,
 			return s.putDocKeys(ctx, tx, doc.PK, userID, keys)
 		}
 		invited = true
-		n, err := s.exec(ctx, tx, `UPDATE doc_invitations SET role = ? WHERE doc_pk = ? AND user_id = ?`, role, doc.PK, userID)
-		if err != nil {
+		if _, err := s.exec(ctx, tx, `INSERT INTO doc_invitations (doc_pk, user_id, role, created_at) VALUES (?, ?, ?, ?)
+			ON CONFLICT (doc_pk, user_id) DO UPDATE SET role = excluded.role`, doc.PK, userID, role, now()); err != nil {
 			return err
-		}
-		if n == 0 {
-			if _, err := s.exec(ctx, tx, `INSERT INTO doc_invitations (doc_pk, user_id, role, created_at) VALUES (?, ?, ?, ?)`, doc.PK, userID, role, now()); err != nil {
-				return err
-			}
 		}
 		return s.putDocKeys(ctx, tx, doc.PK, userID, keys)
 	})
@@ -1249,12 +1251,20 @@ func (s *Store) Blocked(ctx context.Context, userID int64) ([]string, error) {
 	return out, rows.Err()
 }
 
-// Blocks tells whether the user blocked the other, unless the two share a document already: a block keeps strangers
-// out and leaves what they share to leaving or removing.
+// Blocks tells whether the user blocked the other.
 func (s *Store) Blocks(ctx context.Context, userID int64, other *User) (bool, error) {
 	var n int
+	err := s.row(ctx, s.db, `SELECT COUNT(*) FROM user_blocks WHERE user_id = ? AND (blocked_id = ? OR (blocked_id IS NULL AND name = ?))`,
+		userID, other.ID, other.Name).Scan(&n)
+	return n > 0, err
+}
+
+// HidesKey tells whether the user's block hides their key from the other. It does not while the user is a member
+// of a deck the other owns, whose new keys the other still wraps for them.
+func (s *Store) HidesKey(ctx context.Context, userID int64, other *User) (bool, error) {
+	var n int
 	err := s.row(ctx, s.db, `SELECT COUNT(*) FROM user_blocks WHERE user_id = ? AND (blocked_id = ? OR (blocked_id IS NULL AND name = ?))
-		AND NOT EXISTS (SELECT 1 FROM doc_members a JOIN doc_members b ON a.doc_pk = b.doc_pk WHERE a.user_id = ? AND b.user_id = ?)`,
+		AND NOT EXISTS (SELECT 1 FROM doc_members m JOIN docs d ON d.pk = m.doc_pk WHERE m.user_id = ? AND d.owner_id = ?)`,
 		userID, other.ID, other.Name, userID, other.ID).Scan(&n)
 	return n > 0, err
 }

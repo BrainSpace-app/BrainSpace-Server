@@ -134,22 +134,30 @@ func (s *Server) shareable(w http.ResponseWriter, r *http.Request, caller *store
 		noSuchUser(w)
 		return nil
 	}
-	blocked, err := s.store.Blocks(r.Context(), other.ID, caller)
-	if err != nil {
-		s.failStore(w, err)
-		return nil
-	}
-	if blocked {
-		noSuchUser(w)
-		return nil
-	}
 	return other
 }
 
-func (s *Server) userKey(w http.ResponseWriter, r *http.Request, user *store.User) {
-	if other := s.shareable(w, r, user); other != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"name": other.Name, "publicKey": other.PublicKey, "keyVersion": other.KeyVersion})
+// refused answers like for an unknown name when the other user's block applies.
+func (s *Server) refused(w http.ResponseWriter, blocked bool, err error) bool {
+	if err != nil {
+		s.failStore(w, err)
+		return true
 	}
+	if blocked {
+		noSuchUser(w)
+	}
+	return blocked
+}
+
+func (s *Server) userKey(w http.ResponseWriter, r *http.Request, user *store.User) {
+	other := s.shareable(w, r, user)
+	if other == nil {
+		return
+	}
+	if hidden, err := s.store.HidesKey(r.Context(), other.ID, user); s.refused(w, hidden, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"name": other.Name, "publicKey": other.PublicKey, "keyVersion": other.KeyVersion})
 }
 
 // --- documents ---
@@ -604,8 +612,18 @@ func (s *Server) putMember(w http.ResponseWriter, r *http.Request, user *store.U
 		s.failStore(w, err)
 		return
 	}
-	if !member && (r.URL.Query().Get("invite") == "1" || s.cfg.InvitationsRequired) {
-		s.invite(w, r, user, doc, other, body.Role, keys)
+	if !member {
+		if blocked, err := s.store.Blocks(r.Context(), other.ID, user); s.refused(w, blocked, err) {
+			return
+		}
+	}
+	invited, err := s.store.IsInvited(r.Context(), doc, other.ID)
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	if !member && (invited || r.URL.Query().Get("invite") == "1" || s.cfg.InvitationsRequired) {
+		s.invite(w, r, user, doc, other, body.Role, keys, invited)
 		return
 	}
 	if err := s.store.Share(r.Context(), doc, other.ID, body.Role, keys); err != nil {
@@ -654,12 +672,7 @@ func (s *Server) deleteMember(w http.ResponseWriter, r *http.Request, user *stor
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) invite(w http.ResponseWriter, r *http.Request, user *store.User, doc *store.Doc, other *store.User, role string, keys []store.DocKey) {
-	again, err := s.store.IsInvited(r.Context(), doc, other.ID)
-	if err != nil {
-		s.failStore(w, err)
-		return
-	}
+func (s *Server) invite(w http.ResponseWriter, r *http.Request, user *store.User, doc *store.Doc, other *store.User, role string, keys []store.DocKey, again bool) {
 	limiterKey := strconv.FormatInt(user.ID, 10)
 	counted := s.invites != nil && !again
 	if counted {
@@ -672,6 +685,10 @@ func (s *Server) invite(w http.ResponseWriter, r *http.Request, user *store.User
 	invited, err := s.store.Invite(r.Context(), doc, other.ID, role, keys)
 	if counted && (err != nil || !invited) {
 		s.invites.giveBack(limiterKey)
+	}
+	if errors.Is(err, store.ErrConflict) {
+		fail(w, http.StatusConflict, "this user has a deck of their own with the same origin")
+		return
 	}
 	if err != nil {
 		s.failStore(w, err)
