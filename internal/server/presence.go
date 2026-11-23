@@ -12,6 +12,8 @@ const (
 	maxPresenceBytes = 4 << 10
 	// presencePerMinute is what one member may send per document: two a second, with as many at once.
 	presencePerMinute = 120
+	// presencePerSenderMinute caps a user over all documents, so many decks do not multiply the limit.
+	presencePerSenderMinute = 600
 )
 
 type presenceMessage struct {
@@ -24,13 +26,12 @@ type presenceMessage struct {
 // members as `event: presence`, and stores nothing. It skips the sender's own devices: presence is about who else is
 // there.
 func (s *Server) postPresence(w http.ResponseWriter, r *http.Request, user *store.User) {
-	doc := s.doc(w, r, user, false)
-	if doc == nil {
+	sender := strconv.FormatInt(user.ID, 10)
+	if !withinLimit(w, s.presenceSenders, sender) {
 		return
 	}
-	if ok, wait := s.presence.allow(strconv.FormatInt(user.ID, 10) + " " + strconv.FormatInt(doc.PK, 10)); !ok {
-		setRetryAfter(w, wait)
-		fail(w, http.StatusTooManyRequests, "too many requests")
+	doc := s.doc(w, r, user, false)
+	if doc == nil {
 		return
 	}
 	data, ok := readBody(w, r, maxPresenceBytes)
@@ -39,6 +40,9 @@ func (s *Server) postPresence(w http.ResponseWriter, r *http.Request, user *stor
 	}
 	if len(data) == 0 {
 		fail(w, http.StatusBadRequest, "empty")
+		return
+	}
+	if !withinLimit(w, s.presence, sender+" "+strconv.FormatInt(doc.PK, 10)) {
 		return
 	}
 	ids, err := s.store.MemberIDs(r.Context(), doc)
@@ -59,4 +63,14 @@ func othersThan(userID int64, ids []int64) []int64 {
 		}
 	}
 	return out
+}
+
+// withinLimit takes a token of the limiter for the key; it answers 429 itself when there is none.
+func withinLimit(w http.ResponseWriter, l *limiter, key string) bool {
+	ok, wait := l.allow(key)
+	if !ok {
+		setRetryAfter(w, wait)
+		fail(w, http.StatusTooManyRequests, "too many requests")
+	}
+	return ok
 }

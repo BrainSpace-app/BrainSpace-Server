@@ -42,8 +42,9 @@ type Server struct {
 	failures failures
 	// requests to the sign-in routes by address; nil without a limit
 	limiter *limiter
-	// presence messages by user and document
-	presence *limiter
+	// presence messages by user and document, and by user over all documents
+	presence        *limiter
+	presenceSenders *limiter
 	// mail sends the links that confirm an address and reset a password; nil when the server has no SMTP host
 	mail Mailer
 	// when a mail of a kind last went to an address
@@ -52,7 +53,10 @@ type Server struct {
 
 // New makes a server; it looks the OIDC providers up, so they must be reachable.
 func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Logger) (*Server, error) {
-	s := &Server{cfg: cfg, store: st, log: log, hub: newHub(), presence: newLimiter(presencePerMinute)}
+	s := &Server{
+		cfg: cfg, store: st, log: log, hub: newHub(),
+		presence: newLimiter(presencePerMinute), presenceSenders: newLimiter(presencePerSenderMinute),
+	}
 	if cfg.RateLimit > 0 {
 		s.limiter = newLimiter(cfg.RateLimit)
 	}

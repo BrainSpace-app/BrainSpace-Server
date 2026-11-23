@@ -63,7 +63,6 @@ func TestPresence(t *testing.T) {
 			ada.expect(204, "PUT", "/docs/"+deck+"/members/bob", []byte(`{"role":"read","keys":[]}`))
 			adaNext, adaOtherNext, bobNext, eveNext := ada.openStream(), adaOther.openStream(), bob.openStream(), eve.openStream()
 
-			// a reader may send presence; the owner's devices get it, the sender's own stream does not
 			cursor := []byte("encrypted cursor\x00\xff")
 			bob.expect(204, "POST", "/docs/"+deck+"/presence", cursor)
 			for _, next := range []func() (string, string){adaNext, adaOtherNext} {
@@ -77,7 +76,6 @@ func TestPresence(t *testing.T) {
 				}
 			}
 
-			// ada's presence goes to bob, but not to her other device, and never to eve
 			ada.expect(204, "POST", "/docs/"+deck+"/presence", []byte("ada is here"))
 			if kind, data := bobNext(); kind != "presence" || !strings.Contains(data, `"from":"ada"`) {
 				t.Fatalf("bob's event %q: %s", kind, data)
@@ -111,15 +109,39 @@ func TestPresenceIsLimitedPerMemberAndDocument(t *testing.T) {
 	ada.expect(200, "POST", "/docs/user/updates", []byte("progress"))
 	ada.expect(204, "PUT", "/docs/"+deck+"/members/bob", []byte(`{"role":"write","keys":[]}`))
 
+	ada.expect(400, "POST", "/docs/"+deck+"/presence", nil)
+	ada.expect(413, "POST", "/docs/"+deck+"/presence", bytes.Repeat([]byte("x"), 4<<10+1))
 	for range 2 {
 		ada.expect(204, "POST", "/docs/"+deck+"/presence", []byte("here"))
 	}
-	status, body, header := ada.call("POST", "/docs/"+deck+"/presence", []byte("here"))
-	if wait, err := strconv.Atoi(header.Get("Retry-After")); status != 429 || err != nil || wait < 1 || wait > 31 {
-		t.Fatalf("over the limit: %d %q, Retry-After %q", status, body, header.Get("Retry-After"))
-	}
+	expectTooMany(t, ada, deck)
 	ada.expect(204, "POST", "/docs/user/presence", []byte("here"))
 	bob.expect(204, "POST", "/docs/"+deck+"/presence", []byte("here"))
+}
+
+func TestPresenceIsLimitedPerSender(t *testing.T) {
+	f := start(t, "", nil)
+	f.srv.presenceSenders = newLimiter(3)
+	f.addUser("ada", "password of ada")
+	f.addUser("bob", "password of bob")
+	ada, bob := f.signIn("ada", "password of ada"), f.signIn("bob", "password of bob")
+	ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("card"))
+	ada.expect(200, "POST", "/docs/user/updates", []byte("progress"))
+
+	ada.expect(404, "POST", "/docs/d-99999999-2222-4333-8444-555555555555/presence", []byte("here"))
+	ada.expect(204, "POST", "/docs/"+deck+"/presence", []byte("here"))
+	ada.expect(204, "POST", "/docs/user/presence", []byte("here"))
+	expectTooMany(t, ada, "user")
+	expectTooMany(t, ada, "d-99999999-2222-4333-8444-555555555555")
+	bob.expect(404, "POST", "/docs/"+deck+"/presence", []byte("here"))
+}
+
+func expectTooMany(t *testing.T, s *session, doc string) {
+	t.Helper()
+	status, body, header := s.call("POST", "/docs/"+doc+"/presence", []byte("here"))
+	if wait, err := strconv.Atoi(header.Get("Retry-After")); status != 429 || err != nil || wait < 1 || wait > 61 {
+		t.Fatalf("over the limit: %d %q, Retry-After %q", status, body, header.Get("Retry-After"))
+	}
 }
 
 func TestPresenceLeavesRoomForDocEvents(t *testing.T) {

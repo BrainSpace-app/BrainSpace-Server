@@ -242,15 +242,16 @@ paths:
       description: |
         The body is up to 4 KiB of bytes, encrypted by the app; the server does not store them. It passes them on as
         `event: presence` to the event streams of the document's other members, not to the caller's own devices. Any
-        member may send presence, readers too, up to 120 a minute (two a second) per document.
+        member may send presence, readers too, up to 120 a minute (two a second) per document and 600 a minute over all
+        documents. A request that is refused for its body does not count against the limit per document.
       requestBody: { content: { application/octet-stream: {} } }
       responses:
         "204": { description: Passed on to the streams that are open now. }
-        "400": { description: The body is empty. }
+        "400": { description: Not a document id, or the body is empty or could not be read. }
         "404": { $ref: "#/components/responses/NotFound" }
         "413": { description: Larger than 4 KiB. }
         "429":
-          description: Too many from this member for this document; `Retry-After` tells the seconds to wait.
+          description: Too many from this member for this document, or from this user over all documents; `Retry-After` tells the seconds to wait.
           headers: { Retry-After: { schema: { type: integer } } }
   /api/v1/docs/{doc}/media/query:
     parameters:
