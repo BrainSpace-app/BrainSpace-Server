@@ -15,10 +15,11 @@ import (
 // pruneEvery is how often the in-memory tables drop what no longer matters.
 const pruneEvery = time.Minute
 
-// limiter is a token bucket per client address: perMinute requests at once, then one every 60/perMinute seconds.
+// limiter is a token bucket per key: burst requests at once, then perMinute a minute.
 type limiter struct {
 	mu        sync.Mutex
 	perMinute float64
+	burst     float64
 	buckets   map[string]*bucket
 	pruned    time.Time
 	now       func() time.Time
@@ -30,11 +31,15 @@ type bucket struct {
 }
 
 func newLimiter(perMinute int) *limiter {
-	return &limiter{perMinute: float64(perMinute), buckets: map[string]*bucket{}, now: time.Now}
+	return &limiter{perMinute: float64(perMinute), burst: float64(perMinute), buckets: map[string]*bucket{}, now: time.Now}
+}
+
+func newHourlyLimiter(perHour int) *limiter {
+	return &limiter{perMinute: float64(perHour) / 60, burst: float64(perHour), buckets: map[string]*bucket{}, now: time.Now}
 }
 
 func (l *limiter) refill(b *bucket, now time.Time) {
-	b.tokens = min(l.perMinute, b.tokens+now.Sub(b.at).Minutes()*l.perMinute)
+	b.tokens = min(l.burst, b.tokens+now.Sub(b.at).Minutes()*l.perMinute)
 	b.at = now
 }
 
@@ -45,7 +50,7 @@ func (l *limiter) allow(address string) (bool, time.Duration) {
 	now := l.now()
 	if now.Sub(l.pruned) > pruneEvery {
 		for key, b := range l.buckets {
-			if l.refill(b, now); b.tokens >= l.perMinute {
+			if l.refill(b, now); b.tokens >= l.burst {
 				delete(l.buckets, key)
 			}
 		}
@@ -53,7 +58,7 @@ func (l *limiter) allow(address string) (bool, time.Duration) {
 	}
 	b, ok := l.buckets[address]
 	if !ok {
-		b = &bucket{tokens: l.perMinute, at: now}
+		b = &bucket{tokens: l.burst, at: now}
 		l.buckets[address] = b
 	}
 	l.refill(b, now)

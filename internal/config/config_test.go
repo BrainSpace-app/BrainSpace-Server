@@ -81,6 +81,8 @@ func TestRefused(t *testing.T) {
 		"a lifetime that is no number":     {"", map[string]string{"SESSION_MAX_DAYS": "-1"}, "SESSION_MAX_DAYS"},
 		"a rate that is no number":         {"", map[string]string{"RATE_LIMIT": "many"}, "RATE_LIMIT"},
 		"a proxy that is no address":       {"", map[string]string{"TRUSTED_PROXY": "10.0.0.1, proxy.local"}, "TRUSTED_PROXY"},
+		"invitations neither way":          {"", map[string]string{"INVITATIONS": "sometimes"}, "INVITATIONS"},
+		"an invitation limit below 0":      {"", map[string]string{"INVITE_LIMIT": "-1"}, "INVITE_LIMIT"},
 		"an allowed address, not a domain": {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, allowed_domains: [ada@example.org] }\n", nil, "allowed_domains"},
 		"a claim without a value":          {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, required_claim: { name: groups } }\n", nil, "required_claim"},
 		"broken yaml":                      {"auth: [", nil, "config.yaml"},
@@ -120,5 +122,16 @@ func TestTrustedProxies(t *testing.T) {
 	}
 	if strings.Join(got, " ") != "10.0.0.0/8 192.168.1.2/32 ::1/128" || c.RateLimit != 0 {
 		t.Fatalf("proxies %v, rate %d", got, c.RateLimit)
+	}
+}
+
+func TestInvitationSettings(t *testing.T) {
+	c, err := load(t, "", nil)
+	if err != nil || c.InvitationsRequired || c.InviteLimit != 30 {
+		t.Fatalf("defaults: %+v %v", c, err)
+	}
+	c, err = load(t, "", map[string]string{"INVITATIONS": "required", "INVITE_LIMIT": "0"})
+	if err != nil || !c.InvitationsRequired || c.InviteLimit != 0 {
+		t.Fatalf("set: %+v %v", c, err)
 	}
 }

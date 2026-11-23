@@ -122,8 +122,10 @@ paths:
                       it does not know. `share`: documents with several members, their keys and roles (`/keys`,
                       `/members`). `events`: `/api/v1/events` tells about new updates as they come. `snapshot-owner`:
                       only a document's owner writes its snapshot. `oidc-pkce`: sign-in through OpenID Connect
-                      providers uses PKCE.
-                    examples: [[share, events, snapshot-owner, oidc-pkce]]
+                      providers uses PKCE. `collab`: invitations (`?invite=1` on `PUT /members/{name}`,
+                      `/api/v1/invitations`), blocking other users (`/api/v1/users/me/blocked`), `state` in the member
+                      list, `keyVersion` with a user's key and `event: invitations` in the stream.
+                    examples: [[share, events, snapshot-owner, oidc-pkce, collab]]
                   maxUploadBytes: { type: integer }
                   auth:
                     type: object
@@ -173,14 +175,14 @@ paths:
       parameters:
         - { name: name, in: path, required: true, schema: { type: string } }
       responses:
-        "200": { description: The key, content: { application/json: { schema: { type: object, properties: { name: { type: string }, publicKey: { type: string } } } } } }
-        "404": { description: "There is no such user, the account is blocked, or it has not set up sync in an app yet, so there is no key. The three are not told apart." }
+        "200": { description: The key, content: { application/json: { schema: { type: object, properties: { name: { type: string }, publicKey: { type: string }, keyVersion: { type: integer, description: "With `collab`: counts up whenever the user's public key changes, so an app sees that a key it pinned was replaced." } } } } } }
+        "404": { description: "There is no such user, the account is blocked, it has not set up sync in an app yet, or it blocked the caller. These are not told apart." }
         "429": { $ref: "#/components/responses/TooManyLookups" }
   /api/v1/events:
     get:
       summary: Be told when a document changes (server-sent events)
       responses:
-        "200": { description: "A stream: `event: doc` with the document's id as data whenever a document of the user got an update, a member or a key.", content: { text/event-stream: {} } }
+        "200": { description: "A stream: `event: doc` with the document's id as data whenever a document of the user got an update, a member or a key. With `collab`, `event: invitations` (empty data) when the user's invitations changed: read `/api/v1/invitations` again.", content: { text/event-stream: {} } }
   /api/v1/docs:
     get:
       summary: The user's documents, their own and those shared with them
@@ -277,13 +279,20 @@ paths:
     get:
       summary: Who has the document
       responses:
-        "200": { description: The owner first, content: { application/json: { schema: { type: array, items: { type: object, properties: { name: { type: string }, role: { $ref: "#/components/schemas/Role" } } } } } } }
+        "200": { description: "The owner first, then members, then people invited who have not answered.", content: { application/json: { schema: { type: array, items: { type: object, properties: { name: { type: string }, role: { $ref: "#/components/schemas/Role" }, state: { enum: [member, invited], description: With `collab`. } } } } } } }
   /api/v1/docs/{doc}/members/{name}:
     parameters:
       - { $ref: "#/components/parameters/doc" }
       - { name: name, in: path, required: true, schema: { type: string } }
     put:
       summary: Share the document with a user, or change their role (owner only)
+      description: |
+        With `?invite=1` (feature `collab`), someone who is not a member yet is invited: they see the deck in
+        `/api/v1/invitations` and get neither its updates nor its keys until they accept. Without it the user becomes a
+        member at once, as apps without `collab` expect, unless the server is set up with `INVITATIONS=required`:
+        then every new member is invited. For a member, the request changes the role and adds keys either way.
+      parameters:
+        - { name: invite, in: query, required: false, schema: { enum: ["1"] } }
       requestBody:
         content:
           application/json:
@@ -293,14 +302,74 @@ paths:
                 role: { enum: [read, write] }
                 keys: { type: array, items: { $ref: "#/components/schemas/WrappedKey" }, description: The document's keys wrapped for that user. }
       responses:
-        "204": { description: Shared }
+        "202": { description: "Invited; the body is `{\"state\": \"invited\"}`.", content: { application/json: { schema: { type: object, properties: { state: { enum: [invited] } } } } } }
+        "204": { description: Shared, or the role changed }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { description: The document, or a user to share with (as for the user's key). }
         "409": { description: The user has a document of the same id already, e.g. their own copy of the deck. }
-        "429": { $ref: "#/components/responses/TooManyLookups" }
+        "429": { description: "Too many lookups (see TooManyLookups), or too many invitations this hour (`INVITE_LIMIT`). `Retry-After` says when to try again." }
     delete:
-      summary: End sharing with a user; a member can leave by naming themselves
+      summary: End sharing with a user, or take an invitation back; a member can leave by naming themselves
       responses:
         "204": { description: Ended }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/TooManyLookups" }
+  /api/v1/invitations:
+    get:
+      summary: The decks offered to the caller who has not answered yet (feature `collab`), oldest first
+      responses:
+        "200":
+          description: The invitations
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    doc: { type: string }
+                    owner: { type: string }
+                    role: { $ref: "#/components/schemas/Role" }
+                    invitedAt: { type: integer, description: Milliseconds since 1970. }
+  /api/v1/invitations/{owner}/{doc}/accept:
+    parameters:
+      - { name: owner, in: path, required: true, schema: { type: string } }
+      - { $ref: "#/components/parameters/doc" }
+    post:
+      summary: Accept an invitation; the caller becomes a member with the role offered
+      responses:
+        "204": { description: Accepted; the deck's updates and keys are the caller's to read now }
+        "404": { description: There is no such invitation }
+        "409": { description: "The caller has a document of the same id, e.g. an own copy of the deck; the invitation stays." }
+  /api/v1/invitations/{owner}/{doc}/decline:
+    parameters:
+      - { name: owner, in: path, required: true, schema: { type: string } }
+      - { $ref: "#/components/parameters/doc" }
+    post:
+      summary: Decline an invitation; the caller's copies of the deck's keys are removed
+      responses:
+        "204": { description: Declined }
+        "404": { description: There is no such invitation }
+  /api/v1/users/me/blocked:
+    get:
+      summary: The names the caller blocked (feature `collab`)
+      responses:
+        "200": { description: The names, content: { application/json: { schema: { type: array, items: { type: string } } } } }
+  /api/v1/users/me/blocked/{name}:
+    parameters:
+      - { name: name, in: path, required: true, schema: { type: string } }
+    put:
+      summary: Block a user
+      description: |
+        The blocked user gets the same 404 for the caller as for a name without an account: they cannot look up the
+        caller's key, invite them or share with them. Their open invitations to the caller are removed. Blocking a
+        name without an account answers 204 as well, so the answer does not tell which names have one.
+      responses:
+        "204": { description: Blocked }
+        "400": { description: The caller named themselves }
+        "429": { $ref: "#/components/responses/TooManyLookups" }
+    delete:
+      summary: Lift a block
+      responses:
+        "204": { description: Lifted, or there was none }
         "429": { $ref: "#/components/responses/TooManyLookups" }

@@ -81,6 +81,11 @@ type Config struct {
 	SessionLifetime time.Duration
 	// RateLimit is how many requests one address may send to the sign-in routes per minute; 0 for no limit.
 	RateLimit int
+	// InvitationsRequired makes sharing with someone always an invitation they accept; otherwise only apps that ask
+	// for one invite, and others share at once as before.
+	InvitationsRequired bool
+	// InviteLimit is how many invitations one account may send per hour; 0 for no limit.
+	InviteLimit int
 	// TrustedProxies are the reverse proxies whose X-Forwarded-For names the client's address.
 	TrustedProxies []netip.Prefix
 	Auth           Auth
@@ -163,6 +168,16 @@ func Load() (*Config, error) {
 	c.SessionLifetime = time.Duration(days) * 24 * time.Hour
 	if c.RateLimit, err = strconv.Atoi(env("RATE_LIMIT", "30")); err != nil || c.RateLimit < 0 {
 		return nil, fmt.Errorf("RATE_LIMIT must be a number of requests per minute, not %q", os.Getenv("RATE_LIMIT"))
+	}
+	switch v := env("INVITATIONS", "optional"); v {
+	case "optional":
+	case "required":
+		c.InvitationsRequired = true
+	default:
+		return nil, fmt.Errorf("INVITATIONS must be optional or required, not %q", v)
+	}
+	if c.InviteLimit, err = strconv.Atoi(env("INVITE_LIMIT", "30")); err != nil || c.InviteLimit < 0 {
+		return nil, fmt.Errorf("INVITE_LIMIT must be a number of invitations per hour, not %q", os.Getenv("INVITE_LIMIT"))
 	}
 	if c.TrustedProxies, err = prefixes(env("TRUSTED_PROXY", "")); err != nil {
 		return nil, err

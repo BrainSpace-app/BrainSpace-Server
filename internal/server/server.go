@@ -29,7 +29,7 @@ const APIVersion = 1
 
 // Features names the optional abilities of this server, which /api/v1/info lists. An app uses one only when the
 // server lists it; openapi.yaml says what each one means.
-var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce"}
+var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "collab"}
 
 // Server serves the sign-in pages and the API.
 type Server struct {
@@ -44,6 +44,8 @@ type Server struct {
 	limiter *limiter
 	// requests that name another user, by account; nil without a limit
 	lookups *limiter
+	// invitations sent, by account; nil without a limit
+	invites *limiter
 	// mail sends the links that confirm an address and reset a password; nil when the server has no SMTP host
 	mail Mailer
 	// when a mail of a kind last went to an address
@@ -56,6 +58,9 @@ func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Log
 	if cfg.RateLimit > 0 {
 		s.limiter = newLimiter(cfg.RateLimit)
 		s.lookups = newLimiter(cfg.RateLimit)
+	}
+	if cfg.InviteLimit > 0 {
+		s.invites = newHourlyLimiter(cfg.InviteLimit)
 	}
 	if cfg.Mail.Enabled() {
 		s.mail = smtpMailer{cfg: cfg.Mail}
@@ -111,6 +116,12 @@ func (s *Server) Handler() http.Handler {
 	api("GET /api/v1/docs/{doc}/members", s.getMembers)
 	api("PUT /api/v1/docs/{doc}/members/{name}", s.lookingUp(s.putMember))
 	api("DELETE /api/v1/docs/{doc}/members/{name}", s.lookingUp(s.deleteMember))
+	api("GET /api/v1/invitations", s.listInvitations)
+	api("POST /api/v1/invitations/{owner}/{doc}/accept", s.acceptInvitation)
+	api("POST /api/v1/invitations/{owner}/{doc}/decline", s.declineInvitation)
+	api("GET /api/v1/users/me/blocked", s.listBlocked)
+	api("PUT /api/v1/users/me/blocked/{name}", s.lookingUp(s.block))
+	api("DELETE /api/v1/users/me/blocked/{name}", s.lookingUp(s.unblock))
 	return s.secure(mux)
 }
 
@@ -209,16 +220,18 @@ type sessionKey struct{}
 
 type hub struct {
 	mu        sync.Mutex
-	listeners map[int64]map[chan string]bool
+	listeners map[int64]map[chan event]bool
 }
 
-func newHub() *hub { return &hub{listeners: map[int64]map[chan string]bool{}} }
+type event struct{ kind, data string }
 
-func (h *hub) listen(userID int64) (chan string, func()) {
-	ch := make(chan string, 16)
+func newHub() *hub { return &hub{listeners: map[int64]map[chan event]bool{}} }
+
+func (h *hub) listen(userID int64) (chan event, func()) {
+	ch := make(chan event, 16)
 	h.mu.Lock()
 	if h.listeners[userID] == nil {
-		h.listeners[userID] = map[chan string]bool{}
+		h.listeners[userID] = map[chan event]bool{}
 	}
 	h.listeners[userID][ch] = true
 	h.mu.Unlock()
@@ -230,13 +243,18 @@ func (h *hub) listen(userID int64) (chan string, func()) {
 }
 
 // tell tells the users' apps that the document changed. A listener that is behind misses nothing: it syncs anyway.
-func (h *hub) tell(userIDs []int64, docID string) {
+func (h *hub) tell(userIDs []int64, docID string) { h.send(userIDs, event{"doc", docID}) }
+
+// invited tells the user's apps that their invitations changed.
+func (h *hub) invited(userID int64) { h.send([]int64{userID}, event{"invitations", ""}) }
+
+func (h *hub) send(userIDs []int64, e event) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, id := range userIDs {
 		for ch := range h.listeners[id] {
 			select {
-			case ch <- docID:
+			case ch <- e:
 			default:
 			}
 		}
@@ -261,8 +279,8 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, user *store.User
 		select {
 		case <-r.Context().Done():
 			return
-		case doc := <-ch:
-			_, _ = io.WriteString(w, "event: doc\ndata: "+doc+"\n\n")
+		case e := <-ch:
+			_, _ = io.WriteString(w, "event: "+e.kind+"\ndata: "+e.data+"\n\n")
 		case <-ping.C:
 			_, _ = io.WriteString(w, ": ping\n\n")
 		}

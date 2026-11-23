@@ -4,6 +4,10 @@
 
 - The API no longer tells which user names have an account: one answer for unknown, blocked and not set up, and a
   limit per account on looking users up.
+- Invitations (feature `collab`): an app can offer a deck with `?invite=1`; the other person accepts or declines
+  it, and gets no updates or keys before accepting. `INVITATIONS=required` makes every new share an invitation,
+  `INVITE_LIMIT` limits them per hour. Users can block others, who then get the same answer as for an unknown name.
+  A user's key has a `keyVersion` that counts up when it changes.
 
 ## 0.1.0 (2026-11-21)
 

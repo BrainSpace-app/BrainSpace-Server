@@ -144,6 +144,15 @@ tries for that name from the same address wait, up to five minutes; the name sti
 same number limits how often a signed-in account may name other users per minute (looking up a user to share with,
 adding or removing a member), so the API cannot be used to list the names that have an account.
 
+`INVITE_LIMIT` (default 30, 0 for none) is how many invitations one account may send per hour.
+
+## Sharing and invitations
+
+Apps that know invitations offer a deck to someone instead of sharing it at once: the other person sees the
+invitation in their app and gets the deck's changes and keys only after accepting. Anyone can block a user, who then
+cannot find, invite or share with them. Older apps share at once. With `INVITATIONS=required` in `.env`, every new
+share becomes an invitation, also from older apps; set it once everyone uses an app that can accept invitations.
+
 ## Backup
 
 Back up the volume `data` (the database file `brainspace-sync.db` and the folder `media/`), and with Postgres the

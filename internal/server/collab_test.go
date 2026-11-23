@@ -1,0 +1,264 @@
+package server
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/BrainSpace-app/BrainSpace-Server/internal/config"
+)
+
+type people struct {
+	f                     *fixture
+	ada, bob, carol, dave *session
+}
+
+// collaborators are four accounts with keys; ada owns a deck with one update.
+func collaborators(t *testing.T, database string, change func(*config.Config)) people {
+	f := start(t, database, change)
+	p := people{f: f}
+	for _, name := range []string{"ada", "bob", "carol", "dave"} {
+		f.addUser(name, "password of "+name)
+		s := f.signIn(name, "password of "+name)
+		s.expect(204, "PUT", "/keys", []byte(`{"publicKey":"`+name+`-public"}`))
+		switch name {
+		case "ada":
+			p.ada = s
+		case "bob":
+			p.bob = s
+		case "carol":
+			p.carol = s
+		case "dave":
+			p.dave = s
+		}
+	}
+	p.ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("one"))
+	return p
+}
+
+func shareBody(role, keyID string) []byte {
+	return []byte(`{"role":"` + role + `","keys":[{"id":"` + keyID + `","wrapped":"` + base64.StdEncoding.EncodeToString([]byte("key for "+role)) + `"}]}`)
+}
+
+const keyID = "aaaaaaaaaaaaaaaa"
+
+func (p people) keysOf(name string) int {
+	p.f.t.Helper()
+	ctx := context.Background()
+	ada, _ := p.f.store.UserByName(ctx, "ada")
+	doc, err := p.f.store.Doc(ctx, ada.ID, deck)
+	if err != nil {
+		p.f.t.Fatal(err)
+	}
+	user, _ := p.f.store.UserByName(ctx, name)
+	keys, err := p.f.store.DocKeys(ctx, doc, user.ID)
+	if err != nil {
+		p.f.t.Fatal(err)
+	}
+	return len(keys)
+}
+
+func TestInvitations(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			p := collaborators(t, database, nil)
+			ada, bob := p.ada, p.bob
+
+			if got := string(ada.expect(202, "PUT", "/docs/"+deck+"/members/bob?invite=1", shareBody("write", keyID))); !strings.Contains(got, `"state":"invited"`) {
+				t.Fatalf("an invitation: %s", got)
+			}
+			if got := string(ada.expect(200, "GET", "/docs/"+deck+"/members", nil)); !strings.Contains(got, `{"name":"bob","role":"write","state":"invited"}`) {
+				t.Fatalf("members with an invitation: %s", got)
+			}
+
+			// before accepting, nothing of the deck reaches bob
+			bob.expect(404, "GET", "/docs/"+deck+"/updates", nil)
+			bob.expect(404, "GET", "/docs/"+deck+"/keys", nil)
+			if got := string(bob.expect(200, "GET", "/docs", nil)); strings.Contains(got, deck) {
+				t.Fatalf("bob's documents before accepting: %s", got)
+			}
+			var invitations []map[string]any
+			if err := json.Unmarshal(bob.expect(200, "GET", "/invitations", nil), &invitations); err != nil || len(invitations) != 1 ||
+				invitations[0]["doc"] != deck || invitations[0]["owner"] != "ada" || invitations[0]["role"] != "write" {
+				t.Fatalf("bob's invitations: %v %v", invitations, err)
+			}
+
+			bob.expect(404, "POST", "/invitations/carol/"+deck+"/accept", nil)
+			bob.expect(204, "POST", "/invitations/ada/"+deck+"/accept", nil)
+			if got := bob.updates(deck, 0); got[1] != "one" {
+				t.Fatalf("bob's updates after accepting: %v", got)
+			}
+			if got := string(bob.expect(200, "GET", "/docs/"+deck+"/keys", nil)); !strings.Contains(got, keyID) {
+				t.Fatalf("bob's keys after accepting: %s", got)
+			}
+			bob.expect(200, "POST", "/docs/"+deck+"/updates", []byte("two"))
+			if got := string(bob.expect(200, "GET", "/invitations", nil)); strings.TrimSpace(got) != "[]" {
+				t.Fatalf("bob's invitations after accepting: %s", got)
+			}
+			bob.expect(404, "POST", "/invitations/ada/"+deck+"/accept", nil)
+			// a role change for a member needs no new invitation
+			ada.expect(204, "PUT", "/docs/"+deck+"/members/bob?invite=1", shareBody("read", keyID))
+			if got := string(ada.expect(200, "GET", "/docs/"+deck+"/members", nil)); !strings.Contains(got, `{"name":"bob","role":"read","state":"member"}`) {
+				t.Fatalf("members after the role change: %s", got)
+			}
+		})
+	}
+}
+
+func TestDecliningAndTakingBack(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			p := collaborators(t, database, nil)
+			ada, bob, carol := p.ada, p.bob, p.carol
+
+			ada.expect(202, "PUT", "/docs/"+deck+"/members/bob?invite=1", shareBody("read", keyID))
+			if n := p.keysOf("bob"); n != 1 {
+				t.Fatalf("bob's keys while invited: %d", n)
+			}
+			bob.expect(204, "POST", "/invitations/ada/"+deck+"/decline", nil)
+			bob.expect(404, "POST", "/invitations/ada/"+deck+"/accept", nil)
+			if n := p.keysOf("bob"); n != 0 {
+				t.Fatalf("bob's keys after declining: %d", n)
+			}
+
+			ada.expect(202, "PUT", "/docs/"+deck+"/members/carol?invite=1", shareBody("read", keyID))
+			ada.expect(204, "DELETE", "/docs/"+deck+"/members/carol", nil)
+			carol.expect(404, "POST", "/invitations/ada/"+deck+"/accept", nil)
+			if n := p.keysOf("carol"); n != 0 {
+				t.Fatalf("carol's keys after the invitation was taken back: %d", n)
+			}
+			if got := string(ada.expect(200, "GET", "/docs/"+deck+"/members", nil)); strings.Contains(got, "bob") || strings.Contains(got, "carol") {
+				t.Fatalf("members: %s", got)
+			}
+
+			// a new key for the deck reaches someone invited, who gets it on accepting
+			ada.expect(202, "PUT", "/docs/"+deck+"/members/carol?invite=1", shareBody("read", keyID))
+			newKey, _ := json.Marshal(map[string]string{"ada": base64.StdEncoding.EncodeToString([]byte("k2")), "carol": base64.StdEncoding.EncodeToString([]byte("k2"))})
+			ada.expect(204, "PUT", "/docs/"+deck+"/keys/bbbbbbbbbbbbbbbb", newKey)
+			carol.expect(204, "POST", "/invitations/ada/"+deck+"/accept", nil)
+			if n := p.keysOf("carol"); n != 2 {
+				t.Fatalf("carol's keys: %d", n)
+			}
+
+			// an own deck of the same id stops accepting, and the invitation stays
+			p.dave.expect(200, "POST", "/docs/"+deck+"/updates", []byte("dave's own"))
+			ada.expect(202, "PUT", "/docs/"+deck+"/members/dave?invite=1", shareBody("read", keyID))
+			p.dave.expect(409, "POST", "/invitations/ada/"+deck+"/accept", nil)
+			if got := string(p.dave.expect(200, "GET", "/invitations", nil)); !strings.Contains(got, deck) {
+				t.Fatalf("dave's invitations after the conflict: %s", got)
+			}
+		})
+	}
+}
+
+func TestBlocking(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			p := collaborators(t, database, nil)
+			ada, bob := p.ada, p.bob
+
+			ada.expect(202, "PUT", "/docs/"+deck+"/members/bob?invite=1", shareBody("read", keyID))
+			bob.expect(204, "PUT", "/users/me/blocked/Ada", nil)
+			if got := string(bob.expect(200, "GET", "/invitations", nil)); strings.TrimSpace(got) != "[]" {
+				t.Fatalf("bob's invitations after blocking ada: %s", got)
+			}
+			if n := p.keysOf("bob"); n != 0 {
+				t.Fatalf("bob's keys after blocking ada: %d", n)
+			}
+			unknown := string(ada.expect(404, "GET", "/users/nobody/key", nil))
+			if got := string(ada.expect(404, "GET", "/users/bob/key", nil)); got != unknown {
+				t.Fatalf("a blocking user looks other than an unknown one: %s, %s", got, unknown)
+			}
+			if got := string(ada.expect(404, "PUT", "/docs/"+deck+"/members/bob?invite=1", shareBody("read", keyID))); got != unknown {
+				t.Fatalf("inviting a blocking user: %s", got)
+			}
+			ada.expect(404, "PUT", "/docs/"+deck+"/members/bob", shareBody("read", keyID))
+			// the block goes one way only
+			bob.expect(200, "GET", "/users/ada/key", nil)
+
+			bob.expect(204, "PUT", "/users/me/blocked/nobody", nil)
+			bob.expect(400, "PUT", "/users/me/blocked/bob", nil)
+			if got := string(bob.expect(200, "GET", "/users/me/blocked", nil)); strings.TrimSpace(got) != `["ada"]` {
+				t.Fatalf("bob's blocks: %s", got)
+			}
+			bob.expect(204, "DELETE", "/users/me/blocked/ada", nil)
+			bob.expect(204, "DELETE", "/users/me/blocked/nobody", nil)
+			ada.expect(200, "GET", "/users/bob/key", nil)
+			ada.expect(202, "PUT", "/docs/"+deck+"/members/bob?invite=1", shareBody("read", keyID))
+		})
+	}
+}
+
+func TestInvitationLimit(t *testing.T) {
+	p := collaborators(t, "", func(c *config.Config) { c.InviteLimit = 2 })
+	p.ada.expect(202, "PUT", "/docs/"+deck+"/members/bob?invite=1", shareBody("read", keyID))
+	p.ada.expect(202, "PUT", "/docs/"+deck+"/members/carol?invite=1", shareBody("read", keyID))
+	status, _, headers := p.ada.call("PUT", "/docs/"+deck+"/members/dave?invite=1", shareBody("read", keyID))
+	if status != 429 || headers.Get("Retry-After") == "" {
+		t.Fatalf("one invitation too many: %d %v", status, headers)
+	}
+	const bobsDeck = "d-99999999-2222-4333-8444-555555555555"
+	p.bob.expect(200, "POST", "/docs/"+bobsDeck+"/updates", []byte("bob's"))
+	p.bob.expect(202, "PUT", "/docs/"+bobsDeck+"/members/dave?invite=1", shareBody("read", keyID))
+}
+
+func TestAppsThatDoNotInvite(t *testing.T) {
+	p := collaborators(t, "", nil)
+	p.ada.expect(204, "PUT", "/docs/"+deck+"/members/bob", shareBody("read", keyID))
+	p.bob.expect(200, "GET", "/docs/"+deck+"/updates", nil)
+
+	required := collaborators(t, "", func(c *config.Config) { c.InvitationsRequired = true })
+	required.ada.expect(202, "PUT", "/docs/"+deck+"/members/bob", shareBody("read", keyID))
+	required.bob.expect(404, "GET", "/docs/"+deck+"/updates", nil)
+	required.bob.expect(204, "POST", "/invitations/ada/"+deck+"/accept", nil)
+	required.ada.expect(204, "PUT", "/docs/"+deck+"/members/bob", shareBody("write", keyID))
+}
+
+func TestKeyVersion(t *testing.T) {
+	p := collaborators(t, "", nil)
+	version := func() int64 {
+		var key struct {
+			KeyVersion int64 `json:"keyVersion"`
+		}
+		_ = json.Unmarshal(p.ada.expect(200, "GET", "/users/bob/key", nil), &key)
+		return key.KeyVersion
+	}
+	if v := version(); v != 1 {
+		t.Fatalf("the first key's version: %d", v)
+	}
+	_, _, headers := p.bob.call("PUT", "/keys", []byte(`{"publicKey":"bob-public","vault":"rewrapped"}`), "If-Match", `"`+hashToken(`{"publicKey":"bob-public"}`)+`"`)
+	if v := version(); v != 1 {
+		t.Fatalf("the version after storing the same key: %d", v)
+	}
+	p.bob.expect(204, "PUT", "/keys", []byte(`{"publicKey":"bob-new"}`), "If-Match", headers.Get("ETag"))
+	if v := version(); v != 2 {
+		t.Fatalf("the version after a new key: %d", v)
+	}
+}
+
+func TestInviteeIsTold(t *testing.T) {
+	p := collaborators(t, "", nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", p.f.server.URL+"/api/v1/events", nil)
+	req.Header.Set("Authorization", "Bearer "+p.bob.access)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	buffer := make([]byte, 256)
+	_, _ = res.Body.Read(buffer)
+	p.ada.expect(202, "PUT", "/docs/"+deck+"/members/bob?invite=1", shareBody("read", keyID))
+	if n, _ := res.Body.Read(buffer); string(buffer[:n]) != "event: invitations\ndata: \n\n" {
+		t.Fatalf("event: %q", buffer[:n])
+	}
+	p.bob.expect(204, "POST", "/invitations/ada/"+deck+"/accept", nil)
+	if n, _ := res.Body.Read(buffer); !strings.HasPrefix(string(buffer[:n]), "event: doc\ndata: "+deck+"\n\n") {
+		t.Fatalf("event after accepting: %q", buffer[:n])
+	}
+}
