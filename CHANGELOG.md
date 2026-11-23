@@ -76,7 +76,8 @@
 - A refresh at the moment of a password change no longer keeps its new tokens, and a sign-in whose code was not
   exchanged yet ends with the change.
 - `GET /api/v1/sessions` names a sign-in on the account page "Account page" instead of leaving it unnamed.
-- A failed image upload no longer removes the file of a parallel upload of the same image.
+- A failed image upload no longer removes the file of a parallel upload of the same image, or the folder another
+  image is about to be written to, and a late second upload of an image no longer replaces the stored one.
 
 ## 0.1.0 (2026-11-21)
 
