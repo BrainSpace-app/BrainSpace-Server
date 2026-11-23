@@ -280,6 +280,9 @@ ALTER TABLE tokens ADD COLUMN provider TEXT NOT NULL DEFAULT '';
 ALTER TABLE tokens ADD COLUMN id_token TEXT NOT NULL DEFAULT '';
 -- the new address a link confirms
 ALTER TABLE mail_tokens ADD COLUMN email TEXT NOT NULL DEFAULT '';
+`, `
+-- the account the app asked to sign in, to fill in and to pass to the provider
+ALTER TABLE auth_requests ADD COLUMN login_hint TEXT NOT NULL DEFAULT '';
 `}
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -762,7 +765,9 @@ type AuthRequest struct {
 	Nonce       string
 	// ProviderVerifier is the PKCE verifier of the request to the provider.
 	ProviderVerifier string
-	UserID           int64
+	// LoginHint is the account the app asked to sign in, or empty.
+	LoginHint string
+	UserID    int64
 	// ForAccount tells that the sign-in is for the account page in the browser, not for an app.
 	ForAccount bool
 }
@@ -774,17 +779,17 @@ func (s *Store) CreateAuthRequest(ctx context.Context, r AuthRequest, ttl time.D
 	if r.ForAccount {
 		forAccount = 1
 	}
-	_, err := s.exec(ctx, s.db, `INSERT INTO auth_requests (id, client_id, redirect_uri, challenge, state, for_account, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		r.ID, r.ClientID, r.RedirectURI, r.Challenge, r.State, forAccount, time.Now().Add(ttl).UnixMilli())
+	_, err := s.exec(ctx, s.db, `INSERT INTO auth_requests (id, client_id, redirect_uri, challenge, state, login_hint, for_account, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.ClientID, r.RedirectURI, r.Challenge, r.State, r.LoginHint, forAccount, time.Now().Add(ttl).UnixMilli())
 	return err
 }
 
-const authColumns = `id, client_id, redirect_uri, challenge, state, provider, nonce, provider_verifier, COALESCE(user_id, 0), for_account`
+const authColumns = `id, client_id, redirect_uri, challenge, state, provider, nonce, provider_verifier, login_hint, COALESCE(user_id, 0), for_account`
 
 func scanAuth(row *sql.Row) (*AuthRequest, error) {
 	var r AuthRequest
 	var forAccount int
-	if err := row.Scan(&r.ID, &r.ClientID, &r.RedirectURI, &r.Challenge, &r.State, &r.Provider, &r.Nonce, &r.ProviderVerifier, &r.UserID, &forAccount); err != nil {
+	if err := row.Scan(&r.ID, &r.ClientID, &r.RedirectURI, &r.Challenge, &r.State, &r.Provider, &r.Nonce, &r.ProviderVerifier, &r.LoginHint, &r.UserID, &forAccount); err != nil {
 		return nil, notFound(err)
 	}
 	r.ForAccount = forAccount != 0
@@ -803,10 +808,11 @@ func (s *Store) SetAuthProvider(ctx context.Context, id, provider, nonce, verifi
 	return err
 }
 
-// CompleteAuthRequest notes who signed in and the code (hashed) the app will exchange.
-func (s *Store) CompleteAuthRequest(ctx context.Context, id string, userID int64, codeHash string, ttl time.Duration) error {
-	n, err := s.exec(ctx, s.db, `UPDATE auth_requests SET user_id = ?, code_hash = ?, expires_at = ? WHERE id = ? AND code_hash = ''`,
-		userID, codeHash, time.Now().Add(ttl).UnixMilli(), id)
+// CompleteAuthRequest notes who signed in, through which provider (empty for a password), and the code (hashed)
+// the app will exchange.
+func (s *Store) CompleteAuthRequest(ctx context.Context, id string, userID int64, provider, codeHash string, ttl time.Duration) error {
+	n, err := s.exec(ctx, s.db, `UPDATE auth_requests SET user_id = ?, provider = ?, code_hash = ?, expires_at = ? WHERE id = ? AND code_hash = ''`,
+		userID, provider, codeHash, time.Now().Add(ttl).UnixMilli(), id)
 	if err == nil && n == 0 {
 		return ErrNotFound
 	}

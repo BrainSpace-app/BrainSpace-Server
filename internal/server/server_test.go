@@ -174,10 +174,19 @@ type session struct {
 // authorize opens the sign-in page as the app does; it returns the window, the page and the PKCE verifier.
 func (f *fixture) authorize() (*http.Client, string, string) {
 	f.t.Helper()
+	return f.authorizeWith(nil)
+}
+
+// authorizeWith is authorize with more parameters for /authorize.
+func (f *fixture) authorizeWith(extra url.Values) (*http.Client, string, string) {
+	f.t.Helper()
 	verifier := randomToken()
 	sum := sha256.Sum256([]byte(verifier))
 	query := url.Values{"client_id": {"brainspace"}, "response_type": {"code"}, "redirect_uri": {redirectURI}, "state": {"xyz"},
 		"code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "code_challenge_method": {"S256"}}
+	for name, values := range extra {
+		query[name] = values
+	}
 	window := browser()
 	res, err := window.Get(f.server.URL + "/authorize?" + query.Encode())
 	if err != nil {
@@ -439,8 +448,9 @@ type issuer struct {
 	extra map[string]any
 	nonce string
 	// the PKCE challenge of the last sign-in
-	challenge string
-	down      atomic.Bool
+	challenge         string
+	prompt, loginHint string
+	down              atomic.Bool
 }
 
 func newIssuer(t *testing.T) *issuer {
@@ -463,6 +473,7 @@ func newIssuer(t *testing.T) *issuer {
 	mux.HandleFunc("/auth", func(w http.ResponseWriter, r *http.Request) {
 		i.nonce = r.URL.Query().Get("nonce")
 		i.challenge = r.URL.Query().Get("code_challenge")
+		i.prompt, i.loginHint = r.URL.Query().Get("prompt"), r.URL.Query().Get("login_hint")
 		if r.URL.Query().Get("code_challenge_method") != "S256" {
 			i.challenge = ""
 		}

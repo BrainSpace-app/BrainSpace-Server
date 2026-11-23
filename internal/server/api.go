@@ -33,10 +33,12 @@ func (s *Server) info(w http.ResponseWriter, _ *http.Request) {
 	type provider struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
+		// Available is false while the provider could not be looked up; signing in through it is tried again then.
+		Available bool `json:"available"`
 	}
 	providers := []provider{}
 	for _, p := range s.cfg.Auth.OIDC.Providers {
-		providers = append(providers, provider{ID: p.ID, Name: p.Name})
+		providers = append(providers, provider{ID: p.ID, Name: p.Name, Available: s.oidc[p.ID].available()})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"name":     "brainspace-sync",

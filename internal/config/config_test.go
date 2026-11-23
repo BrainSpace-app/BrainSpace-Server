@@ -150,6 +150,30 @@ func TestClients(t *testing.T) {
 	}
 }
 
+func TestProviderSessionAndPrompt(t *testing.T) {
+	c, err := load(t, `
+auth:
+  oidc:
+    enabled: true
+    providers:
+      - { id: one, issuer: https://one.example, client_id: a, session_days: 7 }
+      - { id: two, issuer: https://two.example, client_id: b, prompt: "login consent" }
+      - { id: three, issuer: https://three.example, client_id: c, prompt: "" }
+`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := c.Auth.OIDC.Providers
+	if p[0].SessionDays != 7 || p[0].PromptValue() != "select_account" || p[1].PromptValue() != "login consent" || p[2].PromptValue() != "" {
+		t.Fatalf("providers: %+v", p)
+	}
+	for _, bad := range []string{"session_days: -1", `prompt: "always"`, `prompt: "none"`, `prompt: "none login"`} {
+		if _, err := load(t, "auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: one, issuer: https://one.example, client_id: a, "+bad+" }\n", nil); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}
+
 func TestCORSOrigins(t *testing.T) {
 	c, err := load(t, "", map[string]string{"CORS_ORIGINS": "https://App.example.org:443/, capacitor://localhost"})
 	if err != nil {

@@ -35,6 +35,21 @@ type OIDCProvider struct {
 	AllowedDomains []string `yaml:"allowed_domains"`
 	// RequiredClaim, when set, lets only people whose identity token has the claim with the value sign in.
 	RequiredClaim *Claim `yaml:"required_claim"`
+	// SessionDays, when set, ends a sign-in through the provider after that many days, however often the app renews
+	// it: then the person signs in at the provider again, which applies its decisions (a removed account, a lost
+	// group). Shorter than SESSION_MAX_DAYS to take effect.
+	SessionDays int `yaml:"session_days"`
+	// Prompt is sent to the provider as prompt; nil for select_account, so a person with several accounts there
+	// picks one instead of being signed in with the last.
+	Prompt *string `yaml:"prompt"`
+}
+
+// PromptValue is the prompt to send to the provider, or empty for none.
+func (p OIDCProvider) PromptValue() string {
+	if p.Prompt == nil {
+		return "select_account"
+	}
+	return *p.Prompt
 }
 
 // Claim is a claim of an identity token and the value it must have; for a list (like groups), one of its items.
@@ -281,6 +296,19 @@ func (c *Config) validate() error {
 		}
 		if c := p.RequiredClaim; c != nil && (c.Name == "" || c.Value == "") {
 			return fmt.Errorf("auth.oidc.providers[%s]: required_claim needs a name and a value", p.ID)
+		}
+		if p.SessionDays < 0 {
+			return fmt.Errorf("auth.oidc.providers[%s]: session_days must be a number of days", p.ID)
+		}
+		values := strings.Fields(p.PromptValue())
+		for _, value := range values {
+			switch value {
+			case "login", "consent", "select_account":
+			case "none":
+				return fmt.Errorf("auth.oidc.providers[%s]: prompt none would fail every sign-in of someone not signed in at the provider", p.ID)
+			default:
+				return fmt.Errorf("auth.oidc.providers[%s]: prompt may hold login, consent and select_account, not %q", p.ID, value)
+			}
 		}
 	}
 	if err := c.validateClients(); err != nil {

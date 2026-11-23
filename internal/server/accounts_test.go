@@ -453,3 +453,162 @@ func TestSignInsAndSharingAreLogged(t *testing.T) {
 		}
 	}
 }
+
+func TestSignInsFollowTheProvider(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			idp := newIssuer(t)
+			f := start(t, database, withProvider(idp, func(p *config.OIDCProvider) { p.SessionDays = 2 }))
+			ctx := context.Background()
+
+			res, verifier := f.throughProvider("idp")
+			f.exchange(res, verifier)
+			res.Body.Close()
+			if idp.prompt != "select_account" {
+				t.Fatalf("prompt sent to the provider: %q", idp.prompt)
+			}
+			soon, later := time.Now().AddDate(0, 0, 2), time.Now().AddDate(0, 0, 2).Add(time.Minute)
+			if n, err := f.store.Exec(ctx, `UPDATE tokens SET kind = kind WHERE session_ends BETWEEN ? AND ?`, soon.Add(-time.Minute).UnixMilli(), later.UnixMilli()); err != nil || n != 2 {
+				t.Fatalf("tokens that end with the provider's session_days: %d %v", n, err)
+			}
+
+			idp.email = "grace@new.example.org"
+			res, verifier = f.throughProvider("idp")
+			f.exchange(res, verifier)
+			res.Body.Close()
+			grace, err := f.store.UserByName(ctx, "grace")
+			if err != nil || grace.Email != "grace@new.example.org" || !grace.EmailVerified {
+				t.Fatalf("grace after her address changed: %+v %v", grace, err)
+			}
+			other, err := f.store.CreateUser(ctx, "other", "", HashPassword("other's password"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.store.SetEmail(ctx, other.ID, "taken@example.org", true); err != nil {
+				t.Fatal(err)
+			}
+			idp.email = "taken@example.org"
+			res, verifier = f.throughProvider("idp")
+			f.exchange(res, verifier)
+			res.Body.Close()
+			if grace, _ = f.store.UserByName(ctx, "grace"); grace.Email != "grace@new.example.org" {
+				t.Fatalf("grace took another account's address: %s", grace.Email)
+			}
+			idp.email, idp.verified = "unverified@example.org", false
+			res, verifier = f.throughProvider("idp")
+			f.exchange(res, verifier)
+			res.Body.Close()
+			if grace, _ = f.store.UserByName(ctx, "grace"); grace.Email != "grace@new.example.org" {
+				t.Fatalf("grace's address after an unverified one: %s", grace.Email)
+			}
+		})
+	}
+}
+
+func TestTheAppNamesTheAccountToSignIn(t *testing.T) {
+	idp := newIssuer(t)
+	none := ""
+	f := start(t, "", withProvider(idp, func(p *config.OIDCProvider) { p.Prompt = &none }))
+	window, page, _ := f.authorizeWith(url.Values{"login_hint": {"grace@example.org"}})
+	if !strings.Contains(page, `value="grace@example.org"`) {
+		t.Fatal("the sign-in page does not fill in the account the app asked for")
+	}
+	if _, page := get(t, window, f.server.URL+"/login"); !strings.Contains(page, `value="grace@example.org"`) {
+		t.Fatal("the sign-in page shown again lost the account")
+	}
+	res, err := window.Get(f.server.URL + "/oidc/idp/start")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if idp.loginHint != "grace@example.org" || idp.prompt != "" {
+		t.Fatalf("sent to the provider: login_hint %q, prompt %q", idp.loginHint, idp.prompt)
+	}
+}
+
+func TestInfoTellsWhichProvidersCanBeReached(t *testing.T) {
+	idp := newIssuer(t)
+	idp.down.Store(true)
+	f := start(t, "", withProvider(idp, nil))
+	if info := string(mustGet(t, f.server.URL+"/api/v1/info")); !strings.Contains(info, `"id":"idp","name":"Company","available":false`) {
+		t.Fatalf("info while the provider is down: %s", info)
+	}
+	idp.down.Store(false)
+	provider := f.srv.oidc["idp"]
+	provider.mu.Lock()
+	provider.retry = 0
+	provider.mu.Unlock()
+	for range 100 {
+		if strings.Contains(string(mustGet(t, f.server.URL+"/api/v1/info")), `"available":true`) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("the provider stays unavailable once it is back")
+}
+
+func TestALoginHintThatIsNoTextIsIgnored(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			for _, hint := range []string{"\xff\xfe", "ada\x7f", strings.Repeat("a", 255)} {
+				_, page, _ := f.authorizeWith(url.Values{"login_hint": {hint}})
+				if !strings.Contains(page, `name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus value=""`) {
+					t.Errorf("the hint %q was filled in", hint)
+				}
+			}
+		})
+	}
+}
+
+func TestABlockedAccountKeepsItsAddress(t *testing.T) {
+	idp := newIssuer(t)
+	f := start(t, "", withProvider(idp, nil))
+	ctx := context.Background()
+	res, verifier := f.throughProvider("idp")
+	f.exchange(res, verifier)
+	res.Body.Close()
+	grace, _ := f.store.UserByName(ctx, "grace")
+	if err := f.store.SetDisabled(ctx, grace.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	idp.email = "grace@new.example.org"
+	res, _ = f.throughProvider("idp")
+	res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("a blocked account signing in: %d", res.StatusCode)
+	}
+	if grace, _ = f.store.UserByName(ctx, "grace"); grace.Email != "grace@example.org" {
+		t.Fatalf("the blocked account's address: %s", grace.Email)
+	}
+}
+
+func TestAnAccountMadeThroughAProviderGetsNoResetLink(t *testing.T) {
+	idp := newIssuer(t)
+	f := start(t, "", withProvider(idp, nil))
+	box := f.withMail()
+	res, verifier := f.throughProvider("idp")
+	f.exchange(res, verifier)
+	res.Body.Close()
+	if status, _, _ := post(t, browser(), f.server.URL+"/forgot", url.Values{"email": {"grace@example.org"}}); status != 200 {
+		t.Fatalf("forgot: %d", status)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if box.count() != 0 {
+		t.Fatal("a reset link went to an account without a password")
+	}
+}
+
+func TestAUserNameIsNotSentToTheProvider(t *testing.T) {
+	idp := newIssuer(t)
+	f := start(t, "", withProvider(idp, nil))
+	window, _, _ := f.authorizeWith(url.Values{"login_hint": {"grace"}})
+	res, err := window.Get(f.server.URL + "/oidc/idp/start")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if idp.loginHint != "" {
+		t.Fatalf("login_hint sent to the provider: %q", idp.loginHint)
+	}
+}
