@@ -216,6 +216,12 @@ var pages = template.Must(template.New("pages").Parse(`
 <p class="muted small">If you did not start this in BrainSpace yourself, close this window.</p>
 {{template "foot" .}}{{end}}
 
+{{define "linkContinue"}}{{template "head" .}}
+<h1>Link {{.Name}}</h1>
+<p class="muted small host">It is you. Now sign in to the {{.Name}} account to link.</p>
+<div class="providers"><a class="button primary" href="{{.Continue}}">Continue with {{.Name}}</a></div>
+{{template "foot" .}}{{end}}
+
 {{define "linkPassword"}}{{template "head" .}}
 <h1>Set a password</h1>
 <p class="muted small host">for {{.Name}} on {{.Host}}</p>
@@ -292,6 +298,8 @@ type pageData struct {
 	// PasswordProof and LinkProviders are the ways a link window can show that it is the account's owner.
 	PasswordProof bool
 	LinkProviders []config.OIDCProvider
+	// Continue is where a link window goes on to once it has shown to be the account's owner.
+	Continue string
 }
 
 func (s *Server) page(w http.ResponseWriter, status int, name string, data pageData) {
@@ -422,7 +430,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 // loginHint is the account an app asks to sign in (an email address or a user name), when it is a plausible one.
 func loginHint(hint string) string {
 	hint = strings.TrimSpace(hint)
-	if len(hint) > 254 || !utf8.ValidString(hint) || strings.ContainsFunc(hint, unicode.IsControl) {
+	if utf8.RuneCountInString(hint) > 254 || !utf8.ValidString(hint) || strings.ContainsFunc(hint, unicode.IsControl) {
 		return ""
 	}
 	return hint
@@ -720,43 +728,44 @@ func (s *Server) reset(w http.ResponseWriter, r *http.Request) {
 type oidcProvider struct {
 	config    config.OIDCProvider
 	publicURL string
+	retry     time.Duration
 
-	// mu is held while the provider is looked up; ready is read without it, so nothing waits for a slow provider
 	mu       sync.Mutex
+	ready    atomic.Bool
 	oauth    oauth2.Config
 	verifier *oidc.IDTokenVerifier
-	ready    atomic.Bool
 	failedAt time.Time
+	lastErr  error
 	retrying atomic.Bool
 }
 
-// oidcRetry is how long a provider that could not be looked up is left alone before the next try.
-var oidcRetry = func() *atomic.Int64 {
-	var d atomic.Int64
-	d.Store(int64(30 * time.Second))
-	return &d
-}()
+const oidcRetry = 30 * time.Second
 
-// oidcClient is the HTTP client for the providers; the keys of their tokens are fetched with it later too.
+// oidcClient also fetches the keys of the providers' tokens later, so it must not be bound to a request.
 var oidcClient = &http.Client{Timeout: 10 * time.Second}
 
-// discover looks the provider up the first time it is needed, and after a failure again once oidcRetry has passed,
+var errLookingUp = errors.New("the provider is being looked up")
+
+// discover looks the provider up the first time it is needed, and after a failure again once retry has passed,
 // so a provider that is down neither stops the server from starting nor is asked on every request.
-func (p *oidcProvider) discover() error {
+// A request that finds a lookup running does not wait for it.
+func (p *oidcProvider) discover(ctx context.Context) error {
 	if p.ready.Load() {
 		return nil
 	}
-	p.mu.Lock()
+	if !p.mu.TryLock() {
+		return errLookingUp
+	}
 	defer p.mu.Unlock()
 	if p.ready.Load() {
 		return nil
 	}
-	if time.Since(p.failedAt) < time.Duration(oidcRetry.Load()) {
-		return errors.New("the provider could not be reached a moment ago")
+	if p.lastErr != nil && time.Since(p.failedAt) < p.retry {
+		return fmt.Errorf("not tried again yet: %w", p.lastErr)
 	}
-	provider, err := oidc.NewProvider(oidc.ClientContext(context.Background(), oidcClient), p.config.Issuer)
+	provider, err := oidc.NewProvider(oidc.ClientContext(ctx, oidcClient), p.config.Issuer)
 	if err != nil {
-		p.failedAt = time.Now()
+		p.failedAt, p.lastErr = time.Now(), err
 		return err
 	}
 	p.oauth = oauth2.Config{
@@ -764,6 +773,7 @@ func (p *oidcProvider) discover() error {
 		RedirectURL: p.publicURL + "/oidc/" + p.config.ID + "/callback",
 	}
 	p.verifier = provider.Verifier(&oidc.Config{ClientID: p.config.ClientID})
+	p.lastErr = nil
 	p.ready.Store(true)
 	return nil
 }
@@ -777,22 +787,44 @@ func (p *oidcProvider) available() bool {
 	if p.retrying.CompareAndSwap(false, true) {
 		go func() {
 			defer p.retrying.Store(false)
-			_ = p.discover()
+			_ = p.discover(context.Background())
 		}()
 	}
 	return false
 }
 
-// setupOIDC looks the providers up once; one that cannot be reached is tried again when someone signs in with it.
-func (s *Server) setupOIDC() {
-	s.oidc = map[string]*oidcProvider{}
-	for _, p := range s.cfg.Auth.OIDC.Providers {
-		provider := &oidcProvider{config: p, publicURL: s.cfg.PublicURL}
-		if err := provider.discover(); err != nil {
-			s.log.Warn("OIDC provider cannot be reached; signing in through it is tried again later", "provider", p.ID, "error", err)
-		}
-		s.oidc[p.ID] = provider
+// unreachable tells a provider that is down, which is tried again later, from one that is set up wrong.
+func unreachable(err error) bool {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) || errors.Is(err, context.DeadlineExceeded) {
+		return true
 	}
+	status, _, _ := strings.Cut(err.Error(), " ")
+	return len(status) == 3 && status[0] == '5'
+}
+
+// setupOIDC looks the providers up at the same time. One that cannot be reached is tried again when someone
+// signs in with it; one that answers but is set up wrong stops the start.
+func (s *Server) setupOIDC(ctx context.Context) error {
+	s.oidc = map[string]*oidcProvider{}
+	errs := make([]error, len(s.cfg.Auth.OIDC.Providers))
+	var wg sync.WaitGroup
+	for i, p := range s.cfg.Auth.OIDC.Providers {
+		provider := &oidcProvider{config: p, publicURL: s.cfg.PublicURL, retry: oidcRetry}
+		s.oidc[p.ID] = provider
+		wg.Go(func() {
+			err := provider.discover(ctx)
+			switch {
+			case err == nil:
+			case unreachable(err):
+				s.log.Warn("OIDC provider cannot be reached; signing in through it is tried again later", "provider", p.ID, "error", err)
+			default:
+				errs[i] = fmt.Errorf("OIDC provider %s: %w", p.ID, err)
+			}
+		})
+	}
+	wg.Wait()
+	return errors.Join(errs...)
 }
 
 // readyProvider finds the provider named in the path, looked up; it answers itself when that is not possible.
@@ -802,7 +834,7 @@ func (s *Server) readyProvider(w http.ResponseWriter, r *http.Request) *oidcProv
 		s.expired(w)
 		return nil
 	}
-	if err := provider.discover(); err != nil {
+	if err := provider.discover(context.WithoutCancel(r.Context())); err != nil {
 		s.log.Warn("OIDC provider cannot be reached", "provider", provider.config.ID, "error", err)
 		s.messageBack(w, r, http.StatusServiceUnavailable, "Not possible right now",
 			provider.config.Name+" cannot be reached. Try again in a minute, or sign in another way.")
@@ -839,7 +871,7 @@ func (s *Server) oidcStart(w http.ResponseWriter, r *http.Request) {
 	if prompt := strings.Join(strings.Fields(provider.config.PromptValue()), " "); prompt != "" {
 		options = append(options, oauth2.SetAuthURLParam("prompt", prompt))
 	}
-	if request.LoginHint != "" {
+	if validEmail(request.LoginHint) {
 		options = append(options, oauth2.SetAuthURLParam("login_hint", request.LoginHint))
 	}
 	http.Redirect(w, r, provider.oauth.AuthCodeURL(request.ID, options...), http.StatusSeeOther)
@@ -867,13 +899,13 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		refused(problem)
 		return
 	}
-	token, err := provider.oauth.Exchange(r.Context(), r.URL.Query().Get("code"), oauth2.VerifierOption(request.ProviderVerifier))
+	token, err := provider.oauth.Exchange(oidc.ClientContext(r.Context(), oidcClient), r.URL.Query().Get("code"), oauth2.VerifierOption(request.ProviderVerifier))
 	if err != nil {
 		refused(err.Error())
 		return
 	}
 	raw, _ := token.Extra("id_token").(string)
-	idToken, err := provider.verifier.Verify(r.Context(), raw)
+	idToken, err := provider.verifier.Verify(oidc.ClientContext(r.Context(), oidcClient), raw)
 	if err != nil || subtle.ConstantTimeCompare([]byte(idToken.Nonce), []byte(request.Nonce)) != 1 {
 		refused("the identity token is not valid")
 		return

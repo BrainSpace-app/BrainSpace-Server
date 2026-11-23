@@ -283,7 +283,6 @@ func (c *Config) validate() error {
 			switch value {
 			case "login", "consent", "select_account":
 			case "none":
-				// a sign-in with none fails for anyone not signed in at the provider already, and it may not be combined
 				return fmt.Errorf("auth.oidc.providers[%s]: prompt none would fail every sign-in of someone not signed in at the provider", p.ID)
 			default:
 				return fmt.Errorf("auth.oidc.providers[%s]: prompt may hold login, consent and select_account, not %q", p.ID, value)

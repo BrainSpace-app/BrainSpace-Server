@@ -502,10 +502,15 @@ func (s *Store) Users(ctx context.Context) ([]*User, error) {
 	return out, rows.Err()
 }
 
-// SetPassword sets the account's password hash.
+// SetPassword sets the account's password hash; reset links sent before stop working, so they cannot set it back.
 func (s *Store) SetPassword(ctx context.Context, id int64, hash string) error {
-	_, err := s.exec(ctx, s.db, `UPDATE users SET password_hash = ? WHERE id = ?`, hash, id)
-	return err
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if _, err := s.exec(ctx, tx, `DELETE FROM mail_tokens WHERE user_id = ? AND kind = 'reset'`, id); err != nil {
+			return err
+		}
+		_, err := s.exec(ctx, tx, `UPDATE users SET password_hash = ? WHERE id = ?`, hash, id)
+		return err
+	})
 }
 
 // SetDisabled blocks or unblocks an account; blocking also signs it out everywhere.
@@ -734,8 +739,14 @@ func (s *Store) CreateLinkRequest(ctx context.Context, ticketHash string, userID
 
 // ProveLinkRequest notes that the person in the link request's window has shown to be the account's owner.
 func (s *Store) ProveLinkRequest(ctx context.Context, id string) error {
-	_, err := s.exec(ctx, s.db, `UPDATE auth_requests SET link_proven = 1 WHERE id = ? AND link_user_id <> 0`, id)
-	return err
+	n, err := s.exec(ctx, s.db, `UPDATE auth_requests SET link_proven = 1 WHERE id = ? AND link_user_id <> 0 AND expires_at >= ?`, id, now())
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // ClaimLinkRequest takes the link request of a ticket's hash and gives it the id the window keeps in its cookie

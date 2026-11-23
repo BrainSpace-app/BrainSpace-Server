@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrainSpace-app/BrainSpace-Server/internal/config"
 )
@@ -78,7 +79,11 @@ func TestLinkingAProviderWithThePassword(t *testing.T) {
 			if status, _, _ := post(t, window, f.server.URL+"/link/prove", url.Values{"request": {formValue(page, "request")}, "password": {"wrong"}}); status != 401 {
 				t.Fatalf("a wrong password: %d", status)
 			}
-			if status, page, _ := post(t, window, f.server.URL+"/link/prove", url.Values{"request": {formValue(page, "request")}, "password": {"correct horse battery"}}); status != 200 || !strings.Contains(page, "Linked") {
+			status, page, _ := post(t, window, f.server.URL+"/link/prove", url.Values{"request": {formValue(page, "request")}, "password": {"correct horse battery"}})
+			if status != 200 || !strings.Contains(page, `href="/oidc/idp/start?link=1"`) {
+				t.Fatalf("after the password: %d\n%s", status, page)
+			}
+			if status, page := get(t, window, f.server.URL+"/oidc/idp/start?link=1"); status != 200 || !strings.Contains(page, "Linked") {
 				t.Fatalf("linking: %d\n%s", status, page)
 			}
 			got := ada.identities()
@@ -92,7 +97,8 @@ func TestLinkingAProviderWithThePassword(t *testing.T) {
 			res.Body.Close()
 
 			window, page = f.openLink(bob.link("/account/identities/idp"))
-			if status, page, _ := post(t, window, f.server.URL+"/link/prove", url.Values{"request": {formValue(page, "request")}, "password": {"bob's password here"}}); status != http.StatusConflict || !strings.Contains(page, "another account") {
+			post(t, window, f.server.URL+"/link/prove", url.Values{"request": {formValue(page, "request")}, "password": {"bob's password here"}})
+			if status, page := get(t, window, f.server.URL+"/oidc/idp/start?link=1"); status != http.StatusConflict || !strings.Contains(page, "another account") {
 				t.Fatalf("linking an identity another account has: %d", status)
 			}
 
@@ -238,4 +244,25 @@ func TestALinkKeepsTheSignInOfTheWindow(t *testing.T) {
 	}
 	_, _, res := post(t, window, f.server.URL+"/login", url.Values{"request": {formValue(page, "request")}, "username": {"ada"}, "password": {"correct horse battery"}})
 	f.exchange(res, verifier).expect(200, "GET", "/me", nil)
+}
+
+func TestChangingThePasswordEndsResetLinks(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			f.addUser("ada", "correct horse battery")
+			ctx := context.Background()
+			user, err := f.store.UserByName(ctx, "ada")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.store.AddMailToken(ctx, hashToken("old link"), user.ID, "reset", time.Hour); err != nil {
+				t.Fatal(err)
+			}
+			f.signIn("ada", "correct horse battery").expect(204, "PUT", "/account/password", []byte(`{"current":"correct horse battery","password":"a long new password"}`))
+			if _, err := f.store.MailTokenUser(ctx, hashToken("old link"), "reset"); err == nil {
+				t.Fatal("a reset link from before still works")
+			}
+		})
+	}
 }
