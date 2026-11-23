@@ -519,9 +519,6 @@ func (h *hub) send(userIDs []int64, e event, keepFree int) {
 	}
 }
 
-// eventPing is how often an events stream is kept alive, and checked to still belong to a sign-in.
-var eventPing = 25 * time.Second
-
 func (s *Server) events(w http.ResponseWriter, r *http.Request, user *store.User) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
