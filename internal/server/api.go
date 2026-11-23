@@ -568,13 +568,8 @@ func (s *Server) putMedia(w http.ResponseWriter, r *http.Request, user *store.Us
 	if !allowance.takeUpTo(w, size) {
 		return
 	}
-	if err := os.Rename(temporary, path); err != nil {
-		s.failStore(w, err)
-		return
-	}
-	added, err := s.store.AddMedia(r.Context(), doc, id, size, s.cfg.QuotaBytes)
+	added, err := s.place(r.Context(), doc, id, temporary, size)
 	if err != nil {
-		s.dropUnlisted(r.Context(), doc, path)
 		s.failStore(w, err)
 		return
 	}
@@ -582,6 +577,21 @@ func (s *Server) putMedia(w http.ResponseWriter, r *http.Request, user *store.Us
 		allowance.keep()
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// place moves an uploaded image into its path and notes it; a failed one leaves no file the database does not list.
+// Uploads of one image take turns, so one that fails never removes the file a parallel one is about to note.
+func (s *Server) place(ctx context.Context, doc *store.Doc, id, temporary string, size int64) (bool, error) {
+	path := s.mediaPath(doc, id)
+	defer s.placing.lock(path)()
+	if err := os.Rename(temporary, path); err != nil {
+		return false, err
+	}
+	added, err := s.store.AddMedia(ctx, doc, id, size, s.cfg.QuotaBytes)
+	if err != nil {
+		s.dropUnlisted(ctx, doc, path)
+	}
+	return added, err
 }
 
 func (s *Server) hasMedia(ctx context.Context, doc *store.Doc, id string) (bool, error) {

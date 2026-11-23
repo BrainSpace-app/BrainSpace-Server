@@ -71,6 +71,43 @@ type Server struct {
 	pingEvery time.Duration
 	// when a sign-in was last noted as used, so not every request writes to the database
 	touched recent
+	// image paths an upload is moving into place
+	placing pathLocks
+}
+
+// pathLocks lets one request at a time work on a path.
+type pathLocks struct {
+	mu    sync.Mutex
+	paths map[string]*pathLock
+}
+
+type pathLock struct {
+	sync.Mutex
+	waiting int
+}
+
+// lock waits for the path and returns its unlock.
+func (p *pathLocks) lock(path string) func() {
+	p.mu.Lock()
+	if p.paths == nil {
+		p.paths = map[string]*pathLock{}
+	}
+	l := p.paths[path]
+	if l == nil {
+		l = &pathLock{}
+		p.paths[path] = l
+	}
+	l.waiting++
+	p.mu.Unlock()
+	l.Lock()
+	return func() {
+		l.Unlock()
+		p.mu.Lock()
+		if l.waiting--; l.waiting == 0 {
+			delete(p.paths, path)
+		}
+		p.mu.Unlock()
+	}
 }
 
 // bodyTimeoutFor is how long a request may take to send its body: an upload of MAX_UPLOAD_MB at a slow connection's

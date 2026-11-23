@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -474,6 +475,55 @@ func TestASnapshotCountsAgainstTheQuota(t *testing.T) {
 			ada.expect(204, "PUT", "/docs/"+deck+"/snapshot?upto=2", []byte("1+2"))
 			if got := ada.updates(deck, 0); len(got) != 1 || got[2] != "1+2" || usage() != before-3 {
 				t.Fatalf("after the smaller snapshot: %v, usage %d", got, usage())
+			}
+		})
+	}
+}
+
+// Uploads without a length are not refused early, so they reach the store while the quota changes under them.
+func TestAFailedUploadKeepsTheImageAParallelOneStored(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			f.addUser("ada", "password of ada")
+			ada := f.signIn("ada", "password of ada")
+			ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("one"))
+			adaID := f.userID("ada")
+			full, unlimited := int64(1), int64(0)
+			upload := func(path string) {
+				req, _ := http.NewRequest("PUT", f.server.URL+"/api/v1"+path, io.NopCloser(strings.NewReader("image bytes")))
+				req.Header.Set("Authorization", "Bearer "+ada.access)
+				if res, err := http.DefaultClient.Do(req); err == nil {
+					res.Body.Close()
+				}
+			}
+			for round := range 40 {
+				image := fmt.Sprintf("/docs/%s/media/%064x", deck, round)
+				done := make(chan struct{})
+				var toggling sync.WaitGroup
+				toggling.Go(func() {
+					for i := 0; ; i++ {
+						select {
+						case <-done:
+							return
+						default:
+						}
+						quota := map[bool]*int64{true: &full, false: &unlimited}[i%2 == 0]
+						_ = f.store.SetQuota(context.Background(), adaID, quota)
+					}
+				})
+				var uploads sync.WaitGroup
+				for range 6 {
+					uploads.Go(func() { upload(image) })
+				}
+				uploads.Wait()
+				close(done)
+				toggling.Wait()
+				query, _ := json.Marshal([]string{fmt.Sprintf("%064x", round)})
+				listed := strings.TrimSpace(string(ada.expect(200, "POST", "/docs/"+deck+"/media/query", query))) != "[]"
+				if status, _, _ := ada.call("GET", image, nil); listed && status != 200 {
+					t.Fatalf("round %d: the image is listed, but reading it gives %d", round, status)
+				}
 			}
 		})
 	}
