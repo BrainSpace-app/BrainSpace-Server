@@ -64,7 +64,8 @@ func bodyTimeoutFor(maxUploadBytes int64) time.Duration {
 	return time.Duration(float64(base) * float64(maxUploadBytes) / forBytes)
 }
 
-// New makes a server; it looks the OIDC providers up, so they must be reachable.
+// New makes a server. It looks the OIDC providers up; one that cannot be reached is tried again later,
+// one that is set up wrong is an error.
 func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Logger) (*Server, error) {
 	s := &Server{cfg: cfg, store: st, log: log, hub: newHub(), bodyTimeout: bodyTimeoutFor(cfg.MaxUploadBytes)}
 	if cfg.RateLimit > 0 {

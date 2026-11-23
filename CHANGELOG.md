@@ -17,6 +17,8 @@
   has not set up sync, and sharing with such a user answers 404 instead of 204.
 - The quota is checked as an upload is stored, so parallel uploads cannot overshoot it. Parallel uploads of one
   image keep it, also when it fills the storage.
+- The server starts while an OpenID Connect provider cannot be reached, and tries it again later. A provider that
+  answers but is set up wrong, such as a mistyped issuer, still stops the start.
 
 ## 0.1.0 (2026-11-21)
 

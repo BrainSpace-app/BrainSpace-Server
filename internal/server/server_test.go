@@ -25,6 +25,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -439,6 +440,7 @@ type issuer struct {
 	nonce string
 	// the PKCE challenge of the last sign-in
 	challenge string
+	down      atomic.Bool
 }
 
 func newIssuer(t *testing.T) *issuer {
@@ -486,7 +488,13 @@ func newIssuer(t *testing.T) *issuer {
 		signature, _ := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, sum[:])
 		writeJSON(w, 200, map[string]any{"access_token": "at", "token_type": "Bearer", "id_token": signed + "." + b64(signature)})
 	})
-	i.server = httptest.NewServer(mux)
+	i.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if i.down.Load() {
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(i.server.Close)
 	return i
 }
