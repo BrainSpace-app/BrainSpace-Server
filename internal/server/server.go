@@ -84,13 +84,25 @@ func clientOrigins(clients []config.Client) []string {
 	for _, c := range clients {
 		for _, raw := range c.RedirectURIs {
 			if u, err := url.Parse(raw); err == nil {
-				if origin := u.Scheme + "://" + u.Host; !slices.Contains(origins, origin) {
+				if origin := webOrigin(u); !slices.Contains(origins, origin) {
 					origins = append(origins, origin)
 				}
 			}
 		}
 	}
 	return origins
+}
+
+// webOrigin writes the origin the way browsers send it in the Origin header: lower case, without a default port.
+func webOrigin(u *url.URL) string {
+	scheme, host, port := strings.ToLower(u.Scheme), strings.ToLower(u.Hostname()), u.Port()
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	if port != "" {
+		host += ":" + port
+	}
+	return scheme + "://" + host
 }
 
 func clientIDs(clients []config.Client) []string {

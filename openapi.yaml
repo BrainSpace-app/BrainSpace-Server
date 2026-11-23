@@ -86,7 +86,7 @@ paths:
               type: object
               required: [grant_type, client_id]
               properties:
-                client_id: { type: string, description: "The client the code or the refresh token was issued to; another client's is refused and stays as it is." }
+                client_id: { type: string, description: "The client the code or the refresh token was issued to; another client's is refused; a code is used up by that try, a refresh token stays as it is." }
                 grant_type: { enum: [authorization_code, refresh_token] }
                 code: { type: string }
                 code_verifier: { type: string }

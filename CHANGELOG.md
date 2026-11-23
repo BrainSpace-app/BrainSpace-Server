@@ -5,6 +5,7 @@
 - Clients besides the BrainSpace apps can be registered in `config.yaml` (`clients`), each with the exact addresses it
   may be sent back to (feature `clients`). Codes and refresh tokens are bound to the client they were issued to, a
   client's web page may call `/token` and the API from its origin, and a removed client is signed out at start.
+  A redirect's host is a name or an IPv4 address.
 
 ## 0.1.0 (2026-11-21)
 

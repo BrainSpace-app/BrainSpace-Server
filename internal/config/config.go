@@ -312,18 +312,22 @@ func RegistrableRedirect(raw string) bool {
 		return true
 	case "http":
 		host := u.Hostname()
-		return host == "localhost" || host == "127.0.0.1" || host == "::1"
+		return host == "localhost" || host == "127.0.0.1"
 	}
 	return false
 }
 
 var hostnamePattern = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$`)
 
-// plainHost tells whether the address's host is a plain name or IP address with an optional port: the host goes
-// into the pages' Content-Security-Policy, where other characters could change it.
+// plainHost tells whether the address's host is a plain name or IPv4 address with an optional port: the host goes
+// into the pages' Content-Security-Policy, where other characters could change it, and which has no form for IPv6.
 func plainHost(u *url.URL) bool {
 	host, port := u.Hostname(), u.Port()
-	if _, err := netip.ParseAddr(host); err != nil && !hostnamePattern.MatchString(host) {
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if !addr.Is4() {
+			return false
+		}
+	} else if !hostnamePattern.MatchString(host) {
 		return false
 	}
 	if port != "" {

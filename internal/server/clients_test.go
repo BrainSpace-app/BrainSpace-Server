@@ -122,11 +122,20 @@ func TestAWebClientElsewhereMayCallTheServer(t *testing.T) {
 	}
 	req, _ := http.NewRequest("GET", f.server.URL+"/login", nil)
 	req.Header.Set("Origin", "https://app.example.org")
-	if res, err := http.DefaultClient.Do(req); err == nil {
-		res.Body.Close()
-		if res.Header.Get("Access-Control-Allow-Origin") != "" {
-			t.Fatal("CORS on the sign-in pages")
-		}
+	res, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.Header.Get("Access-Control-Allow-Origin") != "" {
+		t.Fatal("CORS on the sign-in pages")
+	}
+}
+
+func TestClientOriginsAreWrittenAsBrowsersSendThem(t *testing.T) {
+	got := clientOrigins([]config.Client{{ID: "web", RedirectURIs: []string{"https://App.Example.org:443/cb", "HTTP://localhost:80/cb", "http://127.0.0.1:5173/cb"}}})
+	if strings.Join(got, " ") != "https://app.example.org http://localhost http://127.0.0.1:5173" {
+		t.Fatal(got)
 	}
 }
 

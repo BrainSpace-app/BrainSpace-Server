@@ -572,10 +572,10 @@ func (s *Server) resendVerification(w http.ResponseWriter, r *http.Request) {
 // verify is the link from the confirmation mail. It is usually opened in the browser, not in the app's window.
 func (s *Server) verify(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.store.ConfirmEmail(r.Context(), hashToken(r.URL.Query().Get("token"))); err != nil {
-		s.messageBack(w, r, http.StatusBadRequest, "This link no longer works", "It was used already or is too old. Sign in from BrainSpace; if your address still needs confirming, you can have a new link sent there.")
+		s.messageBack(w, r, http.StatusBadRequest, "This link no longer works", "It was used already or is too old. Sign in from the app; if your address still needs confirming, you can have a new link sent there.")
 		return
 	}
-	s.messageBack(w, r, http.StatusOK, "Your email address is confirmed", "Go back to BrainSpace and sign in.")
+	s.messageBack(w, r, http.StatusOK, "Your email address is confirmed", "Go back to the app and sign in.")
 }
 
 func (s *Server) forgotPage(w http.ResponseWriter, _ *http.Request) {
@@ -638,7 +638,7 @@ func (s *Server) reset(w http.ResponseWriter, r *http.Request) {
 	}
 	s.failures.forget(user.Name, user.Email)
 
-	s.messageBack(w, r, http.StatusOK, "Your password is changed", "Your devices were signed out. Go back to BrainSpace and sign in with the new password. Your sync password is still the same.")
+	s.messageBack(w, r, http.StatusOK, "Your password is changed", "Your devices were signed out. Go back to the app and sign in with the new password. Your sync password is still the same.")
 }
 
 // --- OpenID Connect ---
@@ -693,7 +693,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	refused := func(why string) {
 		s.log.Warn("OIDC sign-in failed", "provider", provider.config.ID, "reason", why)
-		s.message(w, http.StatusUnauthorized, "Signing in did not work", "The sign-in through "+provider.config.Name+" failed. Close this window and try again from BrainSpace.")
+		s.message(w, http.StatusUnauthorized, "Signing in did not work", "The sign-in through "+provider.config.Name+" failed. Close this window and try again from the app.")
 	}
 	if problem := r.URL.Query().Get("error"); problem != "" {
 		refused(problem)

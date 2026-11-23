@@ -138,6 +138,8 @@ func TestClients(t *testing.T) {
 		`[{ id: web, redirect_uris: ["/relative"] }]`,
 		`[{ id: web, redirect_uris: ["https://a.example;img-src:443/cb"] }]`,
 		`[{ id: web, redirect_uris: ["https://a.example:99999/cb"] }]`,
+		`[{ id: web, redirect_uris: ["https://[2001:db8::1]/cb"] }]`,
+		`[{ id: web, redirect_uris: ["https://[fe80::1%25;img-src]/cb"] }]`,
 	} {
 		if _, err := load(t, "clients: "+bad+"\n", nil); err == nil {
 			t.Errorf("accepted %s", bad)
