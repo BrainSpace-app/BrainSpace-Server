@@ -43,6 +43,8 @@ type Server struct {
 	failures failures
 	// requests to the sign-in routes by address; nil without a limit
 	limiter *limiter
+	// requests that name another user, by account; nil without a limit
+	lookups *limiter
 	// mail sends the links that confirm an address and reset a password; nil when the server has no SMTP host
 	mail Mailer
 	// when a mail of a kind last went to an address
@@ -67,6 +69,7 @@ func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Log
 	s := &Server{cfg: cfg, store: st, log: log, hub: newHub(), bodyTimeout: bodyTimeoutFor(cfg.MaxUploadBytes)}
 	if cfg.RateLimit > 0 {
 		s.limiter = newLimiter(cfg.RateLimit)
+		s.lookups = newLimiter(cfg.RateLimit)
 	}
 	if cfg.Mail.Enabled() {
 		s.mail = smtpMailer{cfg: cfg.Mail}

@@ -12,6 +12,9 @@
 - `POST /api/v1/logout/all` (feature `logout-all`) and `user signout` sign an account out everywhere. A refresh
   under way at that moment gets no new tokens, sign-ins not yet exchanged for tokens are dropped, and open event
   streams of an ended sign-in close within 25 seconds (also after `user disable` and a password reset).
+- The API no longer tells which user names have an account: one answer for unknown, blocked and not set up, and a
+  limit per account on looking users up. `GET /api/v1/users/{name}/key` answers 404 instead of 409 for a user who
+  has not set up sync, and sharing with such a user answers 404 instead of 204.
 
 ## 0.1.0 (2026-11-21)
 
