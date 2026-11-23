@@ -67,6 +67,10 @@
 - An owner deletes a single update (`DELETE /api/v1/docs/{doc}/updates/{seq}`); its bytes leave the owner's usage.
   A snapshot is not deleted that way (409).
 - `/api/v1/info` lists `write-limits` for the checked snapshots, the member limits and deleting an update.
+- An administration page at `/admin`, for an administrator's browser session (signed in at `/account`): the user list
+  with name, address, role, quota, storage used and blocked state, and to block or unblock an account (its sign-ins
+  end at once), set its quota, mail it a link to set a new password, and send a test mail. The server's settings are
+  shown read-only. Every form carries a CSRF token and the pages need no JavaScript.
 
 ## 0.1.0 (2026-11-21)
 
