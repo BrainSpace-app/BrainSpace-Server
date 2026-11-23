@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -45,12 +46,25 @@ type Server struct {
 	// mail sends the links that confirm an address and reset a password; nil when the server has no SMTP host
 	mail Mailer
 	// when a mail of a kind last went to an address
-	mailed recent
+	mailed      recent
+	bodyTimeout time.Duration
+	// deadlinesUnsupported is set once the server has warned that it cannot cut slow bodies
+	deadlinesUnsupported sync.Once
+}
+
+// bodyTimeoutFor is how long a request may take to send its body: an upload of MAX_UPLOAD_MB at a slow connection's
+// pace (10 minutes for 64 MB), not a connection held open for as long as the client likes.
+func bodyTimeoutFor(maxUploadBytes int64) time.Duration {
+	const base, forBytes = 10 * time.Minute, 64 << 20
+	if maxUploadBytes <= forBytes {
+		return base
+	}
+	return time.Duration(float64(base) * float64(maxUploadBytes) / forBytes)
 }
 
 // New makes a server; it looks the OIDC providers up, so they must be reachable.
 func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Logger) (*Server, error) {
-	s := &Server{cfg: cfg, store: st, log: log, hub: newHub()}
+	s := &Server{cfg: cfg, store: st, log: log, hub: newHub(), bodyTimeout: bodyTimeoutFor(cfg.MaxUploadBytes)}
 	if cfg.RateLimit > 0 {
 		s.limiter = newLimiter(cfg.RateLimit)
 	}
@@ -122,8 +136,38 @@ func (s *Server) secure(next http.Handler) http.Handler {
 		if strings.HasPrefix(s.cfg.PublicURL, "https://") {
 			h.Set("Strict-Transport-Security", "max-age=31536000")
 		}
+		// per request and only for a body: a deadline for the whole connection would cut /api/v1/events
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			s.limitBodyTime(w, r)
+		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func (s *Server) limitBodyTime(w http.ResponseWriter, r *http.Request) {
+	controller := http.NewResponseController(w)
+	if err := controller.SetReadDeadline(time.Now().Add(s.bodyTimeout)); err != nil {
+		s.deadlinesUnsupported.Do(func() { s.log.Warn("request bodies cannot be given a time limit", "error", err) })
+		return
+	}
+	r.Body = &deadlineBody{ReadCloser: r.Body, clear: func() { _ = controller.SetReadDeadline(time.Time{}) }}
+}
+
+// deadlineBody lifts the read deadline once the body has been read: after that the connection waits for the next
+// request, and a deadline passing then would cancel the request that is still being handled.
+type deadlineBody struct {
+	io.ReadCloser
+	clear func()
+	done  bool
+}
+
+func (b *deadlineBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err == io.EOF && !b.done {
+		b.done = true
+		b.clear()
+	}
+	return n, err
 }
 
 // --- small helpers ---
@@ -172,15 +216,23 @@ func (s *Server) failStore(w http.ResponseWriter, err error) {
 func readBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			fail(w, http.StatusRequestEntityTooLarge, "too large")
-		} else {
-			fail(w, http.StatusBadRequest, "the request could not be read")
-		}
+		failBody(w, err)
 		return nil, false
 	}
 	return data, true
+}
+
+// failBody answers a body that could not be read: too large, too slow (which may work when sent again), or broken.
+func failBody(w http.ResponseWriter, err error) {
+	var tooLarge *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooLarge):
+		fail(w, http.StatusRequestEntityTooLarge, "too large")
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		fail(w, http.StatusRequestTimeout, "the request took too long to arrive")
+	default:
+		fail(w, http.StatusBadRequest, "the request could not be read")
+	}
 }
 
 // authenticated checks the access token and passes the account on.

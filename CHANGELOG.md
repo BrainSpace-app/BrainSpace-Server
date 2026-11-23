@@ -4,6 +4,8 @@
 
 - Stored password hashes whose parameters cost much more than the server's own (more than four times the memory
   times passes), or that are not written exactly in the usual format, are refused.
+- Request bodies have 10 minutes to arrive (more with a `MAX_UPLOAD_MB` above 64) and get `408` after that, and idle
+  connections close after 2 minutes.
 
 ## 0.1.0 (2026-11-21)
 

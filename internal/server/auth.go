@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/mail"
 	"net/url"
+	"os"
 	"path"
 	"regexp"
 	"slices"
@@ -373,6 +374,10 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, request *store.A
 // formRequest finds the sign-in a form belongs to: the one of this window (cookie), named by the form too, so
 // another site cannot post the form for the user.
 func (s *Server) formRequest(w http.ResponseWriter, r *http.Request) *store.AuthRequest {
+	if err := r.ParseForm(); errors.Is(err, os.ErrDeadlineExceeded) {
+		s.message(w, http.StatusRequestTimeout, "Too slow", "The form took too long to arrive. Go back and send it again.")
+		return nil
+	}
 	request, err := s.pending(r)
 	if err != nil || subtle.ConstantTimeCompare([]byte(request.ID), []byte(r.PostFormValue("request"))) != 1 {
 		s.expired(w)
