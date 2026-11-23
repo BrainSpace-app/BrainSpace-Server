@@ -201,6 +201,13 @@ func TestDeletingAnAccountKeepsWhatOthersHave(t *testing.T) {
 				t.Fatalf("the deleted account's images: %v", err)
 			}
 			ada.expect(401, "GET", "/me", nil)
+			if _, err := f.store.Doc(ctx, user.ID, deck); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("the deleted account's deck: %v", err)
+			}
+			if _, err := f.store.UserByName(ctx, "ada"); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("the deleted account: %v", err)
+			}
+			bob.expect(404, "GET", "/docs/"+deck+"/updates?after=0", nil)
 			if got := bob.updates("user", 0); got[1] != "bob's progress" {
 				t.Fatalf("bob's own document: %v", got)
 			}

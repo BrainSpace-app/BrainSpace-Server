@@ -488,14 +488,12 @@ var ErrShared = errors.New("the account owns documents that are shared with othe
 func (s *Store) DeleteUser(ctx context.Context, id int64) ([]int64, error) {
 	var docs []int64
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		var shared int
-		if err := s.row(ctx, tx, `SELECT COUNT(*) FROM doc_members m JOIN docs d ON d.pk = m.doc_pk WHERE d.owner_id = ? AND m.user_id <> ?`, id, id).Scan(&shared); err != nil {
-			return err
+		query := `SELECT pk FROM docs WHERE owner_id = ?`
+		if s.postgres {
+			// a share that starts now waits for the delete, instead of adding a member the delete cannot see
+			query += ` FOR UPDATE`
 		}
-		if shared > 0 {
-			return ErrShared
-		}
-		rows, err := tx.QueryContext(ctx, s.q(`SELECT pk FROM docs WHERE owner_id = ?`), id)
+		rows, err := tx.QueryContext(ctx, s.q(query), id)
 		if err != nil {
 			return err
 		}
@@ -510,6 +508,13 @@ func (s *Store) DeleteUser(ctx context.Context, id int64) ([]int64, error) {
 		rows.Close()
 		if err := rows.Err(); err != nil {
 			return err
+		}
+		var shared int
+		if err := s.row(ctx, tx, `SELECT COUNT(*) FROM doc_members m JOIN docs d ON d.pk = m.doc_pk WHERE d.owner_id = ? AND m.user_id <> ?`, id, id).Scan(&shared); err != nil {
+			return err
+		}
+		if shared > 0 {
+			return ErrShared
 		}
 		n, err := s.exec(ctx, tx, `DELETE FROM users WHERE id = ?`, id)
 		if err == nil && n == 0 {

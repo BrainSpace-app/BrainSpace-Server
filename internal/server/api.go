@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -287,12 +288,13 @@ func DeleteAccount(ctx context.Context, st *store.Store, dataDir string, userID 
 	if err != nil {
 		return err
 	}
+	var errs []error
 	for _, pk := range docs {
 		if err := os.RemoveAll(mediaDir(dataDir, pk)); err != nil {
-			return err
+			errs = append(errs, fmt.Errorf("the account is deleted, but not all its images: %w", err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // queryMedia tells which of the ids in the body the document has.
@@ -399,10 +401,22 @@ func (s *Server) putMedia(w http.ResponseWriter, r *http.Request, user *store.Us
 		return
 	}
 	if _, err := s.store.AddMedia(r.Context(), doc, id, size); err != nil {
+		s.dropUnlisted(r.Context(), doc, path)
 		s.failStore(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// dropUnlisted removes an image file the database does not list, so an upload that ran while its document was
+// deleted leaves nothing behind. One that another upload stored meanwhile stays, and so does one the database cannot
+// tell about.
+func (s *Server) dropUnlisted(ctx context.Context, doc *store.Doc, path string) {
+	if have, err := s.store.MediaIDs(ctx, doc); err != nil || have[filepath.Base(path)] {
+		return
+	}
+	_ = os.Remove(path)
+	_ = os.Remove(filepath.Dir(path))
 }
 
 // receive writes the request's body, of at most MaxUploadBytes, to a new file next to path; it answers itself when
