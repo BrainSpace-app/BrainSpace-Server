@@ -10,7 +10,7 @@ import (
 
 const (
 	maxPresenceBytes = 4 << 10
-	// presencePerMinute is what one member may send per document: two a second, with as many at once.
+	// presencePerMinute is what one member may send per document; all of it may come at once.
 	presencePerMinute = 120
 	// presencePerSenderMinute caps a user over all documents, so many decks do not multiply the limit.
 	presencePerSenderMinute = 600
@@ -65,7 +65,6 @@ func othersThan(userID int64, ids []int64) []int64 {
 	return out
 }
 
-// withinLimit takes a token of the limiter for the key; it answers 429 itself when there is none.
 func withinLimit(w http.ResponseWriter, l *limiter, key string) bool {
 	ok, wait := l.allow(key)
 	if !ok {
