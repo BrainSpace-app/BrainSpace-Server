@@ -53,6 +53,8 @@
 - Accounts have a role (user or administrator) and can have a quota of their own: `user add --admin`, `user admin`
   and `user quota` set them, and a provider's `admin_claim` and `quota_claim` set them at every sign-in.
   `/api/v1/me` tells both (feature `roles`).
+- An account's sign-ins have the device's name (`device_name` at `/token`), when they began and were last used, and
+  can be listed and ended one by one (`/api/v1/sessions`, feature `sessions`).
 
 ## 0.1.0 (2026-11-21)
 

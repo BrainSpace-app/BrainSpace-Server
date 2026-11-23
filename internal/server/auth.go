@@ -1283,9 +1283,13 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 			oauthError(w, "invalid_grant")
 			return
 		}
-		grant := store.Grant{ClientID: client, UserID: request.UserID, Session: randomToken(), SessionEnds: s.sessionEnds(request.Provider)}
+		grant := store.Grant{ClientID: client, UserID: request.UserID, Session: randomToken(), SessionEnds: s.sessionEnds(request.Provider), DeviceName: deviceName(r.PostFormValue("device_name"))}
 		response, tokens := newTokens()
 		if err := s.store.AddTokens(r.Context(), grant, tokens...); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				oauthError(w, "invalid_grant")
+				return
+			}
 			s.failStore(w, err)
 			return
 		}
@@ -1303,6 +1307,17 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 			oauthError(w, "invalid_grant")
 			return
 		case err != nil:
+			s.failStore(w, err)
+			return
+		}
+		// note the session's use, with the device's name when the app renamed it; the new tokens are stored already.
+		// A sign-in ended meanwhile is refused here: its refresh token is gone.
+		grant.DeviceName = deviceName(r.PostFormValue("device_name"))
+		if err := s.store.AddTokens(r.Context(), *grant); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				oauthError(w, "invalid_grant")
+				return
+			}
 			s.failStore(w, err)
 			return
 		}

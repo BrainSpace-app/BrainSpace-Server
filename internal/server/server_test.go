@@ -109,7 +109,7 @@ func start(t *testing.T, database string, change func(*config.Config)) *fixture 
 	}
 	if database != "" {
 		// every test starts with an empty Postgres
-		for _, table := range []string{"mail_tokens", "media", "doc_keys", "doc_updates", "doc_members", "docs", "tokens", "auth_requests", "identities", "users"} {
+		for _, table := range []string{"mail_tokens", "media", "doc_keys", "doc_updates", "doc_members", "docs", "tokens", "sessions", "auth_requests", "identities", "users"} {
 			if _, err := st.Exec(ctx, "DELETE FROM "+table); err != nil {
 				t.Fatal(err)
 			}
@@ -203,12 +203,21 @@ func (f *fixture) authorizeWith(extra url.Values) (*http.Client, string, string)
 // exchange turns the redirect back to the app into tokens.
 func (f *fixture) exchange(res *http.Response, verifier string) *session {
 	f.t.Helper()
+	return f.exchangeWith(res, verifier, nil)
+}
+
+func (f *fixture) exchangeWith(res *http.Response, verifier string, extra url.Values) *session {
+	f.t.Helper()
 	location, err := res.Location()
 	if err != nil || !strings.HasPrefix(location.String(), redirectURI) || location.Query().Get("state") != "xyz" {
 		body, _ := io.ReadAll(res.Body)
 		f.t.Fatalf("not sent back to the app: %d %v %s", res.StatusCode, location, body)
 	}
-	tokens, status := f.tokens(url.Values{"grant_type": {"authorization_code"}, "code": {location.Query().Get("code")}, "code_verifier": {verifier}, "redirect_uri": {redirectURI}})
+	form := url.Values{"grant_type": {"authorization_code"}, "code": {location.Query().Get("code")}, "code_verifier": {verifier}, "redirect_uri": {redirectURI}}
+	for name, values := range extra {
+		form[name] = values
+	}
+	tokens, status := f.tokens(form)
 	if status != 200 {
 		f.t.Fatalf("token: %d", status)
 	}

@@ -296,6 +296,17 @@ ALTER TABLE auth_requests ADD COLUMN link_proven INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user';
 -- what the account's documents may hold, NULL for the server's QUOTA_MB and 0 for no limit
 ALTER TABLE users ADD COLUMN quota_bytes BIGINT;
+`, `
+--- what is known of a sign-in (tokens.session): the device's name and when it began and was last used. A sign-in
+--- from before this table has no row and shows without them.
+CREATE TABLE sessions (
+  id           TEXT PRIMARY KEY,
+  user_id      BIGINT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  name         TEXT NOT NULL DEFAULT '',
+  created_at   BIGINT NOT NULL,
+  last_used_at BIGINT NOT NULL
+);
+CREATE INDEX sessions_user ON sessions (user_id);
 `}
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -1027,20 +1038,42 @@ type NewToken struct {
 }
 
 // Grant is what tokens are issued for: a sign-in (session) of a user, which ends at SessionEnds however often it is
-// renewed, and the refresh token whose use issued them, if any.
+// renewed, and the refresh token whose use issued them, if any. DeviceName, when not empty, names the device.
 type Grant struct {
 	ClientID    string
 	UserID      int64
 	Session     string
 	SessionEnds time.Time
 	Parent      string
+	DeviceName  string
 }
 
-// AddTokens stores tokens of a grant by their hashes; none works past the end of the session.
+// AddTokens stores tokens of a grant by their hashes; none works past the end of the session. It notes the session
+// as used now, with the device's name when the grant has one. It returns ErrNotFound when the refresh token that
+// issued them was removed meanwhile, as signing out does.
 func (s *Store) AddTokens(ctx context.Context, grant Grant, tokens ...NewToken) error {
 	s.dropExpiredTokens(ctx)
+	_, _ = s.exec(ctx, s.db, `DELETE FROM sessions WHERE NOT EXISTS (SELECT 1 FROM tokens t WHERE t.session = sessions.id) AND last_used_at < ?`, time.Now().Add(-time.Hour).UnixMilli())
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		if err := s.lockUser(ctx, tx, grant.UserID); err != nil {
+			return err
+		}
+		created := now()
+		if grant.Parent != "" {
+			var n int
+			if err := s.row(ctx, tx, `SELECT COUNT(*) FROM tokens WHERE hash = ?`, grant.Parent).Scan(&n); err != nil {
+				return err
+			}
+			if n == 0 {
+				return ErrNotFound
+			}
+			// a sign-in from before sessions were noted gets no made-up beginning
+			created = 0
+		}
+		if _, err := s.exec(ctx, tx, `INSERT INTO sessions (id, user_id, name, created_at, last_used_at) VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT (id) DO UPDATE SET last_used_at = excluded.last_used_at,
+			  name = CASE WHEN excluded.name <> '' THEN excluded.name ELSE sessions.name END`,
+			grant.Session, grant.UserID, grant.DeviceName, created, now()); err != nil {
 			return err
 		}
 		return s.addTokens(ctx, tx, grant, tokens)
@@ -1122,7 +1155,10 @@ func (s *Store) UseRefreshToken(ctx context.Context, clientID, hash string, grac
 			}
 		default:
 			reused = session
-			_, err := s.exec(ctx, tx, `DELETE FROM tokens WHERE session = ?`, session)
+			if _, err := s.exec(ctx, tx, `DELETE FROM tokens WHERE session = ?`, session); err != nil {
+				return err
+			}
+			_, err := s.exec(ctx, tx, `DELETE FROM sessions WHERE id = ?`, session)
 			return err
 		}
 		grant = &Grant{ClientID: clientID, UserID: userID, Session: session, SessionEnds: sessionEnds, Parent: hash}
@@ -1175,6 +1211,68 @@ func (s *Store) TokenUser(ctx context.Context, hash, kind string) (*User, string
 	return u, session, nil
 }
 
+// Session is a sign-in of an account, as its owner sees it.
+type Session struct {
+	ID   string
+	Name string
+	// CreatedAt and LastUsedAt are zero for a sign-in from before they were noted.
+	CreatedAt, LastUsedAt, EndsAt time.Time
+}
+
+// Sessions lists the account's sign-ins that still have a token, the most recently used first.
+func (s *Store) Sessions(ctx context.Context, userID int64) ([]Session, error) {
+	rows, err := s.db.QueryContext(ctx, s.q(`SELECT t.session, COALESCE(MAX(x.name), ''), COALESCE(MAX(x.created_at), 0), COALESCE(MAX(x.last_used_at), 0),
+		  MAX(CASE WHEN t.session_ends > 0 THEN t.session_ends ELSE t.expires_at END)
+		FROM tokens t LEFT JOIN sessions x ON x.id = t.session
+		WHERE t.user_id = ? AND t.expires_at >= ? AND (t.kind = 'refresh' OR t.used_at = 0)
+		GROUP BY t.session ORDER BY 4 DESC, 1`), userID, now())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Session{}
+	millis := func(ms int64) time.Time {
+		if ms == 0 {
+			return time.Time{}
+		}
+		return time.UnixMilli(ms)
+	}
+	for rows.Next() {
+		var x Session
+		var created, used, ends int64
+		if err := rows.Scan(&x.ID, &x.Name, &created, &used, &ends); err != nil {
+			return nil, err
+		}
+		x.CreatedAt, x.LastUsedAt, x.EndsAt = millis(created), millis(used), millis(ends)
+		out = append(out, x)
+	}
+	return out, rows.Err()
+}
+
+// DeleteSessionOf ends one sign-in of the account; ErrNotFound when the account has no such sign-in.
+func (s *Store) DeleteSessionOf(ctx context.Context, userID int64, session string) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if err := s.lockUser(ctx, tx, userID); err != nil {
+			return err
+		}
+		n, err := s.exec(ctx, tx, `DELETE FROM tokens WHERE user_id = ? AND session = ?`, userID, session)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		_, err = s.exec(ctx, tx, `DELETE FROM sessions WHERE id = ?`, session)
+		return err
+	})
+}
+
+// TouchSession notes that the sign-in was used now.
+func (s *Store) TouchSession(ctx context.Context, session string) error {
+	_, err := s.exec(ctx, s.db, `UPDATE sessions SET last_used_at = ? WHERE id = ?`, now(), session)
+	return err
+}
+
 // DeleteOtherSessions signs the account out everywhere but in the sign-in keep.
 func (s *Store) DeleteOtherSessions(ctx context.Context, userID int64, keep string) error {
 	_, err := s.exec(ctx, s.db, `DELETE FROM tokens WHERE user_id = ? AND session <> ?`, userID, keep)
@@ -1191,7 +1289,7 @@ func (s *Store) signOut(ctx context.Context, tx *sql.Tx, userID int64) error {
 	if err := s.lockUser(ctx, tx, userID); err != nil {
 		return err
 	}
-	for _, query := range []string{`DELETE FROM tokens WHERE user_id = ?`, `DELETE FROM auth_requests WHERE user_id = ?`} {
+	for _, query := range []string{`DELETE FROM tokens WHERE user_id = ?`, `DELETE FROM sessions WHERE user_id = ?`, `DELETE FROM auth_requests WHERE user_id = ?`} {
 		if _, err := s.exec(ctx, tx, query, userID); err != nil {
 			return err
 		}
@@ -1207,6 +1305,13 @@ func (s *Store) lockUser(ctx context.Context, tx *sql.Tx, userID int64) error {
 	}
 	_, err := s.exec(ctx, tx, `SELECT id FROM users WHERE id = ? FOR NO KEY UPDATE`, userID)
 	return err
+}
+
+// SessionActive tells whether the sign-in still has tokens.
+func (s *Store) SessionActive(ctx context.Context, session string) (bool, error) {
+	var n int
+	err := s.row(ctx, s.db, `SELECT COUNT(*) FROM tokens WHERE session = ?`, session).Scan(&n)
+	return n > 0, err
 }
 
 // SessionUser returns the account of a sign-in that has a token left that works.
@@ -1256,8 +1361,13 @@ func (s *Store) EndBrowserSession(ctx context.Context, hash string) (string, str
 
 // DeleteSession removes all tokens of a sign-in.
 func (s *Store) DeleteSession(ctx context.Context, session string) error {
-	_, err := s.exec(ctx, s.db, `DELETE FROM tokens WHERE session = ?`, session)
-	return err
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if _, err := s.exec(ctx, tx, `DELETE FROM tokens WHERE session = ?`, session); err != nil {
+			return err
+		}
+		_, err := s.exec(ctx, tx, `DELETE FROM sessions WHERE id = ?`, session)
+		return err
+	})
 }
 
 // --- documents ---

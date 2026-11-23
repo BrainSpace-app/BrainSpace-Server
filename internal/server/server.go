@@ -32,7 +32,7 @@ const APIVersion = 1
 
 // Features names the optional abilities of this server, which /api/v1/info lists. An app uses one only when the
 // server lists it; openapi.yaml says what each one means.
-var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients", "events-ticket", "presence", "account", "login-hint", "oidc-available", "identities", "roles"}
+var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients", "events-ticket", "presence", "account", "sessions", "login-hint", "oidc-available", "identities", "roles"}
 
 // Server serves the sign-in pages and the API.
 type Server struct {
@@ -65,6 +65,8 @@ type Server struct {
 	tickets     tickets
 	// how often the event stream sends a ping and checks that its sign-in still works
 	pingEvery time.Duration
+	// when a sign-in was last noted as used, so not every request writes to the database
+	touched recent
 }
 
 // bodyTimeoutFor is how long a request may take to send its body: an upload of MAX_UPLOAD_MB at a slow connection's
@@ -225,6 +227,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/v1/account/email", s.limited(s.authenticated(s.apiEmail)))
 	api("POST /api/v1/logout", s.logout)
 	api("POST /api/v1/logout/all", s.logoutAll)
+	api("GET /api/v1/sessions", s.listSessions)
+	api("DELETE /api/v1/sessions/{id}", s.endSession)
 	api("GET /api/v1/account/identities", s.listIdentities)
 	// each one stores a link request, so they count toward the sign-in routes' limit
 	mux.HandleFunc("POST /api/v1/account/identities/{provider}", s.limited(s.authenticated(s.startLink)))
@@ -380,11 +384,31 @@ func (s *Server) authenticated(next func(http.ResponseWriter, *http.Request, *st
 			fail(w, http.StatusUnauthorized, "sign in again")
 			return
 		}
+		s.touch(r.Context(), session)
 		next(w, r.WithContext(context.WithValue(r.Context(), sessionKey{}, session)), user)
 	}
 }
 
 type sessionKey struct{}
+
+// touch notes that the sign-in is in use, at most every touchGap.
+func (s *Server) touch(ctx context.Context, session string) {
+	if !s.touched.once(session, touchGap) {
+		return
+	}
+	if err := s.store.TouchSession(ctx, session); err != nil {
+		s.log.Warn("noting a sign-in's use", "error", err)
+	}
+}
+
+const touchGap = 5 * time.Minute
+
+// sessionActive tells whether the request's sign-in was not ended since the request began.
+func (s *Server) sessionActive(r *http.Request) bool {
+	session, _ := r.Context().Value(sessionKey{}).(string)
+	active, err := s.store.SessionActive(r.Context(), session)
+	return err != nil || active
+}
 
 // --- telling apps that a document changed ---
 
@@ -445,6 +469,9 @@ func (h *hub) send(userIDs []int64, e event, keepFree int) {
 		}
 	}
 }
+
+// eventPing is how often an events stream is kept alive, and checked to still belong to a sign-in.
+var eventPing = 25 * time.Second
 
 func (s *Server) events(w http.ResponseWriter, r *http.Request, user *store.User) {
 	flusher, ok := w.(http.Flusher)

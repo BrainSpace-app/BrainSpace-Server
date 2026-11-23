@@ -311,6 +311,13 @@ never stored. Each member may send up to 120 a minute per deck and 600 requests 
 included; these limits are
 fixed and do not depend on `RATE_LIMIT`.
 
+## Lost devices
+
+`user signout <name>` signs an account out on every device without blocking it, and an app can do the same for its
+own account (`POST /api/v1/logout/all`). An app also lists the account's sign-ins, each with the name the device gave
+itself, when it began and when it was last used, and ends one of them (`/api/v1/sessions`): a lost phone is signed
+out from the laptop. An event stream the lost device holds open closes within 25 seconds.
+
 ## Backup
 
 Back up the volume `data` (the database file `brainspace-sync.db` and the folder `media/`), and with Postgres the
