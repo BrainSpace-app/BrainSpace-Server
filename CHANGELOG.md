@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- `POST /api/v1/logout/all` (feature `logout-all`) and `user signout` sign an account out everywhere.
+- `POST /api/v1/logout/all` (feature `logout-all`) and `user signout` sign an account out everywhere. A refresh
+  under way at that moment gets no new tokens, sign-ins not yet exchanged for tokens are dropped, and open event
+  streams of an ended sign-in close within 25 seconds (also after `user disable` and a password reset).
 - An account's sign-ins have the device's name (`device_name` at `/token`), when they began and were last used, and
   can be listed and ended one by one (`/api/v1/sessions`, feature `sessions`).
 

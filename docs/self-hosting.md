@@ -148,7 +148,7 @@ tries for that name from the same address wait, up to five minutes; the name sti
 `user signout <name>` signs an account out on every device without blocking it, and an app can do the same for its
 own account (`POST /api/v1/logout/all`). An app also lists the account's sign-ins, each with the name the device gave
 itself, when it began and when it was last used, and ends one of them (`/api/v1/sessions`): a lost phone is signed
-out from the laptop.
+out from the laptop. An event stream the lost device holds open closes within 25 seconds.
 
 ## Backup
 
