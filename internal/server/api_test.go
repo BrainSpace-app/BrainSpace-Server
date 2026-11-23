@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -127,5 +128,79 @@ func TestTheBodyTimeFollowsTheUploadLimit(t *testing.T) {
 	}
 	if got := bodyTimeoutFor(512 << 20); got != 80*time.Minute {
 		t.Fatalf("for 512 MB: %v", got)
+	}
+}
+
+func TestParallelUploadsDoNotOvershootTheQuota(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			f.addUser("ada", "password of ada")
+			ada := f.signIn("ada", "password of ada")
+			for range 3 {
+				ada.expect(200, "POST", "/docs/"+deck+"/updates", bytes.Repeat([]byte("x"), 1<<20))
+			}
+			ada.expect(200, "POST", "/docs/"+deck+"/updates", bytes.Repeat([]byte("x"), 1<<19))
+			// 3.5 of 4 MiB are used: of eight uploads of 0.4 MiB at once, one fits
+			var wg sync.WaitGroup
+			statuses := make(chan int, 8)
+			for i := range 8 {
+				wg.Go(func() {
+					path := "/docs/" + deck + "/updates"
+					if i%2 == 1 {
+						path = fmt.Sprintf("/docs/%s/media/%064x", deck, i)
+					}
+					method := map[bool]string{true: "PUT", false: "POST"}[i%2 == 1]
+					status, _, _ := ada.call(method, path, bytes.Repeat([]byte("y"), 400<<10))
+					statuses <- status
+				})
+			}
+			wg.Wait()
+			close(statuses)
+			stored := 0
+			for status := range statuses {
+				switch status {
+				case 200, 204:
+					stored++
+				case 507:
+				default:
+					t.Errorf("an upload: %d", status)
+				}
+			}
+			if stored != 1 {
+				t.Fatalf("%d of the uploads were stored", stored)
+			}
+		})
+	}
+}
+
+func TestParallelUploadsOfOneImageKeepIt(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			f.addUser("ada", "password of ada")
+			ada := f.signIn("ada", "password of ada")
+			for range 3 {
+				ada.expect(200, "POST", "/docs/"+deck+"/updates", bytes.Repeat([]byte("x"), 1<<20))
+			}
+			ada.expect(200, "POST", "/docs/"+deck+"/updates", bytes.Repeat([]byte("x"), 3<<18))
+			image := fmt.Sprintf("/docs/%s/media/%064x", deck, 1)
+			var wg sync.WaitGroup
+			statuses := make(chan int, 8)
+			for range 8 {
+				wg.Go(func() {
+					status, _, _ := ada.call("PUT", image, bytes.Repeat([]byte("y"), 200<<10))
+					statuses <- status
+				})
+			}
+			wg.Wait()
+			close(statuses)
+			for status := range statuses {
+				if status != 204 {
+					t.Errorf("an upload of the image: %d", status)
+				}
+			}
+			ada.expect(200, "GET", image, nil)
+		})
 	}
 }

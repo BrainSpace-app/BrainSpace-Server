@@ -210,6 +210,8 @@ func (s *Server) failStore(w http.ResponseWriter, err error) {
 		fail(w, http.StatusNotFound, "not found")
 	case errors.Is(err, store.ErrConflict):
 		fail(w, http.StatusConflict, "exists already")
+	case errors.Is(err, store.ErrQuota):
+		storageFull(w)
 	default:
 		s.log.Error("request failed", "error", err)
 		fail(w, http.StatusInternalServerError, "the server could not do that")

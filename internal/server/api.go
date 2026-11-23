@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -175,21 +176,31 @@ func (s *Server) writable(w http.ResponseWriter, r *http.Request, user *store.Us
 	return doc
 }
 
-// room tells whether the document's owner may store size more bytes; it answers itself when not.
+// room tells whether the document's owner may store size more bytes; it answers itself when not. It refuses early,
+// before a body is read; the store checks again as it stores.
 func (s *Server) room(w http.ResponseWriter, r *http.Request, doc *store.Doc, size int64) bool {
-	if s.cfg.QuotaBytes == 0 {
-		return true
-	}
-	used, err := s.store.Usage(r.Context(), doc.OwnerID)
+	full, err := s.full(r.Context(), doc, size)
 	if err != nil {
 		s.failStore(w, err)
 		return false
 	}
-	if used+size > s.cfg.QuotaBytes {
-		fail(w, http.StatusInsufficientStorage, "the storage of this document's owner is full")
+	if full {
+		storageFull(w)
 		return false
 	}
 	return true
+}
+
+func (s *Server) full(ctx context.Context, doc *store.Doc, size int64) (bool, error) {
+	if s.cfg.QuotaBytes == 0 {
+		return false, nil
+	}
+	used, err := s.store.Usage(ctx, doc.OwnerID)
+	return used+size > s.cfg.QuotaBytes, err
+}
+
+func storageFull(w http.ResponseWriter) {
+	fail(w, http.StatusInsufficientStorage, "the storage of this document's owner is full")
 }
 
 func (s *Server) changed(r *http.Request, doc *store.Doc) {
@@ -265,7 +276,7 @@ func (s *Server) postUpdate(w http.ResponseWriter, r *http.Request, user *store.
 	if !s.room(w, r, doc, int64(len(data))) {
 		return
 	}
-	seq, err := s.store.AddUpdate(r.Context(), doc, data)
+	seq, err := s.store.AddUpdate(r.Context(), doc, data, s.cfg.QuotaBytes)
 	if err != nil {
 		s.failStore(w, err)
 		return
@@ -372,20 +383,27 @@ func (s *Server) putMedia(w http.ResponseWriter, r *http.Request, user *store.Us
 	if doc == nil {
 		return
 	}
-	if have, err := s.store.MediaIDs(r.Context(), doc); err != nil {
-		s.failStore(w, err)
-		return
-	} else if have[id] {
-		// images are named by their content: it is there already
-		w.WriteHeader(http.StatusNoContent)
+	if have, err := s.hasMedia(r.Context(), doc, id); err != nil || have {
+		s.storedAlready(w, err)
 		return
 	}
 	if r.ContentLength > s.cfg.MaxUploadBytes {
 		fail(w, http.StatusRequestEntityTooLarge, "too large")
 		return
 	}
-	if r.ContentLength > 0 && !s.room(w, r, doc, r.ContentLength) {
-		return
+	if r.ContentLength > 0 {
+		if full, err := s.full(r.Context(), doc, r.ContentLength); err != nil {
+			s.failStore(w, err)
+			return
+		} else if full {
+			// a parallel upload of the same image may have filled the storage with it
+			if have, err := s.hasMedia(r.Context(), doc, id); err != nil || have {
+				s.storedAlready(w, err)
+			} else {
+				storageFull(w)
+			}
+			return
+		}
 	}
 	path := s.mediaPath(doc, id)
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
@@ -402,14 +420,28 @@ func (s *Server) putMedia(w http.ResponseWriter, r *http.Request, user *store.Us
 		fail(w, http.StatusBadRequest, "empty")
 		return
 	}
-	if !s.room(w, r, doc, size) {
-		return
-	}
 	if err := os.Rename(temporary, path); err != nil {
 		s.failStore(w, err)
 		return
 	}
-	if _, err := s.store.AddMedia(r.Context(), doc, id, size); err != nil {
+	if _, err := s.store.AddMedia(r.Context(), doc, id, size, s.cfg.QuotaBytes); err != nil {
+		if errors.Is(err, store.ErrQuota) {
+			_ = os.Remove(path)
+		}
+		s.failStore(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) hasMedia(ctx context.Context, doc *store.Doc, id string) (bool, error) {
+	have, err := s.store.MediaIDs(ctx, doc)
+	return have[id], err
+}
+
+// storedAlready answers an upload of an image that is there: images are named by their content.
+func (s *Server) storedAlready(w http.ResponseWriter, err error) {
+	if err != nil {
 		s.failStore(w, err)
 		return
 	}

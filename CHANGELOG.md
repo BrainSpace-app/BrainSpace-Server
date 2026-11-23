@@ -15,6 +15,8 @@
 - The API no longer tells which user names have an account: one answer for unknown, blocked and not set up, and a
   limit per account on looking users up. `GET /api/v1/users/{name}/key` answers 404 instead of 409 for a user who
   has not set up sync, and sharing with such a user answers 404 instead of 204.
+- The quota is checked as an upload is stored, so parallel uploads cannot overshoot it. Parallel uploads of one
+  image keep it, also when it fills the storage.
 
 ## 0.1.0 (2026-11-21)
 
