@@ -26,6 +26,8 @@
   name again first.
 - Sign-ins, wrong passwords, refused sign-ins, new accounts, confirmed addresses, passwords set through a mail, and the
   start, role changes and end of sharing are logged.
+- The docs say that shared decks need no accepting, that the server runs as one instance, and how media ids are
+  checked.
 
 ## 0.1.0 (2026-11-21)
 
