@@ -761,10 +761,8 @@ func TestEvents(t *testing.T) {
 }
 
 func TestEventsEndWithTheSignIn(t *testing.T) {
-	ping := eventPing
-	eventPing = 20 * time.Millisecond
-	t.Cleanup(func() { eventPing = ping })
 	f := start(t, "", nil)
+	f.srv.pingEvery = 20 * time.Millisecond
 	f.addUser("ada", "correct horse battery")
 	ada := f.signIn("ada", "correct horse battery")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

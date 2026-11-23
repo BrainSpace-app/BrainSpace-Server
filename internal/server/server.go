@@ -32,7 +32,7 @@ const APIVersion = 1
 
 // Features names the optional abilities of this server, which /api/v1/info lists. An app uses one only when the
 // server lists it; openapi.yaml says what each one means.
-var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients"}
+var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients", "events-ticket"}
 
 // Server serves the sign-in pages and the API.
 type Server struct {
@@ -59,6 +59,9 @@ type Server struct {
 	formAction           string
 	// corsOrigins are the registered clients' origins, which may call /token and the API from a browser
 	corsOrigins []string
+	tickets     tickets
+	// how often the event stream sends a ping and checks that its sign-in still works
+	pingEvery time.Duration
 }
 
 // bodyTimeoutFor is how long a request may take to send its body: an upload of MAX_UPLOAD_MB at a slow connection's
@@ -75,7 +78,8 @@ func bodyTimeoutFor(maxUploadBytes int64) time.Duration {
 // one that is set up wrong is an error.
 func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Logger) (*Server, error) {
 	s := &Server{cfg: cfg, store: st, log: log, hub: newHub(), bodyTimeout: bodyTimeoutFor(cfg.MaxUploadBytes),
-		formAction: formAction(cfg.Clients), corsOrigins: clientOrigins(cfg.Clients)}
+		formAction: formAction(cfg.Clients), corsOrigins: append(clientOrigins(cfg.Clients), cfg.CORSOrigins...),
+		pingEvery: 25 * time.Second}
 	if n, err := st.DeleteTokensOfOtherClients(ctx, clientIDs(cfg.Clients)); err != nil {
 		return nil, err
 	} else if n > 0 {
@@ -136,16 +140,19 @@ func clientIDs(clients []config.Client) []string {
 	return ids
 }
 
-// cors lets a registered client's web page call /token and the API from another origin. Tokens travel in the
-// Authorization header, never in cookies, so no credentials are allowed.
+// cors lets a web page of a registered client or of CORS_ORIGINS call /token and the API from another origin.
+// Tokens travel in the Authorization header, never in cookies, so no credentials are allowed.
 func (s *Server) cors(w http.ResponseWriter, r *http.Request) bool {
 	origin := r.Header.Get("Origin")
-	if origin == "" || !slices.Contains(s.corsOrigins, origin) || (r.URL.Path != "/token" && !strings.HasPrefix(r.URL.Path, "/api/")) {
+	if origin == "" || (r.URL.Path != "/token" && !strings.HasPrefix(r.URL.Path, "/api/")) {
 		return false
 	}
 	h := w.Header()
-	h.Set("Access-Control-Allow-Origin", origin)
 	h.Add("Vary", "Origin")
+	if !slices.Contains(s.corsOrigins, strings.ToLower(origin)) {
+		return false
+	}
+	h.Set("Access-Control-Allow-Origin", origin)
 	h.Set("Access-Control-Expose-Headers", "ETag, Retry-After, X-More, X-Update-Count, X-Role")
 	if r.Method != http.MethodOptions || r.Header.Get("Access-Control-Request-Method") == "" {
 		return false
@@ -190,7 +197,8 @@ func (s *Server) Handler() http.Handler {
 	api("GET /api/v1/keys", s.getKeys)
 	api("PUT /api/v1/keys", s.putKeys)
 	api("GET /api/v1/users/{name}/key", s.userKey)
-	api("GET /api/v1/events", s.events)
+	api("POST /api/v1/events/ticket", s.eventsTicket)
+	mux.HandleFunc("GET /api/v1/events", s.withTicket(s.events))
 	api("GET /api/v1/docs", s.listDocs)
 	api("GET /api/v1/docs/{doc}/updates", s.getUpdates)
 	api("POST /api/v1/docs/{doc}/updates", s.postUpdate)
@@ -340,13 +348,6 @@ func (s *Server) authenticated(next func(http.ResponseWriter, *http.Request, *st
 
 type sessionKey struct{}
 
-// sessionActive tells whether the request's sign-in was not ended since the request began.
-func (s *Server) sessionActive(r *http.Request) bool {
-	session, _ := r.Context().Value(sessionKey{}).(string)
-	active, err := s.store.SessionActive(r.Context(), session)
-	return err != nil || active
-}
-
 // --- telling apps that a document changed ---
 
 type hub struct {
@@ -385,9 +386,6 @@ func (h *hub) tell(userIDs []int64, docID string) {
 	}
 }
 
-// eventPing is how often an events stream is kept alive, and checked to still belong to a sign-in.
-var eventPing = 25 * time.Second
-
 func (s *Server) events(w http.ResponseWriter, r *http.Request, user *store.User) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -396,12 +394,15 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, user *store.User
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("X-Accel-Buffering", "no")
+	session, _ := r.Context().Value(sessionKey{}).(string)
 	ch, stop := s.hub.listen(user.ID)
 	defer stop()
 	_, _ = io.WriteString(w, ": connected\n\n")
 	flusher.Flush()
-	ping := time.NewTicker(eventPing)
+	ping := time.NewTicker(s.pingEvery)
 	defer ping.Stop()
+	// a refresh stores the new tokens just after it uses the old one, so a single check can find nothing
+	missed := 0
 	for {
 		select {
 		case <-r.Context().Done():
@@ -409,8 +410,12 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, user *store.User
 		case doc := <-ch:
 			_, _ = io.WriteString(w, "event: doc\ndata: "+doc+"\n\n")
 		case <-ping.C:
-			if !s.sessionActive(r) {
-				return
+			if _, err := s.store.SessionUser(r.Context(), session); errors.Is(err, store.ErrNotFound) {
+				if missed++; missed == 2 {
+					return
+				}
+			} else {
+				missed = 0
 			}
 			_, _ = io.WriteString(w, ": ping\n\n")
 		}

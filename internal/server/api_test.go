@@ -77,7 +77,7 @@ func TestInfoTellsNoVersion(t *testing.T) {
 	if strings.Contains(info, "1.2.3") || strings.Contains(info, `"version"`) || !strings.Contains(info, `"api":1`) {
 		t.Fatalf("info: %s", info)
 	}
-	if !strings.Contains(info, `"features":["share","events","snapshot-owner","oidc-pkce","logout-all","clients"]`) {
+	if !strings.Contains(info, `"features":["share","events","snapshot-owner","oidc-pkce","logout-all","clients","events-ticket"]`) {
 		t.Fatalf("info lists other features: %s", info)
 	}
 }

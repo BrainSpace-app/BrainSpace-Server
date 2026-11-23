@@ -95,9 +95,11 @@ type Config struct {
 	RateLimit int
 	// TrustedProxies are the reverse proxies whose X-Forwarded-For names the client's address.
 	TrustedProxies []netip.Prefix
-	Auth           Auth
-	Mail           Mail
-	Clients        []Client
+	// CORSOrigins are the web origins, like https://app.example.org, whose pages may call the API.
+	CORSOrigins []string
+	Auth        Auth
+	Mail        Mail
+	Clients     []Client
 }
 
 // Mail is how the server sends mail: links to confirm an address and to set a new password. Without a host it
@@ -152,6 +154,25 @@ func prefixes(list string) ([]netip.Prefix, error) {
 	return out, nil
 }
 
+// origins reads a list of web origins, e.g. "https://app.example.org, capacitor://localhost".
+func origins(list string) ([]string, error) {
+	var out []string
+	for _, item := range strings.FieldsFunc(list, func(r rune) bool { return r == ',' || r == ' ' }) {
+		u, err := url.Parse(item)
+		if err != nil || u.Scheme == "" || u.Host == "" || strings.Contains(u.Host, "*") || strings.TrimSuffix(u.Path, "/") != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+			return nil, fmt.Errorf("CORS_ORIGINS: %q is no origin like https://app.example.org", item)
+		}
+		scheme, host := strings.ToLower(u.Scheme), strings.ToLower(u.Host)
+		if scheme == "https" {
+			host = strings.TrimSuffix(host, ":443")
+		} else if scheme == "http" {
+			host = strings.TrimSuffix(host, ":80")
+		}
+		out = append(out, scheme+"://"+host)
+	}
+	return out, nil
+}
+
 // Load reads the configuration. A missing config file means local accounts without registration.
 func Load() (*Config, error) {
 	c := &Config{
@@ -178,6 +199,9 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("RATE_LIMIT must be a number of requests per minute, not %q", os.Getenv("RATE_LIMIT"))
 	}
 	if c.TrustedProxies, err = prefixes(env("TRUSTED_PROXY", "")); err != nil {
+		return nil, err
+	}
+	if c.CORSOrigins, err = origins(env("CORS_ORIGINS", "")); err != nil {
 		return nil, err
 	}
 	c.Auth.Local.Enabled = true

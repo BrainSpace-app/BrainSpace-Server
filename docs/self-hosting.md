@@ -52,6 +52,14 @@ sync.example.org {
 ```
 
 (`flush_interval -1` passes the server's change notifications on at once; with nginx use `proxy_buffering off`.)
+A client that opens the notifications with a ticket has it in the address, so it can appear in the proxy's access
+log; a ticket works once and for a minute only. Tickets and notifications live in the server's memory: run one
+server process per database.
+
+A web page served from another address than the server (a web app of your own, a web view) may call `/token` and the
+API only when its origin is in `CORS_ORIGINS` in `.env`, for example `CORS_ORIGINS=https://app.example.org`. List
+exact origins; `*` is refused. The origins of registered clients' `redirect_uris` (below) need no entry, and
+neither does the desktop app, which sends its requests from its own process.
 Behind a proxy, set `TRUSTED_PROXY` in `.env` to its address (for example `TRUSTED_PROXY=172.16.0.0/12` for a proxy
 in another container, or `127.0.0.1` on the same host without Docker), so the server limits sign-ins per client and
 not for all of them at once. Without it, the server ignores `X-Forwarded-For`. Or
@@ -184,7 +192,7 @@ connections close after 2 minutes.
 ## Lost devices
 
 `user signout <name>` signs an account out on every device without blocking it, and an app can do the same for its
-own account (`POST /api/v1/logout/all`). An event stream the lost device holds open closes within 25 seconds.
+own account (`POST /api/v1/logout/all`). An event stream the lost device holds open closes within a minute.
 
 ## Deleting an account
 

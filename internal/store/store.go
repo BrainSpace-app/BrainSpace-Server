@@ -925,11 +925,22 @@ func (s *Store) lockUser(ctx context.Context, tx *sql.Tx, userID int64) error {
 	return err
 }
 
-// SessionActive tells whether the sign-in still has tokens.
-func (s *Store) SessionActive(ctx context.Context, session string) (bool, error) {
-	var n int
-	err := s.row(ctx, s.db, `SELECT COUNT(*) FROM tokens WHERE session = ?`, session).Scan(&n)
-	return n > 0, err
+// SessionUser returns the account of a sign-in that has a token left that works.
+func (s *Store) SessionUser(ctx context.Context, session string) (*User, error) {
+	var userID int64
+	at := now()
+	err := s.row(ctx, s.db, `SELECT user_id FROM tokens WHERE session = ? AND used_at = 0 AND expires_at >= ? AND (session_ends = 0 OR session_ends >= ?) LIMIT 1`, session, at, at).Scan(&userID)
+	if err != nil {
+		return nil, notFound(err)
+	}
+	u, err := s.User(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if u.Disabled {
+		return nil, ErrNotFound
+	}
+	return u, nil
 }
 
 // DeleteSession removes all tokens of a sign-in.

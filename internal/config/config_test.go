@@ -81,6 +81,9 @@ func TestRefused(t *testing.T) {
 		"a lifetime that is no number":     {"", map[string]string{"SESSION_MAX_DAYS": "-1"}, "SESSION_MAX_DAYS"},
 		"a rate that is no number":         {"", map[string]string{"RATE_LIMIT": "many"}, "RATE_LIMIT"},
 		"a proxy that is no address":       {"", map[string]string{"TRUSTED_PROXY": "10.0.0.1, proxy.local"}, "TRUSTED_PROXY"},
+		"an origin with a path":            {"", map[string]string{"CORS_ORIGINS": "https://app.example.org/app"}, "CORS_ORIGINS"},
+		"every origin":                     {"", map[string]string{"CORS_ORIGINS": "*"}, "CORS_ORIGINS"},
+		"a wildcard origin":                {"", map[string]string{"CORS_ORIGINS": "https://*.example.org"}, "CORS_ORIGINS"},
 		"an allowed address, not a domain": {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, allowed_domains: [ada@example.org] }\n", nil, "allowed_domains"},
 		"a claim without a value":          {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, required_claim: { name: groups } }\n", nil, "required_claim"},
 		"broken yaml":                      {"auth: [", nil, "config.yaml"},
@@ -144,5 +147,15 @@ func TestClients(t *testing.T) {
 		if _, err := load(t, "clients: "+bad+"\n", nil); err == nil {
 			t.Errorf("accepted %s", bad)
 		}
+	}
+}
+
+func TestCORSOrigins(t *testing.T) {
+	c, err := load(t, "", map[string]string{"CORS_ORIGINS": "https://App.example.org:443/, capacitor://localhost"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(c.CORSOrigins, " ") != "https://app.example.org capacitor://localhost" {
+		t.Fatalf("origins: %v", c.CORSOrigins)
 	}
 }
