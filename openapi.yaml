@@ -125,8 +125,10 @@ paths:
                       it does not know. `share`: documents with several members, their keys and roles (`/keys`,
                       `/members`). `events`: `/api/v1/events` tells about new updates as they come. `snapshot-owner`:
                       only a document's owner writes its snapshot. `oidc-pkce`: sign-in through OpenID Connect
-                      providers uses PKCE.
-                    examples: [[share, events, snapshot-owner, oidc-pkce]]
+                      providers uses PKCE. `write-limits`: a snapshot with `X-Seq` is refused when it would replace
+                      updates the app has not read; a member's writes into documents of others are limited (429 with
+                      `Retry-After`); the owner deletes single updates (`DELETE /api/v1/docs/{doc}/updates/{seq}`).
+                    examples: [[share, events, snapshot-owner, oidc-pkce, write-limits]]
                   maxUploadBytes: { type: integer }
                   auth:
                     type: object
