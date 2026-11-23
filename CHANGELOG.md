@@ -7,6 +7,9 @@
   then. A verified address that changed at the provider is taken over at sign-in. The server asks the provider to
   let the person pick an account (`prompt`), passes an app's `login_hint` on (feature `login-hint`), and
   `/api/v1/info` says which providers can be reached (feature `oidc-available`).
+- Accounts have a role (user or administrator) and can have a quota of their own: `user add --admin`, `user admin`
+  and `user quota` set them, and a provider's `admin_claim` and `quota_claim` set them at every sign-in.
+  `/api/v1/me` tells both (feature `roles`).
 
 ## 0.1.0 (2026-11-21)
 
