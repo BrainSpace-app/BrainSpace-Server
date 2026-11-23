@@ -1611,15 +1611,31 @@ func (s *Store) deleteUpdates(ctx context.Context, tx *sql.Tx, doc *Doc, upto in
 	return freed, n, rows.Err()
 }
 
-// Snapshot replaces the updates up to a number by one that holds them all.
-func (s *Store) Snapshot(ctx context.Context, doc *Doc, upto int64, data []byte) error {
+// UpdatesSize is how many bytes the document's updates up to a number hold.
+func (s *Store) UpdatesSize(ctx context.Context, doc *Doc, upto int64) (int64, error) {
+	var n int64
+	err := s.row(ctx, s.db, `SELECT COALESCE(SUM(LENGTH(data)), 0) FROM doc_updates WHERE doc_pk = ? AND seq <= ?`, doc.PK, upto).Scan(&n)
+	return n, err
+}
+
+// Snapshot replaces the updates up to a number by one that holds them all; ErrQuota when it holds more than they
+// did and the difference does not fit into the owner's quota. One that holds less is always taken: it gives room back.
+func (s *Store) Snapshot(ctx context.Context, doc *Doc, upto int64, data []byte, defaultQuota int64) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
+		if err := s.lockOwner(ctx, tx, doc); err != nil {
+			return err
+		}
 		freed, n, err := s.deleteUpdates(ctx, tx, doc, upto)
 		if err != nil {
 			return err
 		}
 		if n == 0 {
 			return ErrNotFound
+		}
+		if growth := int64(len(data)) - freed; growth > 0 {
+			if err := s.fits(ctx, tx, doc, growth, defaultQuota); err != nil {
+				return err
+			}
 		}
 		if _, err := s.exec(ctx, tx, `INSERT INTO doc_updates (doc_pk, seq, data, created_at, snapshot) VALUES (?, ?, ?, ?, 1)`, doc.PK, upto, data, now()); err != nil {
 			return err

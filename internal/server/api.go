@@ -353,6 +353,13 @@ func (s *Server) putSnapshot(w http.ResponseWriter, r *http.Request, user *store
 	if !coversWhatWasRead(w, r, doc, upto) {
 		return
 	}
+	if r.ContentLength > s.cfg.MaxUploadBytes {
+		fail(w, http.StatusRequestEntityTooLarge, "too large")
+		return
+	}
+	if r.ContentLength > 0 && !s.roomForSnapshot(w, r, doc, upto, r.ContentLength) {
+		return
+	}
 	data, ok := readBody(w, r, s.cfg.MaxUploadBytes)
 	if !ok {
 		return
@@ -361,11 +368,22 @@ func (s *Server) putSnapshot(w http.ResponseWriter, r *http.Request, user *store
 		fail(w, http.StatusBadRequest, "empty")
 		return
 	}
-	if err := s.store.Snapshot(r.Context(), doc, upto, data); err != nil {
+	if err := s.store.Snapshot(r.Context(), doc, upto, data, s.cfg.QuotaBytes); err != nil {
 		s.failStore(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// roomForSnapshot tells whether a snapshot of size bytes fits in place of the updates it replaces; it answers itself
+// when not.
+func (s *Server) roomForSnapshot(w http.ResponseWriter, r *http.Request, doc *store.Doc, upto, size int64) bool {
+	replaced, err := s.store.UpdatesSize(r.Context(), doc, upto)
+	if err != nil {
+		s.failStore(w, err)
+		return false
+	}
+	return size <= replaced || s.room(w, r, doc, size-replaced)
 }
 
 // coversWhatWasRead checks X-Seq, the last update the app had read as it built the snapshot: the snapshot must not

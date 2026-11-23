@@ -3,8 +3,10 @@ package server
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -17,6 +19,7 @@ import (
 	"time"
 
 	"github.com/BrainSpace-app/BrainSpace-Server/internal/config"
+	"github.com/BrainSpace-app/BrainSpace-Server/internal/store"
 )
 
 func TestWhatMembersMayUpload(t *testing.T) {
@@ -426,5 +429,52 @@ func TestARefusedLargeUploadIsReadToTheEnd(t *testing.T) {
 	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
 	if err != nil || res.StatusCode != 409 {
 		t.Fatalf("answer: %v %v", res, err)
+	}
+}
+
+func TestASnapshotCountsAgainstTheQuota(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			f.addUser("ada", "password of ada")
+			ada := f.signIn("ada", "password of ada")
+			ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("one"))
+			ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("two"))
+			for range 3 {
+				ada.expect(200, "POST", "/docs/user/updates", bytes.Repeat([]byte("x"), 1<<20))
+			}
+			ada.expect(200, "POST", "/docs/user/updates", bytes.Repeat([]byte("x"), 1<<20-16))
+			usage := func() int {
+				var me struct{ UsedBytes int }
+				_ = json.Unmarshal(ada.expect(200, "GET", "/me", nil), &me)
+				return me.UsedBytes
+			}
+			before := usage()
+
+			// 10 bytes are left: a snapshot may grow by them, not by more
+			ada.expect(507, "PUT", "/docs/"+deck+"/snapshot?upto=2", bytes.Repeat([]byte("s"), 1<<20))
+			ada.expect(507, "PUT", "/docs/"+deck+"/snapshot?upto=2", []byte("one+two+three+four"))
+			doc, err := f.store.Doc(context.Background(), f.userID("ada"), deck)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.store.Snapshot(context.Background(), doc, 2, bytes.Repeat([]byte("s"), 1<<20), f.cfg.QuotaBytes); !errors.Is(err, store.ErrQuota) {
+				t.Fatalf("a snapshot over the quota in the store: %v", err)
+			}
+			if got := ada.updates(deck, 0); len(got) != 2 || usage() != before {
+				t.Fatalf("after the refused snapshots: %v, usage %d of %d", got, usage(), before)
+			}
+			ada.expect(204, "PUT", "/docs/"+deck+"/snapshot?upto=2", []byte("one+two+four"))
+
+			// over the quota, a snapshot that holds less still gives room back
+			small := int64(1 << 20)
+			if err := f.store.SetQuota(context.Background(), f.userID("ada"), &small); err != nil {
+				t.Fatal(err)
+			}
+			ada.expect(204, "PUT", "/docs/"+deck+"/snapshot?upto=2", []byte("1+2"))
+			if got := ada.updates(deck, 0); len(got) != 1 || got[2] != "1+2" || usage() != before-3 {
+				t.Fatalf("after the smaller snapshot: %v, usage %d", got, usage())
+			}
+		})
 	}
 }
