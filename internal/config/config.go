@@ -42,6 +42,12 @@ type OIDCProvider struct {
 	// Prompt is sent to the provider as prompt; nil for select_account, so a person with several accounts there
 	// picks one instead of being signed in with the last.
 	Prompt *string `yaml:"prompt"`
+	// AdminClaim, when set, makes the people whose identity token has it administrators and everyone else signing in
+	// through the provider users, at every sign-in.
+	AdminClaim *Claim `yaml:"admin_claim"`
+	// QuotaClaim, when set, names a claim with the person's quota in megabytes (0 for no limit), applied at every
+	// sign-in; without the claim, the server's QUOTA_MB applies.
+	QuotaClaim string `yaml:"quota_claim"`
 }
 
 // PromptValue is the prompt to send to the provider, or empty for none.
@@ -267,6 +273,7 @@ func (c *Config) validate() error {
 		c.Auth.OIDC.Providers = nil
 	}
 	seen := map[string]bool{}
+	var adminClaims, quotaClaims int
 	for i := range c.Auth.OIDC.Providers {
 		p := &c.Auth.OIDC.Providers[i]
 		if p.ID == "" || strings.ContainsAny(p.ID, "/?# ") || seen[p.ID] {
@@ -297,6 +304,15 @@ func (c *Config) validate() error {
 		if c := p.RequiredClaim; c != nil && (c.Name == "" || c.Value == "") {
 			return fmt.Errorf("auth.oidc.providers[%s]: required_claim needs a name and a value", p.ID)
 		}
+		if c := p.AdminClaim; c != nil && (c.Name == "" || c.Value == "") {
+			return fmt.Errorf("auth.oidc.providers[%s]: admin_claim needs a name and a value", p.ID)
+		}
+		if p.AdminClaim != nil {
+			adminClaims++
+		}
+		if p.QuotaClaim != "" {
+			quotaClaims++
+		}
 		if p.SessionDays < 0 {
 			return fmt.Errorf("auth.oidc.providers[%s]: session_days must be a number of days", p.ID)
 		}
@@ -310,6 +326,10 @@ func (c *Config) validate() error {
 				return fmt.Errorf("auth.oidc.providers[%s]: prompt may hold login, consent and select_account, not %q", p.ID, value)
 			}
 		}
+	}
+	// an account linked to two of them would get the role or quota of whichever it signed in through last
+	if adminClaims > 1 || quotaClaims > 1 {
+		return errors.New("auth.oidc.providers: only one provider may set admin_claim, and only one quota_claim")
 	}
 	if err := c.validateClients(); err != nil {
 		return err

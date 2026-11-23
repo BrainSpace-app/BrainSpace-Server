@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"math"
 	"net/http"
 	"net/mail"
 	"net/url"
@@ -19,6 +20,7 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1065,7 +1067,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if request.LinkUserID != 0 {
-		s.finishLink(w, r, request, provider, idToken)
+		s.finishLink(w, r, request, provider, idToken, all)
 		return
 	}
 	user, err := s.store.UserByIdentity(r.Context(), idToken.Issuer, idToken.Subject)
@@ -1097,11 +1099,71 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.followAddress(r.Context(), user, store.CleanName(claims.Email))
+	if err := s.followClaims(r.Context(), provider.config, user, all); err != nil {
+		s.failStore(w, err)
+		return
+	}
 	if request.ForAccount {
 		s.finishAccount(w, r, request, user, provider.config.ID, raw)
 		return
 	}
 	s.finish(w, r, request, user, provider.config.ID)
+}
+
+// followClaims gives the account the role and quota the provider's claims say, when the provider is set up for it.
+// A role it cannot take away is an error, so the sign-in fails rather than keep the administrator.
+func (s *Server) followClaims(ctx context.Context, p config.OIDCProvider, user *store.User, claims map[string]any) error {
+	if c := p.AdminClaim; c != nil {
+		role := store.RoleUser
+		if claimHas(claims[c.Name], c.Value) {
+			role = store.RoleAdmin
+		}
+		if role != user.Role {
+			if err := s.store.SetRole(ctx, user.ID, role); err != nil {
+				if role == store.RoleUser {
+					return fmt.Errorf("role from the provider: %w", err)
+				}
+				s.log.Error("role from the provider", "error", err)
+			} else {
+				s.log.Info("role taken over from the provider", "user", user.Name, "role", role)
+				user.Role = role
+			}
+		}
+	}
+	if p.QuotaClaim != "" {
+		quota := quotaClaim(claims[p.QuotaClaim])
+		if (quota == nil) != (user.Quota == nil) || (quota != nil && *quota != *user.Quota) {
+			if err := s.store.SetQuota(ctx, user.ID, quota); err != nil {
+				s.log.Error("quota from the provider", "error", err)
+			} else {
+				user.Quota = quota
+			}
+		}
+	}
+	return nil
+}
+
+// quotaClaim reads a quota in megabytes from a claim, a number or a numeric string; nil when there is none.
+func quotaClaim(claim any) *int64 {
+	var mb float64
+	switch v := claim.(type) {
+	case float64:
+		mb = v
+	case string:
+		parsed, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		if err != nil {
+			return nil
+		}
+		mb = parsed
+	default:
+		return nil
+	}
+	if !(mb >= 0 && mb <= 1<<40) || math.Signbit(mb) {
+		return nil
+	}
+	// rounded up, since 0 bytes would mean no limit
+	bytes := int64(math.Ceil(mb * (1 << 20)))
+	return &bytes
 }
 
 // followAddress takes over the address the provider has verified for the account, when it changed there and the

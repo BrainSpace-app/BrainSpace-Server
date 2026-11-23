@@ -50,6 +50,9 @@
   its password (feature `identities`). Linking and unlinking go through a link the app opens in a browser window,
   which first shows that it is the account's owner. Setting a password, there or with `user passwd`, ends the reset
   links sent before. A rate-limited API request gets a JSON error.
+- Accounts have a role (user or administrator) and can have a quota of their own: `user add --admin`, `user admin`
+  and `user quota` set them, and a provider's `admin_claim` and `quota_claim` set them at every sign-in.
+  `/api/v1/me` tells both (feature `roles`).
 
 ## 0.1.0 (2026-11-21)
 

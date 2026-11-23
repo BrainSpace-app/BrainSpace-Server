@@ -68,25 +68,28 @@ func TestRefused(t *testing.T) {
 		env  map[string]string
 		want string
 	}{
-		"nobody can sign in":               {"auth:\n  local: { enabled: false }\n", nil, "nobody could sign in"},
-		"oidc off hides providers":         {"auth:\n  local: { enabled: false }\n  oidc:\n    enabled: false\n    providers:\n      - { id: a, issuer: https://x, client_id: c }\n", nil, "nobody could sign in"},
-		"a secret that is not set":         {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, client_secret_env: NOT_SET_ANYWHERE }\n", nil, "NOT_SET_ANYWHERE is empty"},
-		"two providers of one id":          {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c }\n      - { id: a, issuer: https://y, client_id: c }\n", nil, "unique"},
-		"a provider without issuer":        {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, client_id: c }\n", nil, "issuer and client_id"},
-		"no address":                       {"", map[string]string{"PUBLIC_URL": "sync.example.org"}, "PUBLIC_URL"},
-		"half of TLS":                      {"", map[string]string{"TLS_CERT": "/cert.pem"}, "TLS_CERT and TLS_KEY"},
-		"a quota that is no number":        {"", map[string]string{"QUOTA_MB": "lots"}, "QUOTA_MB"},
-		"mail without a sender":            {"", map[string]string{"SMTP_HOST": "smtp.example.org"}, "SMTP_FROM"},
-		"mail with an unknown TLS":         {"", map[string]string{"SMTP_HOST": "smtp.example.org", "SMTP_FROM": "a@example.org", "SMTP_TLS": "maybe"}, "SMTP_TLS"},
-		"a lifetime that is no number":     {"", map[string]string{"SESSION_MAX_DAYS": "-1"}, "SESSION_MAX_DAYS"},
-		"a rate that is no number":         {"", map[string]string{"RATE_LIMIT": "many"}, "RATE_LIMIT"},
-		"a proxy that is no address":       {"", map[string]string{"TRUSTED_PROXY": "10.0.0.1, proxy.local"}, "TRUSTED_PROXY"},
-		"an origin with a path":            {"", map[string]string{"CORS_ORIGINS": "https://app.example.org/app"}, "CORS_ORIGINS"},
-		"every origin":                     {"", map[string]string{"CORS_ORIGINS": "*"}, "CORS_ORIGINS"},
-		"a wildcard origin":                {"", map[string]string{"CORS_ORIGINS": "https://*.example.org"}, "CORS_ORIGINS"},
-		"an allowed address, not a domain": {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, allowed_domains: [ada@example.org] }\n", nil, "allowed_domains"},
-		"a claim without a value":          {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, required_claim: { name: groups } }\n", nil, "required_claim"},
-		"broken yaml":                      {"auth: [", nil, "config.yaml"},
+		"nobody can sign in":                {"auth:\n  local: { enabled: false }\n", nil, "nobody could sign in"},
+		"oidc off hides providers":          {"auth:\n  local: { enabled: false }\n  oidc:\n    enabled: false\n    providers:\n      - { id: a, issuer: https://x, client_id: c }\n", nil, "nobody could sign in"},
+		"a secret that is not set":          {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, client_secret_env: NOT_SET_ANYWHERE }\n", nil, "NOT_SET_ANYWHERE is empty"},
+		"two providers of one id":           {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c }\n      - { id: a, issuer: https://y, client_id: c }\n", nil, "unique"},
+		"a provider without issuer":         {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, client_id: c }\n", nil, "issuer and client_id"},
+		"no address":                        {"", map[string]string{"PUBLIC_URL": "sync.example.org"}, "PUBLIC_URL"},
+		"half of TLS":                       {"", map[string]string{"TLS_CERT": "/cert.pem"}, "TLS_CERT and TLS_KEY"},
+		"a quota that is no number":         {"", map[string]string{"QUOTA_MB": "lots"}, "QUOTA_MB"},
+		"mail without a sender":             {"", map[string]string{"SMTP_HOST": "smtp.example.org"}, "SMTP_FROM"},
+		"mail with an unknown TLS":          {"", map[string]string{"SMTP_HOST": "smtp.example.org", "SMTP_FROM": "a@example.org", "SMTP_TLS": "maybe"}, "SMTP_TLS"},
+		"a lifetime that is no number":      {"", map[string]string{"SESSION_MAX_DAYS": "-1"}, "SESSION_MAX_DAYS"},
+		"a rate that is no number":          {"", map[string]string{"RATE_LIMIT": "many"}, "RATE_LIMIT"},
+		"a proxy that is no address":        {"", map[string]string{"TRUSTED_PROXY": "10.0.0.1, proxy.local"}, "TRUSTED_PROXY"},
+		"an origin with a path":             {"", map[string]string{"CORS_ORIGINS": "https://app.example.org/app"}, "CORS_ORIGINS"},
+		"every origin":                      {"", map[string]string{"CORS_ORIGINS": "*"}, "CORS_ORIGINS"},
+		"a wildcard origin":                 {"", map[string]string{"CORS_ORIGINS": "https://*.example.org"}, "CORS_ORIGINS"},
+		"an allowed address, not a domain":  {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, allowed_domains: [ada@example.org] }\n", nil, "allowed_domains"},
+		"a claim without a value":           {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, required_claim: { name: groups } }\n", nil, "required_claim"},
+		"an admin claim without a value":    {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, admin_claim: { name: groups } }\n", nil, "admin_claim"},
+		"two providers with an admin claim": {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, admin_claim: { name: g, value: v } }\n      - { id: b, issuer: https://y, client_id: c, admin_claim: { name: g, value: v } }\n", nil, "only one provider"},
+		"two providers with a quota claim":  {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, quota_claim: q }\n      - { id: b, issuer: https://y, client_id: c, quota_claim: q }\n", nil, "only one provider"},
+		"broken yaml":                       {"auth: [", nil, "config.yaml"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -158,13 +161,14 @@ auth:
     providers:
       - { id: one, issuer: https://one.example, client_id: a, session_days: 7 }
       - { id: two, issuer: https://two.example, client_id: b, prompt: "login consent" }
-      - { id: three, issuer: https://three.example, client_id: c, prompt: "" }
+      - { id: three, issuer: https://three.example, client_id: c, prompt: "", admin_claim: { name: groups, value: admins }, quota_claim: quota_mb }
 `, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	p := c.Auth.OIDC.Providers
-	if p[0].SessionDays != 7 || p[0].PromptValue() != "select_account" || p[1].PromptValue() != "login consent" || p[2].PromptValue() != "" {
+	if p[0].SessionDays != 7 || p[0].PromptValue() != "select_account" || p[1].PromptValue() != "login consent" || p[2].PromptValue() != "" ||
+		p[0].AdminClaim != nil || p[2].AdminClaim.Value != "admins" || p[2].QuotaClaim != "quota_mb" {
 		t.Fatalf("providers: %+v", p)
 	}
 	for _, bad := range []string{"session_days: -1", `prompt: "always"`, `prompt: "none"`, `prompt: "none login"`} {

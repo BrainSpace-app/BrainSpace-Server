@@ -291,6 +291,11 @@ ALTER TABLE auth_requests ADD COLUMN link_purpose TEXT NOT NULL DEFAULT '';
 ALTER TABLE auth_requests ADD COLUMN link_provider TEXT NOT NULL DEFAULT '';
 -- set once the person in the window has shown to be the account's owner
 ALTER TABLE auth_requests ADD COLUMN link_proven INTEGER NOT NULL DEFAULT 0;
+`, `
+-- user or admin
+ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user';
+-- what the account's documents may hold, NULL for the server's QUOTA_MB and 0 for no limit
+ALTER TABLE users ADD COLUMN quota_bytes BIGINT;
 `}
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -342,19 +347,47 @@ type User struct {
 	EmailVerified bool
 	Keys          string
 	PublicKey     string
+	Role          string
+	// Quota is what the account's documents may hold in bytes, 0 for no limit; nil for the server's default.
+	Quota *int64
 }
 
-const userColumns = `id, name, email, password_hash, disabled, email_verified, keys, public_key`
+const (
+	RoleUser  = "user"
+	RoleAdmin = "admin"
+)
+
+const userColumns = `id, name, email, password_hash, disabled, email_verified, keys, public_key, role, quota_bytes`
 
 func scanUser(row interface{ Scan(...any) error }) (*User, error) {
 	var u User
 	var disabled, verified int
-	if err := row.Scan(&u.ID, &u.Name, &u.Email, &u.PasswordHash, &disabled, &verified, &u.Keys, &u.PublicKey); err != nil {
+	var quota sql.NullInt64
+	if err := row.Scan(&u.ID, &u.Name, &u.Email, &u.PasswordHash, &disabled, &verified, &u.Keys, &u.PublicKey, &u.Role, &quota); err != nil {
 		return nil, notFound(err)
 	}
 	u.Disabled = disabled != 0
 	u.EmailVerified = verified != 0
+	if quota.Valid {
+		u.Quota = &quota.Int64
+	}
 	return &u, nil
+}
+
+// SetRole makes the account an administrator or a user.
+func (s *Store) SetRole(ctx context.Context, id int64, role string) error {
+	_, err := s.exec(ctx, s.db, `UPDATE users SET role = ? WHERE id = ?`, role, id)
+	return err
+}
+
+// SetQuota sets what the account's documents may hold in bytes (0 for no limit), or nil for the server's default.
+func (s *Store) SetQuota(ctx context.Context, id int64, quota *int64) error {
+	var value any
+	if quota != nil {
+		value = *quota
+	}
+	_, err := s.exec(ctx, s.db, `UPDATE users SET quota_bytes = ? WHERE id = ?`, value, id)
+	return err
 }
 
 // CleanName is a user name as it is stored and compared.
@@ -1298,6 +1331,20 @@ func (s *Store) EnsureDoc(ctx context.Context, userID int64, id string) (*Doc, e
 	return s.Doc(ctx, userID, id)
 }
 
+// QuotaAndUsage is the account's own quota (nil for the server's) and what its documents hold, in one query.
+func (s *Store) QuotaAndUsage(ctx context.Context, userID int64) (*int64, int64, error) {
+	var quota sql.NullInt64
+	var used int64
+	err := s.row(ctx, s.db, `SELECT quota_bytes, (SELECT COALESCE(SUM(bytes), 0) FROM docs WHERE owner_id = users.id) FROM users WHERE id = ?`, userID).Scan(&quota, &used)
+	if err != nil {
+		return nil, 0, notFound(err)
+	}
+	if !quota.Valid {
+		return nil, used, nil
+	}
+	return &quota.Int64, used, nil
+}
+
 // Usage is how many bytes the user's own documents hold.
 func (s *Store) Usage(ctx context.Context, userID int64) (int64, error) {
 	var n int64
@@ -1308,16 +1355,14 @@ func (s *Store) Usage(ctx context.Context, userID int64) (int64, error) {
 // ErrQuota is returned when the document's owner may not store more.
 var ErrQuota = errors.New("the owner's storage is full")
 
-// reserve checks, in the transaction that stores them, that the document's owner may store size more bytes; quota 0
-// is no limit. The owner's row stays locked until the transaction ends, so two uploads cannot both take the last room.
-func (s *Store) reserve(ctx context.Context, tx *sql.Tx, doc *Doc, size, quota int64) error {
-	if quota == 0 {
-		return nil
-	}
+// reserve checks, in the transaction that stores them, that the document's owner may store size more bytes; the
+// owner's own quota (users.quota_bytes) takes the place of defaultQuota, 0 is no limit. The owner's row stays locked
+// until the transaction ends, so two uploads cannot both take the last room.
+func (s *Store) reserve(ctx context.Context, tx *sql.Tx, doc *Doc, size, defaultQuota int64) error {
 	if err := s.lockOwner(ctx, tx, doc); err != nil {
 		return err
 	}
-	return s.fits(ctx, tx, doc, size, quota)
+	return s.fits(ctx, tx, doc, size, defaultQuota)
 }
 
 // lockOwner makes writes to one owner's documents wait for each other on Postgres. NO KEY UPDATE, so sign-ins and
@@ -1330,25 +1375,24 @@ func (s *Store) lockOwner(ctx context.Context, tx *sql.Tx, doc *Doc) error {
 	return err
 }
 
-func (s *Store) fits(ctx context.Context, tx *sql.Tx, doc *Doc, size, quota int64) error {
-	if quota == 0 {
-		return nil
-	}
-	var used int64
-	if err := s.row(ctx, tx, `SELECT COALESCE(SUM(bytes), 0) FROM docs WHERE owner_id = ?`, doc.OwnerID).Scan(&used); err != nil {
+// fits tells in one query whether the owner may store size more: its own quota (NULL for the server's default) and
+// what its documents hold.
+func (s *Store) fits(ctx context.Context, tx *sql.Tx, doc *Doc, size, defaultQuota int64) error {
+	var quota, used int64
+	if err := s.row(ctx, tx, `SELECT COALESCE(quota_bytes, ?), (SELECT COALESCE(SUM(bytes), 0) FROM docs WHERE owner_id = users.id) FROM users WHERE id = ?`, defaultQuota, doc.OwnerID).Scan(&quota, &used); err != nil {
 		return err
 	}
-	if used+size > quota {
+	if quota != 0 && used+size > quota {
 		return ErrQuota
 	}
 	return nil
 }
 
-// AddUpdate appends an update and returns its number; ErrQuota when it does not fit into the owner's quota.
-func (s *Store) AddUpdate(ctx context.Context, doc *Doc, data []byte, quota int64) (int64, error) {
+// AddUpdate appends an update and returns its number; ErrQuota when it does not fit into the owner's quota (the server's default passed in).
+func (s *Store) AddUpdate(ctx context.Context, doc *Doc, data []byte, defaultQuota int64) (int64, error) {
 	var seq int64
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		if err := s.reserve(ctx, tx, doc, int64(len(data)), quota); err != nil {
+		if err := s.reserve(ctx, tx, doc, int64(len(data)), defaultQuota); err != nil {
 			return err
 		}
 		if err := s.row(ctx, tx, `UPDATE docs SET last_seq = last_seq + 1, bytes = bytes + ? WHERE pk = ? RETURNING last_seq`, len(data), doc.PK).Scan(&seq); err != nil {
@@ -1434,7 +1478,7 @@ func (s *Store) MediaIDs(ctx context.Context, doc *Doc) (map[string]bool, error)
 
 // AddMedia notes an image that was stored; false when it was there already, ErrQuota when it does not fit into the
 // owner's quota.
-func (s *Store) AddMedia(ctx context.Context, doc *Doc, id string, size, quota int64) (bool, error) {
+func (s *Store) AddMedia(ctx context.Context, doc *Doc, id string, size, defaultQuota int64) (bool, error) {
 	added := false
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		if err := s.lockOwner(ctx, tx, doc); err != nil {
@@ -1444,7 +1488,7 @@ func (s *Store) AddMedia(ctx context.Context, doc *Doc, id string, size, quota i
 		if err := s.row(ctx, tx, `SELECT COUNT(*) FROM media WHERE doc_pk = ? AND id = ?`, doc.PK, id).Scan(&n); err != nil || n > 0 {
 			return err
 		}
-		if err := s.fits(ctx, tx, doc, size, quota); err != nil {
+		if err := s.fits(ctx, tx, doc, size, defaultQuota); err != nil {
 			return err
 		}
 		added = true

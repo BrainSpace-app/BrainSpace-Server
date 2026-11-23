@@ -96,6 +96,8 @@ auth:
         required_claim: { name: groups, value: brainspace }   # optional: only with this claim value
         session_days: 7                           # optional: sign in at the provider again after 7 days
         prompt: select_account                    # the default; "" sends none
+        admin_claim: { name: groups, value: brainspace-admins }   # optional: who is an administrator
+        quota_claim: brainspace_quota_mb                          # optional: each person's quota in MB
 ```
 
 - `auth.local.enabled: false` removes the password form; `auth.oidc.enabled: false` removes all providers. At least
@@ -153,6 +155,17 @@ through a provider gets a first password the same way, through a link (`POST /ap
 token taken from a device cannot add one. Changing a password needs the current one and signs the other devices out. A password lets
 the account sign in without its provider, so `session_days` and the provider's decisions no longer bind it; switch
 `auth.local` off where only the provider should decide.
+
+#### Roles and quotas from the provider
+
+`admin_claim` makes everyone whose identity token has the claim with the value (or a list holding it) an
+administrator, and everyone else who signs in through that provider a user. `quota_claim` names a claim holding the
+person's quota in megabytes, as a number or a numeric string, 0 for no limit; without the claim, or with a value
+that is no number, the account gets the server's `QUOTA_MB`. Both apply at every sign-in through the provider, and
+when an account links an identity there, and replace what `user admin` and `user quota` set: with them, the provider decides. Without them, a sign-in leaves the
+role and the quota as they are. When the role cannot be taken away, the sign-in fails. Like an allow list, a change at the provider counts from the next sign-in. Only one
+provider may set `admin_claim` and only one `quota_claim`, so an account linked to several providers gets them from
+one place.
 
 #### Notes on providers
 
@@ -227,14 +240,20 @@ For administrators, on the command line:
 
 ```sh
 docker compose exec server brainspace-sync user list
-docker compose exec server brainspace-sync user add <name> [email]
+docker compose exec server brainspace-sync user add [--admin] <name> [email]
 docker compose exec server brainspace-sync user email <name> <email>   # the address to sign in and reset the password with
 docker compose exec server brainspace-sync user passwd <name>
 docker compose exec server brainspace-sync user disable <name>    # blocks the account and signs it out everywhere
 docker compose exec server brainspace-sync user enable <name>
 docker compose exec server brainspace-sync user signout <name>    # signs the account out on every device, e.g. after a lost phone
 docker compose exec server brainspace-sync user delete <name>     # asks for the name again, then deletes the account and its decks; refused while it shares decks
+docker compose exec server brainspace-sync user admin <name> [off]   # make the account an administrator, or a user again
+docker compose exec server brainspace-sync user quota <name> <MB>    # this account's quota, 0 for no limit
+docker compose exec server brainspace-sync user quota <name> default # back to QUOTA_MB
 ```
+
+An account is a user or an administrator. The role is stored and shown in `user list` and `/api/v1/me`; it does
+not give any rights yet. Administration on the web, which will use it, is planned.
 
 The account's password is not the sync password. A new account password, set by you or through the link in a mail,
 lets the user sign in again; it does not open their data. If a user loses both their sync password and their recovery key, what the server holds for them
@@ -244,6 +263,7 @@ cannot be read by anyone. Their devices still have their data and can start anew
 
 In `.env`: `MAX_UPLOAD_MB` (default 64) is the largest single upload, an image or one large change. `QUOTA_MB`
 (default 2048, 0 for none) is what the decks a user owns may hold in all; shared decks count for their owner.
+`user quota` or a provider's `quota_claim` gives one account a quota of its own.
 
 A device stays signed in while it syncs at least every 90 days, for at most `SESSION_MAX_DAYS` (default 365, 0 for
 no end); then the user signs in again. A refresh token that comes back after it was used (beyond a 30-second grace

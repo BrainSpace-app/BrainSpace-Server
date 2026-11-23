@@ -2,7 +2,7 @@
 // hands them to the users' other devices and to the people they share decks with.
 //
 //	brainspace-sync                          run the server
-//	brainspace-sync user add <name> [email]  add an account (asks for the password, or reads it from PASSWORD)
+//	brainspace-sync user add [--admin] <name> [email]  add an account (asks for the password, or reads it from PASSWORD)
 //	brainspace-sync user email <name> <email> set the address the account signs in and resets its password with
 //	brainspace-sync user passwd <name>       set another password
 //	brainspace-sync user disable <name>      block an account and sign it out everywhere
@@ -10,6 +10,8 @@
 //	brainspace-sync user signout <name>      sign the account out on every device, without blocking it
 //	brainspace-sync user delete <name>       delete an account and its decks after asking for the name again;
 //	                                         refused while it shares decks
+//	brainspace-sync user admin <name> [off]  make the account an administrator, or a user again
+//	brainspace-sync user quota <name> <MB|default>  what the account's decks may hold (0 for no limit)
 //	brainspace-sync user list
 //	brainspace-sync health                   exit 0 when the running server answers (for the container)
 //	brainspace-sync version
@@ -27,6 +29,8 @@ import (
 	"net/mail"
 	"os"
 	"os/signal"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -153,12 +157,30 @@ func user(ctx context.Context, cfg *config.Config, st *store.Store, args []strin
 		}
 		for _, u := range users {
 			state := ""
+			if u.Role == store.RoleAdmin {
+				state += "  (admin)"
+			}
+			switch {
+			case u.Quota == nil:
+			case *u.Quota == 0:
+				state += "  (no quota)"
+			default:
+				state += fmt.Sprintf("  (quota %d MB)", (*u.Quota+1<<20-1)>>20)
+			}
 			if u.Disabled {
-				state = "  (blocked)"
+				state += "  (blocked)"
 			}
 			fmt.Printf("%s\t%s%s\n", u.Name, u.Email, state)
 		}
 		return nil
+	}
+	if len(args) >= 2 && (args[0] == "admin" || args[0] == "quota") {
+		return roleOrQuota(ctx, st, args)
+	}
+	admin := false
+	if len(args) >= 1 && args[0] == "add" {
+		admin = slices.Contains(args, "--admin")
+		args = slices.DeleteFunc(args, func(a string) bool { return a == "--admin" })
 	}
 	// the email address, where a command takes one
 	email := ""
@@ -173,7 +195,7 @@ func user(ctx context.Context, cfg *config.Config, st *store.Store, args []strin
 		args = args[:2]
 	}
 	if len(args) != 2 || (args[0] == "email" && email == "") {
-		return errors.New("usage: brainspace-sync user add <name> [email] | email <name> <email> | passwd|disable|enable|signout|delete <name> | list")
+		return errors.New(usage)
 	}
 	name := store.CleanName(args[1])
 	switch args[0] {
@@ -193,7 +215,8 @@ func user(ctx context.Context, cfg *config.Config, st *store.Store, args []strin
 			// an address the administrator gives needs no confirming
 			create = st.CreateConfirmedUser
 		}
-		if _, err := create(ctx, name, email, server.HashPassword(p)); err != nil {
+		created, err := create(ctx, name, email, server.HashPassword(p))
+		if err != nil {
 			if errors.Is(err, store.ErrEmailTaken) {
 				return fmt.Errorf("another account has the address %s", email)
 			}
@@ -201,6 +224,11 @@ func user(ctx context.Context, cfg *config.Config, st *store.Store, args []strin
 				return fmt.Errorf("the user %s exists already", name)
 			}
 			return err
+		}
+		if admin {
+			if err := st.SetRole(ctx, created.ID, store.RoleAdmin); err != nil {
+				return fmt.Errorf("added the account %s, but not as an administrator (%v): run user admin %s", name, err, name)
+			}
 		}
 		fmt.Println("Added the account", name)
 		return nil
@@ -250,4 +278,35 @@ func user(ctx context.Context, cfg *config.Config, st *store.Store, args []strin
 		return err
 	}
 	return fmt.Errorf("unknown command: user %s", args[0])
+}
+
+const usage = "usage: brainspace-sync user add [--admin] <name> [email] | email <name> <email> | passwd|disable|enable|signout|delete <name> | admin <name> [off] | quota <name> <MB|default> | list"
+
+func roleOrQuota(ctx context.Context, st *store.Store, args []string) error {
+	var set func(id int64) error
+	switch {
+	case args[0] == "admin" && len(args) == 2:
+		set = func(id int64) error { return st.SetRole(ctx, id, store.RoleAdmin) }
+	case args[0] == "admin" && len(args) == 3 && args[2] == "off":
+		set = func(id int64) error { return st.SetRole(ctx, id, store.RoleUser) }
+	case args[0] == "quota" && len(args) == 3 && args[2] == "default":
+		set = func(id int64) error { return st.SetQuota(ctx, id, nil) }
+	case args[0] == "quota" && len(args) == 3:
+		mb, err := strconv.ParseInt(args[2], 10, 64)
+		if err != nil || mb < 0 || mb > 1<<40 {
+			return fmt.Errorf("the quota is a number of megabytes (0 for no limit) or default, not %q", args[2])
+		}
+		quota := mb << 20
+		set = func(id int64) error { return st.SetQuota(ctx, id, &quota) }
+	default:
+		return errors.New(usage)
+	}
+	u, err := st.UserByName(ctx, args[1])
+	if errors.Is(err, store.ErrNotFound) {
+		return fmt.Errorf("there is no user %s", store.CleanName(args[1]))
+	}
+	if err != nil {
+		return err
+	}
+	return set(u.ID)
 }

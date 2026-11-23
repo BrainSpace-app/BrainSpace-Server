@@ -137,8 +137,9 @@ paths:
                       `account`: `/api/v1/account/name` and `/api/v1/account/email`, and the account page at `/account`.
                       `login-hint`: `/authorize` takes `login_hint`. `oidc-available`: each provider in `auth.oidc` has
                       `available`; without the feature, treat every provider as available.
-                      `identities`: `/api/v1/account/identities`, `/api/v1/account/password` and its `/link`.
-                    examples: [[share, events, snapshot-owner, oidc-pkce, logout-all, clients, events-ticket, presence, account, login-hint, oidc-available, identities]]
+                      `identities`: `/api/v1/account/identities`, `/api/v1/account/password` and its `/link`. `roles`:
+                      `/api/v1/me` has `role`, and `quotaBytes` is the account's own quota.
+                    examples: [[share, events, snapshot-owner, oidc-pkce, logout-all, clients, events-ticket, presence, account, login-hint, oidc-available, identities, roles]]
                   maxUploadBytes: { type: integer }
                   auth:
                     type: object
@@ -160,8 +161,9 @@ paths:
                 properties:
                   name: { type: string }
                   email: { type: string }
+                  role: { type: string, enum: [user, admin], description: With the feature `roles`. }
                   usedBytes: { type: integer }
-                  quotaBytes: { type: integer, description: 0 for no limit. }
+                  quotaBytes: { type: integer, description: "What the account's own documents may hold, 0 for no limit; with the feature `roles` the account's own quota, else the server's." }
   /api/v1/account/name:
     put:
       summary: Change the account's user name (feature `account`)

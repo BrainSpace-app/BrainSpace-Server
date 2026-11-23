@@ -311,7 +311,7 @@ func (s *Server) mayLinkThrough(ctx context.Context, request *store.AuthRequest,
 
 // finishLink takes the provider's answer in a link window: before the proof, the identity must be one of the
 // account's; after it, the identity is linked.
-func (s *Server) finishLink(w http.ResponseWriter, r *http.Request, request *store.AuthRequest, provider *oidcProvider, idToken *oidc.IDToken) {
+func (s *Server) finishLink(w http.ResponseWriter, r *http.Request, request *store.AuthRequest, provider *oidcProvider, idToken *oidc.IDToken, claims map[string]any) {
 	user, _, ok := s.linkAccount(w, r, request)
 	if !ok {
 		return
@@ -343,6 +343,10 @@ func (s *Server) finishLink(w http.ResponseWriter, r *http.Request, request *sto
 		return
 	}
 	s.log.Info("identity linked", "user", user.Name, "provider", provider.config.ID)
+	if err := s.followClaims(r.Context(), provider.config, user, claims); err != nil {
+		s.failStore(w, err)
+		return
+	}
 	s.message(w, http.StatusOK, "Linked", "You can now sign in with "+provider.config.Name+" too. Go back to the app.")
 }
 
