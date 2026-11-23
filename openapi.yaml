@@ -246,9 +246,11 @@ paths:
     put:
       summary: Store an image; storing one that is there changes nothing
       description: |
-        The id is meant to be the hash of the image, but the server cannot check that: it stores ciphertext. Any
-        member who may write can store other bytes under an id, and a later upload of the real image under that id
-        changes nothing. An app checks the hash after decrypting and, on a mismatch, stores the image under a new id.
+        The server treats the id as opaque. The BrainSpace app uses a keyed MAC of the image's hash, made with one of
+        the document's keys, so it may look an image up under several ids, one per key. The server cannot check an id
+        against the bytes: it stores ciphertext. Any member who may write can store other bytes under an id, and a
+        later upload of the real image under that id changes nothing. The app checks the hash after decrypting; on a
+        mismatch it does not keep the image and goes on waiting for it, so such an image stays missing.
       requestBody: { content: { application/octet-stream: {} } }
       responses:
         "204": { description: Stored }

@@ -35,8 +35,8 @@ ready. Use the same two `-f` options for every later `docker compose` command. S
 study group or a school; Postgres is for those who run it anyway.
 
 Run one instance of the server, with either database. It keeps a few things in memory that several instances
-behind a load balancer would not share: who is told about changes (`/api/v1/events`), the rate limits and the count
-of wrong passwords.
+behind a load balancer would not share: who is told about changes (`/api/v1/events`), the rate limits, the count
+of wrong passwords and the pause between mails to one address.
 
 ## HTTPS
 
@@ -148,10 +148,12 @@ tries for that name from the same address wait, up to five minutes; the name sti
 
 ## Sharing
 
-The owner of a deck shares it with another user by their user name: that person is a member at once and sees the
-deck in their app. There is no invitation to accept yet, and nothing to block a person who shares with you
-([#11](https://github.com/BrainSpace-app/BrainSpace-Server/issues/11)); a member can always leave a deck. On a server
-with open registration, keep this in mind: anyone with an account can put a deck on anyone whose user name they know.
+The owner of a deck shares it with another user by their user name. That user must have connected an app and set a
+sync password first, since the app needs their public key; then they are a member at once and see the deck in their
+app. There is no invitation to accept yet, and nothing to block a person who shares with you
+([#11](https://github.com/BrainSpace-app/BrainSpace-Server/issues/11)); a member can always leave a deck. Anyone with
+an account on the server, made by the administrator, through open registration or through a provider, can put a deck
+on anyone whose user name they know; open registration and provider accounts only widen who that is.
 
 ## Backup
 
