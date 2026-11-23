@@ -775,13 +775,18 @@ func (s *Store) DeleteUser(ctx context.Context, id int64) ([]int64, error) {
 var ErrKeysChanged = fmt.Errorf("%w: the keys were changed meanwhile", ErrConflict)
 
 // SetKeys stores the user's encrypted key material and the public key others share with, in place of the keys the
-// caller last saw ("" for none). ErrKeysChanged when the stored keys are others by now.
+// caller last saw ("" for none). ErrKeysChanged when the stored keys are others by now, ErrNotFound when the user is
+// gone.
 func (s *Store) SetKeys(ctx context.Context, id int64, seen, keys, publicKey string) error {
 	n, err := s.exec(ctx, s.db, `UPDATE users SET keys = ?, key_version = key_version + CASE WHEN public_key = ? THEN 0 ELSE 1 END, public_key = ? WHERE id = ? AND keys = ?`, keys, publicKey, publicKey, id, seen)
-	if err == nil && n == 0 {
-		return ErrKeysChanged
+	if err != nil || n > 0 {
+		return err
 	}
-	return err
+	var exists int
+	if err := s.row(ctx, s.db, `SELECT 1 FROM users WHERE id = ?`, id).Scan(&exists); err != nil {
+		return notFound(err)
+	}
+	return ErrKeysChanged
 }
 
 // Identity is a provider's account that signs in to an account here.

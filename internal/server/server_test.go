@@ -786,6 +786,9 @@ func TestKeysReplaceOnlyTheKeysSeen(t *testing.T) {
 			if ada, err = f.store.UserByName(ctx, "ada"); err != nil || ada.Keys != second || ada.PublicKey != "second" {
 				t.Fatalf("the keys: %+v %v", ada, err)
 			}
+			if err := f.store.SetKeys(ctx, ada.ID+1000, "", `{"publicKey":"x"}`, "x"); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("keys for a user who is gone: %v", err)
+			}
 		})
 	}
 }
