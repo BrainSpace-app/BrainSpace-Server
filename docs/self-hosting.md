@@ -32,7 +32,11 @@ docker compose -f docker-compose.yml -f docker-compose.postgres.yml up -d
 
 Accounts and documents then go to Postgres (volume `db`); images stay in `data`. The server waits for Postgres to be
 ready. Use the same two `-f` options for every later `docker compose` command. SQLite is enough for a household, a
-study group or a school; Postgres is for those who run it anyway or want several server instances.
+study group or a school; Postgres is for those who run it anyway.
+
+Run one instance of the server, with either database. It keeps a few things in memory that several instances
+behind a load balancer would not share: who is told about changes (`/api/v1/events`), the rate limits, the count
+of wrong passwords and the pause between mails to one address.
 
 ## HTTPS
 
@@ -125,10 +129,17 @@ Set the `SMTP_…` values in `.env` (see [`.env.example`](../.env.example)) and 
   password. The link works once, for an hour; setting the password signs the account out on all devices.
 - Someone who creates an account themselves (with `registration: true`) gets a link to confirm their address and can
   sign in after opening it. An address you give with `user add` or `user email` needs no confirming.
+- An account that was never confirmed does not hold its address: someone else who creates an account with it
+  replaces it, and whoever opens the newest link the address gets owns the account (the mail names it). Once its link
+  no longer works (48 hours, longer when a new link was asked for), such an account is deleted the next time someone
+  registers, and its name is free again. Only accounts that hold nothing yet and never signed in are deleted or
+  replaced.
 - The pages say the same whether or not an address has an account, and send at most one mail a minute to an address.
 
 Without SMTP the server sends nothing: you set forgotten passwords with `user passwd`, and addresses are taken as
-given. With open registration, set up mail.
+given, unconfirmed. With open registration, set up mail: without it anyone can create an account with someone else's
+address, and the server says so in its log when it starts. An address that is confirmed later (by `user add`,
+`user email`, or an OpenID Connect provider that has checked it) is taken from an account that has it unconfirmed.
 
 The app shows the server's sign-in page in a window of its own. Some providers (Google, for one) refuse to work
 inside an app window: "Sign in with the browser" in the app does the same in the system's browser.
@@ -142,6 +153,8 @@ docker compose exec server brainspace-sync user email <name> <email>   # the add
 docker compose exec server brainspace-sync user passwd <name>
 docker compose exec server brainspace-sync user disable <name>    # blocks the account and signs it out everywhere
 docker compose exec server brainspace-sync user enable <name>
+docker compose exec server brainspace-sync user signout <name>    # signs the account out on every device, e.g. after a lost phone
+docker compose exec server brainspace-sync user delete <name>     # asks for the name again, then deletes the account and its decks; refused while it shares decks
 ```
 
 The account's password is not the sync password. A new account password, set by you or through the link in a mail,
@@ -159,7 +172,40 @@ period for a lost answer) signs that device out, since someone else may have a c
 
 `RATE_LIMIT` (default 30, 0 for none) is how many requests one address may send per minute to the sign-in routes
 (`/authorize`, `/login`, `/register`, `/forgot`, `/reset`, `/token`). After five wrong passwords for a name, further
-tries for that name from the same address wait, up to five minutes; the name still signs in from anywhere else.
+tries for that name from the same address wait, up to five minutes; the name still signs in from anywhere else. The
+same number limits how often a signed-in account may name other users per minute (looking up a user to share with,
+adding or removing a member; naming yourself does not count). This slows down guessing which names have an account,
+but the limit is per account: with open registration, more accounts give more lookups.
+
+Requests have 10 minutes to send their body, and longer when `MAX_UPLOAD_MB` is raised above 64 (10 minutes per
+64 MB), so an upload of that size gets through a slow connection; a body that takes longer gets `408`. Idle
+connections close after 2 minutes.
+
+## Lost devices
+
+`user signout <name>` signs an account out on every device without blocking it, and an app can do the same for its
+own account (`POST /api/v1/logout/all`). An event stream the lost device holds open closes within 25 seconds.
+
+## Deleting an account
+
+An account that owns a deck shared with others is not deleted (`user delete` refuses): its decks would be deleted
+for the others too. The owner ends the sharing first.
+
+## The log
+
+The server logs sign-ins (with the way and the address), wrong passwords and the tries it refuses after them,
+refused sign-ins through a provider, new accounts (registered or made through a provider), confirmed addresses,
+passwords set through a mail, and the start, role changes and end of sharing. What `brainspace-sync` changes from the
+command line is not in the server's log.
+
+## Sharing
+
+The owner of a deck shares it with another user by their user name. That user must have connected an app and set a
+sync password first, since the app needs their public key; then they are a member at once and see the deck in their
+app. There is no invitation to accept yet, and nothing to block a person who shares with you
+([#11](https://github.com/BrainSpace-app/BrainSpace-Server/issues/11)); a member can always leave a deck. Anyone with
+an account on the server, made by the administrator, through open registration or through a provider, can put a deck
+on anyone whose user name they know; open registration and provider accounts only widen who that is.
 
 ## Backup
 
