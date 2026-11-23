@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The event stream opens with a one-time ticket from `POST /api/v1/events/ticket` instead of the Authorization
+  header, so `EventSource` in a browser or a web view can use it (feature `events-ticket`).
+
 ## 0.1.0 (2026-11-21)
 
 The first release of the sync server on its own, split out of the BrainSpace app repository.

@@ -118,8 +118,9 @@ paths:
                       it does not know. `share`: documents with several members, their keys and roles (`/keys`,
                       `/members`). `events`: `/api/v1/events` tells about new updates as they come. `snapshot-owner`:
                       only a document's owner writes its snapshot. `oidc-pkce`: sign-in through OpenID Connect
-                      providers uses PKCE.
-                    examples: [[share, events, snapshot-owner, oidc-pkce]]
+                      providers uses PKCE. `events-ticket`: `/api/v1/events` also opens with a
+                      ticket from `/api/v1/events/ticket`, for clients that cannot send the Authorization header.
+                    examples: [[share, events, snapshot-owner, oidc-pkce, events-ticket]]
                   maxUploadBytes: { type: integer }
                   auth:
                     type: object
@@ -175,8 +176,37 @@ paths:
   /api/v1/events:
     get:
       summary: Be told when a document changes (server-sent events)
+      description: |
+        Opens with the access token in the Authorization header, or, with the feature `events-ticket`, with a ticket
+        from `/api/v1/events/ticket` in the query and no header, as `EventSource` does. A client that can stream a
+        response body (`fetch` with `response.body.getReader()`) needs no ticket: it sends the header and reads the
+        stream itself. A ticket counts for the sign-in it was issued to: once that ends, the ticket is refused.
+      security:
+        - bearer: []
+        - {}
+      parameters:
+        - { name: ticket, in: query, required: false, schema: { type: string }, description: "A ticket from `/api/v1/events/ticket`, used instead of the Authorization header. It works once." }
       responses:
         "200": { description: "A stream: `event: doc` with the document's id as data whenever a document of the user got an update, a member or a key.", content: { text/event-stream: {} } }
+        "401": { description: No valid access token, or a ticket that is unknown, used, expired or of a sign-in that ended. }
+  /api/v1/events/ticket:
+    post:
+      summary: A ticket to open the event stream without the Authorization header (feature `events-ticket`)
+      description: |
+        The ticket works once and for 60 seconds. Get a new one for each connection, also when `EventSource`
+        reconnects after the stream broke: a reconnect with the old ticket gets 401, so close the `EventSource` on an
+        error and open a new one with a new ticket. A sign-in may have five open tickets at a time.
+      responses:
+        "200":
+          description: The ticket
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ticket: { type: string }
+                  expiresIn: { type: integer, description: Seconds until the ticket expires. }
+        "429": { description: The sign-in has five open tickets; use one or wait until they expire. }
   /api/v1/docs:
     get:
       summary: The user's documents, their own and those shared with them

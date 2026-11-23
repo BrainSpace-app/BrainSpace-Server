@@ -29,7 +29,7 @@ const APIVersion = 1
 
 // Features names the optional abilities of this server, which /api/v1/info lists. An app uses one only when the
 // server lists it; openapi.yaml says what each one means.
-var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce"}
+var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "events-ticket"}
 
 // Server serves the sign-in pages and the API.
 type Server struct {
@@ -45,7 +45,8 @@ type Server struct {
 	// mail sends the links that confirm an address and reset a password; nil when the server has no SMTP host
 	mail Mailer
 	// when a mail of a kind last went to an address
-	mailed recent
+	mailed  recent
+	tickets tickets
 }
 
 // New makes a server; it looks the OIDC providers up, so they must be reachable.
@@ -95,7 +96,8 @@ func (s *Server) Handler() http.Handler {
 	api("GET /api/v1/keys", s.getKeys)
 	api("PUT /api/v1/keys", s.putKeys)
 	api("GET /api/v1/users/{name}/key", s.userKey)
-	api("GET /api/v1/events", s.events)
+	api("POST /api/v1/events/ticket", s.eventsTicket)
+	mux.HandleFunc("GET /api/v1/events", s.withTicket(s.events))
 	api("GET /api/v1/docs", s.listDocs)
 	api("GET /api/v1/docs/{doc}/updates", s.getUpdates)
 	api("POST /api/v1/docs/{doc}/updates", s.postUpdate)

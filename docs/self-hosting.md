@@ -48,6 +48,9 @@ sync.example.org {
 ```
 
 (`flush_interval -1` passes the server's change notifications on at once; with nginx use `proxy_buffering off`.)
+A client that opens the notifications with a ticket has it in the address, so it can appear in the proxy's access
+log; a ticket works once and for a minute only. Tickets and notifications live in the server's memory: run one
+server process per database.
 Behind a proxy, set `TRUSTED_PROXY` in `.env` to its address (for example `TRUSTED_PROXY=172.16.0.0/12` for a proxy
 in another container, or `127.0.0.1` on the same host without Docker), so the server limits sign-ins per client and
 not for all of them at once. Without it, the server ignores `X-Forwarded-For`. Or
