@@ -192,10 +192,14 @@ func TestTheAdminPage(t *testing.T) {
 			if status, page := get(t, browser(), link); status != 200 || !strings.Contains(page, "Set a new password") {
 				t.Fatalf("the reset link from the admin mail: %d", status)
 			}
-			// an account without an address gets no link
+			// an account without an address, or with one that is not confirmed, gets no link
 			carolID := strconv.FormatInt(f.userID("carol"), 10)
 			if status, page := form("/admin/password", url.Values{"user": {carolID}}); status != http.StatusBadRequest || !strings.Contains(page, "no email address") {
 				t.Fatalf("a reset link without an address: %d\n%s", status, page)
+			}
+			_ = f.store.SetEmail(ctx, f.userID("carol"), "carol@example.org", false)
+			if status, page := form("/admin/password", url.Values{"user": {carolID}}); status != http.StatusBadRequest || !strings.Contains(page, "not confirmed") {
+				t.Fatalf("a reset link to an unconfirmed address: %d\n%s", status, page)
 			}
 
 			// a test mail through the configured mailer

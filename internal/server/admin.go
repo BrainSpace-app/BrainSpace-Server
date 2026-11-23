@@ -132,7 +132,7 @@ func (s *Server) adminForbidden(w http.ResponseWriter) {
 	s.message(w, http.StatusForbidden, "Not an administrator", "This page is for the server's administrators. Ask one if you should have access.")
 }
 
-// adminForm is adminForm of the account page for the administration forms: it answers itself when the window has no
+// adminForm is the account page's form check for the administration forms: it answers itself when the window has no
 // browser session, the account is not an administrator, or the form's CSRF token is missing or wrong.
 func (s *Server) adminForm(w http.ResponseWriter, r *http.Request) (*store.User, string) {
 	user, cookie, ok := s.accountUser(r)
@@ -298,6 +298,8 @@ func (s *Server) adminPassword(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case s.mail == nil:
 		problem = "This server cannot send mail (no SMTP_HOST). Set a new password with `brainspace-sync user passwd` on the command line."
+	case target.Disabled:
+		problem = "The account is blocked; unblock it before mailing it a link."
 	case target.Email == "":
 		problem = "The account has no email address. Give it one with `brainspace-sync user email` first."
 	case !target.EmailVerified:
