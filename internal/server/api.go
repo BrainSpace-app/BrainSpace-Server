@@ -430,12 +430,7 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request, path string) (s
 	}
 	if err != nil {
 		_ = os.Remove(file.Name())
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			fail(w, http.StatusRequestEntityTooLarge, "too large")
-		} else {
-			fail(w, http.StatusBadRequest, "the request could not be read")
-		}
+		failBody(w, err)
 		return "", 0, false
 	}
 	return file.Name(), size, true

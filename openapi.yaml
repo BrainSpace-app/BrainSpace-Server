@@ -60,6 +60,9 @@ components:
     Forbidden:
       description: The caller may not do this, e.g. write to a document shared for reading.
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    TooSlow:
+      description: The body did not arrive in time (see the self-hosting guide); sending it again may work.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     TooManyLookups:
       description: "The account named too many other users within a minute (RATE_LIMIT per account); Retry-After tells when to try again."
       headers: { Retry-After: { schema: { type: integer } } }
@@ -100,6 +103,7 @@ paths:
         "200": { description: Tokens, content: { application/json: { schema: { $ref: "#/components/schemas/Tokens" } } } }
         "400": { description: "`invalid_grant`: the code or refresh token is wrong, used or too old. `invalid_client`: the client_id is not the app's." }
         "429": { description: Too many requests from this address; `Retry-After` says when to try again. }
+        "500": { description: "The server could not store the tokens, e.g. a database error. A refresh token is not used up and the sign-in stays: try again later. A code is used up: sign in again." }
   /api/v1/info:
     get:
       summary: What the server is and how one signs in
@@ -122,8 +126,8 @@ paths:
                       it does not know. `share`: documents with several members, their keys and roles (`/keys`,
                       `/members`). `events`: `/api/v1/events` tells about new updates as they come. `snapshot-owner`:
                       only a document's owner writes its snapshot. `oidc-pkce`: sign-in through OpenID Connect
-                      providers uses PKCE.
-                    examples: [[share, events, snapshot-owner, oidc-pkce]]
+                      providers uses PKCE. `logout-all`: `/api/v1/logout/all` signs the account out everywhere.
+                    examples: [[share, events, snapshot-owner, oidc-pkce, logout-all]]
                   maxUploadBytes: { type: integer }
                   auth:
                     type: object
@@ -150,6 +154,11 @@ paths:
   /api/v1/logout:
     post:
       summary: End this sign-in; its tokens stop working
+      responses:
+        "204": { description: Done }
+  /api/v1/logout/all:
+    post:
+      summary: "End every sign-in of the account, this one too, e.g. after a device was lost (feature `logout-all`)"
       responses:
         "204": { description: Done }
   /api/v1/keys:
@@ -216,6 +225,7 @@ paths:
       responses:
         "200": { description: The update's number, content: { application/json: { schema: { type: object, properties: { seq: { type: integer } } } } } }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "408": { $ref: "#/components/responses/TooSlow" }
         "413": { description: Larger than the server allows for one upload. }
         "507": { description: The storage of the document's owner is full. }
   /api/v1/docs/{doc}/snapshot:
@@ -230,6 +240,7 @@ paths:
       responses:
         "204": { description: Replaced; the snapshot has the number `upto`. }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "408": { $ref: "#/components/responses/TooSlow" }
   /api/v1/docs/{doc}/media/query:
     parameters:
       - { $ref: "#/components/parameters/doc" }
@@ -253,6 +264,7 @@ paths:
       responses:
         "204": { description: Stored }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "408": { $ref: "#/components/responses/TooSlow" }
   /api/v1/docs/{doc}/keys:
     parameters:
       - { $ref: "#/components/parameters/doc" }
