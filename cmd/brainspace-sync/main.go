@@ -8,6 +8,8 @@
 //	brainspace-sync user disable <name>      block an account and sign it out everywhere
 //	brainspace-sync user enable <name>
 //	brainspace-sync user signout <name>      sign the account out on every device, without blocking it
+//	brainspace-sync user delete <name>       delete an account and its decks after asking for the name again;
+//	                                         refused while it shares decks
 //	brainspace-sync user list
 //	brainspace-sync health                   exit 0 when the running server answers (for the container)
 //	brainspace-sync version
@@ -19,6 +21,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/mail"
@@ -81,7 +84,7 @@ func run(args []string) error {
 	case len(args) == 0 || args[0] == "serve":
 		return serve(ctx, cfg, st)
 	case args[0] == "user":
-		return user(ctx, st, args[1:])
+		return user(ctx, cfg, st, args[1:])
 	}
 	return fmt.Errorf("unknown command %q; see the top of cmd/brainspace-sync/main.go or the self-hosting guide", args[0])
 }
@@ -133,7 +136,16 @@ func password() (string, error) {
 	return strings.TrimRight(line, "\r\n"), nil
 }
 
-func user(ctx context.Context, st *store.Store, args []string) error {
+func confirmDeletion(in io.Reader, out io.Writer, name string) error {
+	fmt.Fprintf(out, "This deletes %s with all their decks and images, for good. Type the name again to go on: ", name)
+	line, _ := bufio.NewReader(in).ReadString('\n')
+	if strings.TrimSpace(line) != name {
+		return fmt.Errorf("%s was not deleted: the name typed did not match", name)
+	}
+	return nil
+}
+
+func user(ctx context.Context, cfg *config.Config, st *store.Store, args []string) error {
 	if len(args) == 1 && args[0] == "list" {
 		users, err := st.Users(ctx)
 		if err != nil {
@@ -161,7 +173,7 @@ func user(ctx context.Context, st *store.Store, args []string) error {
 		args = args[:2]
 	}
 	if len(args) != 2 || (args[0] == "email" && email == "") {
-		return errors.New("usage: brainspace-sync user add <name> [email] | email <name> <email> | passwd|disable|enable|signout <name> | list")
+		return errors.New("usage: brainspace-sync user add <name> [email] | email <name> <email> | passwd|disable|enable|signout|delete <name> | list")
 	}
 	name := store.CleanName(args[1])
 	switch args[0] {
@@ -224,6 +236,18 @@ func user(ctx context.Context, st *store.Store, args []string) error {
 		}
 		fmt.Println("Signed", name, "out on every device")
 		return nil
+	case "delete":
+		if err := confirmDeletion(os.Stdin, os.Stderr, u.Name); err != nil {
+			return err
+		}
+		err := server.DeleteAccount(ctx, st, cfg.DataDir, u.ID)
+		if errors.Is(err, store.ErrShared) {
+			return fmt.Errorf("%s was not deleted: they share decks with others, which would be deleted for them too; the decks have to be unshared first", name)
+		}
+		if err == nil {
+			fmt.Println("Deleted the account", name)
+		}
+		return err
 	}
 	return fmt.Errorf("unknown command: user %s", args[0])
 }

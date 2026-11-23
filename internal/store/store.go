@@ -546,6 +546,52 @@ func (s *Store) SetDisabled(ctx context.Context, id int64, disabled bool) error 
 	})
 }
 
+// ErrShared is returned for an account that owns documents shared with others: deleting it would delete them for
+// everyone.
+var ErrShared = errors.New("the account owns documents that are shared with others")
+
+// DeleteUser deletes an account with its documents and returns the keys (Doc.PK) of the documents, whose images
+// the caller removes. ErrShared when one of its documents has other members.
+func (s *Store) DeleteUser(ctx context.Context, id int64) ([]int64, error) {
+	var docs []int64
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		query := `SELECT pk FROM docs WHERE owner_id = ?`
+		if s.postgres {
+			// a share that starts now waits for the delete, instead of adding a member the delete cannot see
+			query += ` FOR UPDATE`
+		}
+		rows, err := tx.QueryContext(ctx, s.q(query), id)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var pk int64
+			if err := rows.Scan(&pk); err != nil {
+				rows.Close()
+				return err
+			}
+			docs = append(docs, pk)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		var shared int
+		if err := s.row(ctx, tx, `SELECT COUNT(*) FROM doc_members m JOIN docs d ON d.pk = m.doc_pk WHERE d.owner_id = ? AND m.user_id <> ?`, id, id).Scan(&shared); err != nil {
+			return err
+		}
+		if shared > 0 {
+			return ErrShared
+		}
+		n, err := s.exec(ctx, tx, `DELETE FROM users WHERE id = ?`, id)
+		if err == nil && n == 0 {
+			return ErrNotFound
+		}
+		return err
+	})
+	return docs, err
+}
+
 // SetKeys stores the user's encrypted key material and the public key others share with.
 func (s *Store) SetKeys(ctx context.Context, id int64, keys, publicKey string) error {
 	_, err := s.exec(ctx, s.db, `UPDATE users SET keys = ?, public_key = ? WHERE id = ?`, keys, publicKey, id)

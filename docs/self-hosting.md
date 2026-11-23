@@ -131,6 +131,7 @@ docker compose exec server brainspace-sync user passwd <name>
 docker compose exec server brainspace-sync user disable <name>    # blocks the account and signs it out everywhere
 docker compose exec server brainspace-sync user enable <name>
 docker compose exec server brainspace-sync user signout <name>    # signs the account out on every device, e.g. after a lost phone
+docker compose exec server brainspace-sync user delete <name>     # asks for the name again, then deletes the account and its decks; refused while it shares decks
 ```
 
 The account's password is not the sync password. A new account password, set by you or through the link in a mail,
@@ -161,6 +162,11 @@ connections close after 2 minutes.
 
 `user signout <name>` signs an account out on every device without blocking it, and an app can do the same for its
 own account (`POST /api/v1/logout/all`). An event stream the lost device holds open closes within 25 seconds.
+
+## Deleting an account
+
+An account that owns a deck shared with others is not deleted (`user delete` refuses): its decks would be deleted
+for the others too. The owner ends the sharing first.
 
 ## Backup
 

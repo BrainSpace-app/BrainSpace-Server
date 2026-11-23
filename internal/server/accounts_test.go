@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -305,6 +306,59 @@ func TestUnconfirmedAccountsDoNotHoldAnAddress(t *testing.T) {
 			}
 			if found, err := f.store.UserByName(ctx, "squatter"); err != nil || found.Email != "owner@example.org" {
 				t.Fatalf("the name's account: %+v %v", found, err)
+			}
+		})
+	}
+}
+
+func TestDeletingAnAccountKeepsWhatOthersHave(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			ctx := context.Background()
+			f.addUser("ada", "password of ada")
+			f.addUser("bob", "password of bob")
+			ada, bob := f.signIn("ada", "password of ada"), f.signIn("bob", "password of bob")
+			bob.expect(204, "PUT", "/keys", []byte(`{"publicKey":"bob-public"}`))
+			image := strings.Repeat("ab", 32)
+			ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("card"))
+			ada.expect(204, "PUT", "/docs/"+deck+"/media/"+image, []byte("image bytes"))
+			ada.expect(204, "PUT", "/docs/"+deck+"/members/bob", []byte(`{"role":"read","keys":[]}`))
+			bob.expect(200, "POST", "/docs/user/updates", []byte("bob's progress"))
+			user, err := f.store.UserByName(ctx, "ada")
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc, err := f.store.Doc(ctx, user.ID, deck)
+			if err != nil {
+				t.Fatal(err)
+			}
+			images := mediaDir(f.cfg.DataDir, doc.PK)
+
+			if err := DeleteAccount(ctx, f.store, f.cfg.DataDir, user.ID); !errors.Is(err, store.ErrShared) {
+				t.Fatalf("deleting an account that shares a deck: %v", err)
+			}
+			if got := bob.updates(deck, 0); got[1] != "card" {
+				t.Fatalf("bob's shared deck after the refused deletion: %v", got)
+			}
+
+			ada.expect(204, "DELETE", "/docs/"+deck+"/members/bob", nil)
+			if err := DeleteAccount(ctx, f.store, f.cfg.DataDir, user.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(images); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("the deleted account's images: %v", err)
+			}
+			ada.expect(401, "GET", "/me", nil)
+			if _, err := f.store.Doc(ctx, user.ID, deck); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("the deleted account's deck: %v", err)
+			}
+			if _, err := f.store.UserByName(ctx, "ada"); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("the deleted account: %v", err)
+			}
+			bob.expect(404, "GET", "/docs/"+deck+"/updates?after=0", nil)
+			if got := bob.updates("user", 0); got[1] != "bob's progress" {
+				t.Fatalf("bob's own document: %v", got)
 			}
 		})
 	}

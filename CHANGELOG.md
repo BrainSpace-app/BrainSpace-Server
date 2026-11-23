@@ -22,6 +22,8 @@
 - An account whose address was never confirmed no longer holds it: with mail, a new account for the address replaces
   it, and such accounts are deleted at the next registration after their link stopped working. A confirmed address (`user add`, `user email`,
   a provider) is taken from an account that has it unconfirmed. Open registration without mail logs a warning.
+- `user delete` deletes an account with its decks and images, never one that shares decks with others. It asks for the
+  name again first.
 
 ## 0.1.0 (2026-11-21)
 

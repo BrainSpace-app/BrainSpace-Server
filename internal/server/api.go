@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -314,7 +315,27 @@ func (s *Server) putSnapshot(w http.ResponseWriter, r *http.Request, user *store
 // --- images ---
 
 func (s *Server) mediaPath(doc *store.Doc, id string) string {
-	return filepath.Join(s.cfg.DataDir, "media", strconv.FormatInt(doc.PK, 10), id)
+	return filepath.Join(mediaDir(s.cfg.DataDir, doc.PK), id)
+}
+
+func mediaDir(dataDir string, docPK int64) string {
+	return filepath.Join(dataDir, "media", strconv.FormatInt(docPK, 10))
+}
+
+// DeleteAccount deletes an account, its documents and their images. It refuses (store.ErrShared) while the account
+// owns a document shared with others: that would delete it for them too.
+func DeleteAccount(ctx context.Context, st *store.Store, dataDir string, userID int64) error {
+	docs, err := st.DeleteUser(ctx, userID)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, pk := range docs {
+		if err := os.RemoveAll(mediaDir(dataDir, pk)); err != nil {
+			errs = append(errs, fmt.Errorf("the account is deleted, but not all its images: %w", err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // queryMedia tells which of the ids in the body the document has.
@@ -425,9 +446,7 @@ func (s *Server) putMedia(w http.ResponseWriter, r *http.Request, user *store.Us
 		return
 	}
 	if _, err := s.store.AddMedia(r.Context(), doc, id, size, s.cfg.QuotaBytes); err != nil {
-		if errors.Is(err, store.ErrQuota) {
-			_ = os.Remove(path)
-		}
+		s.dropUnlisted(r.Context(), doc, path)
 		s.failStore(w, err)
 		return
 	}
@@ -446,6 +465,17 @@ func (s *Server) storedAlready(w http.ResponseWriter, err error) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// dropUnlisted removes an image file the database does not list, so an upload that ran while its document was
+// deleted leaves nothing behind. One that another upload stored meanwhile stays, and so does one the database cannot
+// tell about.
+func (s *Server) dropUnlisted(ctx context.Context, doc *store.Doc, path string) {
+	if have, err := s.store.MediaIDs(ctx, doc); err != nil || have[filepath.Base(path)] {
+		return
+	}
+	_ = os.Remove(path)
+	_ = os.Remove(filepath.Dir(path))
 }
 
 // receive writes the request's body, of at most MaxUploadBytes, to a new file next to path; it answers itself when
