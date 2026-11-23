@@ -38,6 +38,7 @@ func TestQuotaPerAccount(t *testing.T) {
 			ada.expect(507, "POST", "/docs/"+deck+"/updates", []byte("one byte too many"))
 
 			// what a member writes counts against the owner's quota, not the member's
+			bob.expect(204, "PUT", "/keys", []byte(`{"publicKey":"bob-public"}`))
 			key := base64.StdEncoding.EncodeToString([]byte("key"))
 			ada.expect(204, "PUT", "/docs/"+deck+"/members/bob", []byte(`{"role":"write","keys":[{"id":"aaaaaaaaaaaaaaaa","wrapped":"`+key+`"}]}`))
 			bob.expect(507, "POST", "/docs/"+deck+"/updates", []byte("bob has no limit, ada has"))
