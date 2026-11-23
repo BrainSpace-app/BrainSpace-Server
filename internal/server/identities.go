@@ -176,7 +176,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request) {
 	id := randomToken()
 	request, err := s.store.ClaimLinkRequest(r.Context(), hashToken(r.URL.Query().Get("ticket")), id)
 	if err != nil {
-		s.message(w, http.StatusBadRequest, "This link no longer works", "It was used already or is too old. Start again from BrainSpace.")
+		s.message(w, http.StatusBadRequest, "This link no longer works", "It was used already or is too old. Start again from the app.")
 		return
 	}
 	s.setRequestCookie(w, linkCookie, id)
@@ -343,7 +343,7 @@ func (s *Server) finishLink(w http.ResponseWriter, r *http.Request, request *sto
 		return
 	}
 	s.log.Info("identity linked", "user", user.Name, "provider", provider.config.ID)
-	s.message(w, http.StatusOK, "Linked", "You can now sign in with "+provider.config.Name+" too. Go back to BrainSpace.")
+	s.message(w, http.StatusOK, "Linked", "You can now sign in with "+provider.config.Name+" too. Go back to the app.")
 }
 
 // setFirstPassword is the form of a link window that sets a password for an account that has none.
@@ -380,7 +380,7 @@ func (s *Server) setFirstPassword(w http.ResponseWriter, r *http.Request) {
 	s.endLink(w, r, request)
 	s.failures.forget(user.Name, user.Email)
 	s.log.Info("password added", "user", user.Name, "address", s.clientIP(r))
-	s.message(w, http.StatusOK, "Password set", "The account "+user.Name+" signs in with this password too. Go back to BrainSpace.")
+	s.message(w, http.StatusOK, "Password set", "The account "+user.Name+" signs in with this password too. Go back to the app.")
 }
 
 // setPassword changes the account's password; the current one is needed, and the other devices are signed out. An
