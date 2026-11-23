@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Stored password hashes whose parameters cost much more than the server's own (more than four times the memory
+  times passes), or that are not written exactly in the usual format, are refused.
+- Request bodies have 10 minutes to arrive (more with a `MAX_UPLOAD_MB` above 64) and get `408` after that, and idle
+  connections close after 2 minutes.
 - A refresh token used several times at once can no longer leave working tokens in a session its reuse ended, and
   a retry of a refresh token whose new token was already used ends the sign-in.
 - A database error during a refresh answers 500, so the app tries again instead of signing out.
