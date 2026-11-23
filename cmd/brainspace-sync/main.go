@@ -155,7 +155,7 @@ func user(ctx context.Context, st *store.Store, args []string) error {
 		if _, err := mail.ParseAddress(email); err != nil || !strings.Contains(email, "@") {
 			return fmt.Errorf("%q is not an email address", args[2])
 		}
-		if other, err := st.UserByEmail(ctx, email); err == nil && other.Name != store.CleanName(args[1]) {
+		if other, err := st.UserByEmail(ctx, email); err == nil && other.EmailVerified && other.Name != store.CleanName(args[1]) {
 			return fmt.Errorf("the user %s has this email address already", other.Name)
 		}
 		args = args[:2]
@@ -176,18 +176,18 @@ func user(ctx context.Context, st *store.Store, args []string) error {
 		if len(p) < 10 {
 			return errors.New("no account was added: the password needs at least 10 characters")
 		}
-		created, err := st.CreateUser(ctx, name, email, server.HashPassword(p))
-		if err != nil {
+		create := st.CreateUser
+		if email != "" {
+			// an address the administrator gives needs no confirming
+			create = st.CreateConfirmedUser
+		}
+		if _, err := create(ctx, name, email, server.HashPassword(p)); err != nil {
 			if errors.Is(err, store.ErrEmailTaken) {
 				return fmt.Errorf("another account has the address %s", email)
 			}
 			if errors.Is(err, store.ErrConflict) {
 				return fmt.Errorf("the user %s exists already", name)
 			}
-			return err
-		}
-		// an address the administrator gives needs no confirming
-		if err := st.SetEmail(ctx, created.ID, email, email != ""); err != nil {
 			return err
 		}
 		fmt.Println("Added the account", name)

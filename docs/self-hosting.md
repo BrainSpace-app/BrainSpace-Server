@@ -106,10 +106,17 @@ Set the `SMTP_…` values in `.env` (see [`.env.example`](../.env.example)) and 
   password. The link works once, for an hour; setting the password signs the account out on all devices.
 - Someone who creates an account themselves (with `registration: true`) gets a link to confirm their address and can
   sign in after opening it. An address you give with `user add` or `user email` needs no confirming.
+- An account that was never confirmed does not hold its address: someone else who creates an account with it
+  replaces it, and whoever opens the newest link the address gets owns the account (the mail names it). Once its link
+  no longer works (48 hours, longer when a new link was asked for), such an account is deleted the next time someone
+  registers, and its name is free again. Only accounts that hold nothing yet and never signed in are deleted or
+  replaced.
 - The pages say the same whether or not an address has an account, and send at most one mail a minute to an address.
 
 Without SMTP the server sends nothing: you set forgotten passwords with `user passwd`, and addresses are taken as
-given. With open registration, set up mail.
+given, unconfirmed. With open registration, set up mail: without it anyone can create an account with someone else's
+address, and the server says so in its log when it starts. An address that is confirmed later (by `user add`,
+`user email`, or an OpenID Connect provider that has checked it) is taken from an account that has it unconfirmed.
 
 The app shows the server's sign-in page in a window of its own. Some providers (Google, for one) refuse to work
 inside an app window: "Sign in with the browser" in the app does the same in the system's browser.

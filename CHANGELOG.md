@@ -19,6 +19,9 @@
   image keep it, also when it fills the storage.
 - The server starts while an OpenID Connect provider cannot be reached, and tries it again later. A provider that
   answers but is set up wrong, such as a mistyped issuer, still stops the start.
+- An account whose address was never confirmed no longer holds it: with mail, a new account for the address replaces
+  it, and such accounts are deleted at the next registration after their link stopped working. A confirmed address (`user add`, `user email`,
+  a provider) is taken from an account that has it unconfirmed. Open registration without mail logs a warning.
 
 ## 0.1.0 (2026-11-21)
 

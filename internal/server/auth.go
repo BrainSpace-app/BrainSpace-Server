@@ -530,11 +530,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		}
 		again(http.StatusConflict, "There is an account with this email address already.")
 	}
-	if _, err := s.store.UserByEmail(r.Context(), email); err == nil {
-		emailTaken()
-		return
-	}
-	user, err := s.store.CreateUser(r.Context(), name, email, HashPassword(password))
+	user, err := s.createAccount(r.Context(), name, email, HashPassword(password))
 	if errors.Is(err, store.ErrEmailTaken) {
 		emailTaken()
 		return
@@ -552,9 +548,30 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		s.finish(w, r, request, user)
 		return
 	}
+	// the account may have replaced an unconfirmed one that was mailed a moment ago: the new one gets its link too
+	s.mailed.forget("verify " + user.Email)
 	s.sendVerification(r.Context(), user)
 	s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID, Name: email, Unverified: true,
 		Info: "Check your mail: we sent a link to " + email + ". Open it, then sign in here."})
+}
+
+// createAccount adds an account made through the form. With mail, it replaces an unused account that has the address
+// unconfirmed, and accounts that were never confirmed give their names back once their links no longer work.
+func (s *Server) createAccount(ctx context.Context, name, email, passwordHash string) (*store.User, error) {
+	if s.mail == nil {
+		return s.store.CreateUser(ctx, name, email, passwordHash)
+	}
+	if s.swept.once("unconfirmed", time.Hour) {
+		n, err := s.store.DeleteUnconfirmed(ctx, time.Now().Add(-verifyTTL))
+		if err != nil {
+			s.swept.forget("unconfirmed")
+			return nil, err
+		}
+		if n > 0 {
+			s.log.Info("deleted accounts whose address was never confirmed", "count", n)
+		}
+	}
+	return s.store.CreateUserReplacingUnconfirmed(ctx, name, email, passwordHash)
 }
 
 // resendVerification sends the confirmation link again to an account that has not confirmed its address.
