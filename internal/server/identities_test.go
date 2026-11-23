@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrainSpace-app/BrainSpace-Server/internal/config"
 )
@@ -243,4 +244,25 @@ func TestALinkKeepsTheSignInOfTheWindow(t *testing.T) {
 	}
 	_, _, res := post(t, window, f.server.URL+"/login", url.Values{"request": {formValue(page, "request")}, "username": {"ada"}, "password": {"correct horse battery"}})
 	f.exchange(res, verifier).expect(200, "GET", "/me", nil)
+}
+
+func TestChangingThePasswordEndsResetLinks(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			f.addUser("ada", "correct horse battery")
+			ctx := context.Background()
+			user, err := f.store.UserByName(ctx, "ada")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.store.AddMailToken(ctx, hashToken("old link"), user.ID, "reset", time.Hour); err != nil {
+				t.Fatal(err)
+			}
+			f.signIn("ada", "correct horse battery").expect(204, "PUT", "/account/password", []byte(`{"current":"correct horse battery","password":"a long new password"}`))
+			if _, err := f.store.MailTokenUser(ctx, hashToken("old link"), "reset"); err == nil {
+				t.Fatal("a reset link from before still works")
+			}
+		})
+	}
 }

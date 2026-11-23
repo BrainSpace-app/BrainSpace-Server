@@ -469,10 +469,15 @@ func (s *Store) Users(ctx context.Context) ([]*User, error) {
 	return out, rows.Err()
 }
 
-// SetPassword sets the account's password hash.
+// SetPassword sets the account's password hash; reset links sent before stop working, so they cannot set it back.
 func (s *Store) SetPassword(ctx context.Context, id int64, hash string) error {
-	_, err := s.exec(ctx, s.db, `UPDATE users SET password_hash = ? WHERE id = ?`, hash, id)
-	return err
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if _, err := s.exec(ctx, tx, `DELETE FROM mail_tokens WHERE user_id = ? AND kind = 'reset'`, id); err != nil {
+			return err
+		}
+		_, err := s.exec(ctx, tx, `UPDATE users SET password_hash = ? WHERE id = ?`, hash, id)
+		return err
+	})
 }
 
 // SetDisabled blocks or unblocks an account; blocking also signs it out everywhere.
