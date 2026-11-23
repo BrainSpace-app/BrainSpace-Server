@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -2070,4 +2071,126 @@ func (s *Store) MemberIDs(ctx context.Context, doc *Doc) ([]int64, error) {
 		ids[i] = m.UserID
 	}
 	return ids, nil
+}
+
+// --- downloading and deleting the account's data ---
+
+// SharedDocs lists the ids of the account's own documents that have members besides the account: the ones a
+// deletion refuses to delete (ErrShared), since it would delete them for the others too.
+func (s *Store) SharedDocs(ctx context.Context, userID int64) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, s.q(`SELECT DISTINCT d.id FROM docs d JOIN doc_members m ON m.doc_pk = d.pk
+		WHERE d.owner_id = ? AND m.user_id <> ? ORDER BY d.id`), userID, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// AccountData is everything the server holds for an account. The documents, keys and images in it are encrypted by
+// the apps; the server cannot read them.
+type AccountData struct {
+	Name       string
+	Email      string
+	Keys       string
+	Docs       []DocData
+	Identities []Identity
+	Sessions   []Session
+}
+
+// DocData is one of the account's documents with everything the server holds of it. PK is the document's key in
+// the database, which locates its images on disk.
+type DocData struct {
+	PK              int64
+	ID, Owner, Role string
+	LastSeq, Bytes  int64
+	Updates         []Update
+	Keys            []DocKey
+	Media           []string
+}
+
+// Export returns everything the server holds for the account: its documents (its own and those shared with it) with
+// all their updates, the keys wrapped for the account, the ids of their images, the identities that sign in to it
+// and its sign-ins. It holds nothing the account could not read through the API itself.
+func (s *Store) Export(ctx context.Context, userID int64) (*AccountData, error) {
+	user, err := s.User(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, s.q(`SELECT d.pk, d.id, (SELECT name FROM users WHERE id = d.owner_id), m.role, d.last_seq, d.bytes
+		FROM doc_members m JOIN docs d ON d.pk = m.doc_pk WHERE m.user_id = ? ORDER BY d.id`), userID)
+	if err != nil {
+		return nil, err
+	}
+	type row struct {
+		pk  int64
+		doc DocData
+	}
+	var found []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.pk, &r.doc.ID, &r.doc.Owner, &r.doc.Role, &r.doc.LastSeq, &r.doc.Bytes); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		found = append(found, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// the rows are closed before the documents' own queries: SQLite has one connection
+	out := &AccountData{Name: user.Name, Email: user.Email, Keys: user.Keys, Docs: []DocData{}}
+	for _, r := range found {
+		r.doc.PK = r.pk
+		doc := &Doc{PK: r.pk, ID: r.doc.ID}
+		if r.doc.Updates, err = s.allUpdates(ctx, doc); err != nil {
+			return nil, err
+		}
+		if r.doc.Keys, err = s.DocKeys(ctx, doc, userID); err != nil {
+			return nil, err
+		}
+		media, err := s.MediaIDs(ctx, doc)
+		if err != nil {
+			return nil, err
+		}
+		for id := range media {
+			r.doc.Media = append(r.doc.Media, id)
+		}
+		slices.Sort(r.doc.Media)
+		out.Docs = append(out.Docs, r.doc)
+	}
+	if out.Identities, err = s.Identities(ctx, userID); err != nil {
+		return nil, err
+	}
+	if out.Sessions, err = s.Sessions(ctx, userID); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// allUpdates returns every update of the document, oldest first.
+func (s *Store) allUpdates(ctx context.Context, doc *Doc) ([]Update, error) {
+	rows, err := s.db.QueryContext(ctx, s.q(`SELECT seq, data FROM doc_updates WHERE doc_pk = ? ORDER BY seq`), doc.PK)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Update{}
+	for rows.Next() {
+		var u Update
+		if err := rows.Scan(&u.Seq, &u.Data); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
 }
