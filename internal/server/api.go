@@ -1,10 +1,12 @@
 package server
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -31,10 +33,12 @@ func (s *Server) info(w http.ResponseWriter, _ *http.Request) {
 	type provider struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
+		// Available is false while the provider could not be looked up; signing in through it is tried again then.
+		Available bool `json:"available"`
 	}
 	providers := []provider{}
 	for _, p := range s.cfg.Auth.OIDC.Providers {
-		providers = append(providers, provider{ID: p.ID, Name: p.Name})
+		providers = append(providers, provider{ID: p.ID, Name: p.Name, Available: s.oidc[p.ID].available()})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"name":     "brainspace-sync",
@@ -56,7 +60,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request, user *store.User) {
 		s.failStore(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"name": user.Name, "email": user.Email, "usedBytes": used, "quotaBytes": s.cfg.QuotaBytes})
+	writeJSON(w, http.StatusOK, map[string]any{"name": user.Name, "email": user.Email, "role": user.Role, "usedBytes": used, "quotaBytes": s.quotaOf(user.Quota)})
 }
 
 // --- the user's keys ---
@@ -193,21 +197,44 @@ func (s *Server) writable(w http.ResponseWriter, r *http.Request, user *store.Us
 	return doc
 }
 
-// room tells whether the document's owner may store size more bytes; it answers itself when not.
-func (s *Server) room(w http.ResponseWriter, r *http.Request, doc *store.Doc, size int64) bool {
-	if s.cfg.QuotaBytes == 0 {
-		return true
+// quotaOf is what an account with its own quota (or nil) may hold in bytes, 0 for no limit.
+func (s *Server) quotaOf(own *int64) int64 {
+	if own != nil {
+		return *own
 	}
-	used, err := s.store.Usage(r.Context(), doc.OwnerID)
+	return s.cfg.QuotaBytes
+}
+
+// room tells whether the document's owner may store size more bytes; it answers itself when not. It refuses early,
+// before a body is read; the store checks again as it stores.
+func (s *Server) room(w http.ResponseWriter, r *http.Request, doc *store.Doc, size int64) bool {
+	full, err := s.full(r.Context(), doc, size)
 	if err != nil {
 		s.failStore(w, err)
 		return false
 	}
-	if used+size > s.cfg.QuotaBytes {
-		fail(w, http.StatusInsufficientStorage, "the storage of this document's owner is full")
+	if full {
+		storageFull(w)
 		return false
 	}
 	return true
+}
+
+// full tells whether the document's owner may not store size more bytes: their own quota, or the server's when
+// they have none, and what their documents hold, in one query.
+func (s *Server) full(ctx context.Context, doc *store.Doc, size int64) (bool, error) {
+	own, used, err := s.store.QuotaAndUsage(ctx, doc.OwnerID)
+	if err != nil {
+		return false, err
+	}
+	if quota := s.quotaOf(own); quota != 0 && used+size > quota {
+		return true, nil
+	}
+	return false, nil
+}
+
+func storageFull(w http.ResponseWriter) {
+	fail(w, http.StatusInsufficientStorage, "the storage of this document's owner is full")
 }
 
 func (s *Server) changed(r *http.Request, doc *store.Doc) {
@@ -283,7 +310,7 @@ func (s *Server) postUpdate(w http.ResponseWriter, r *http.Request, user *store.
 	if !s.room(w, r, doc, int64(len(data))) {
 		return
 	}
-	seq, err := s.store.AddUpdate(r.Context(), doc, data)
+	seq, err := s.store.AddUpdate(r.Context(), doc, data, s.cfg.QuotaBytes)
 	if err != nil {
 		s.failStore(w, err)
 		return
@@ -321,7 +348,27 @@ func (s *Server) putSnapshot(w http.ResponseWriter, r *http.Request, user *store
 // --- images ---
 
 func (s *Server) mediaPath(doc *store.Doc, id string) string {
-	return filepath.Join(s.cfg.DataDir, "media", strconv.FormatInt(doc.PK, 10), id)
+	return filepath.Join(mediaDir(s.cfg.DataDir, doc.PK), id)
+}
+
+func mediaDir(dataDir string, docPK int64) string {
+	return filepath.Join(dataDir, "media", strconv.FormatInt(docPK, 10))
+}
+
+// DeleteAccount deletes an account, its documents and their images. It refuses (store.ErrShared) while the account
+// owns a document shared with others: that would delete it for them too.
+func DeleteAccount(ctx context.Context, st *store.Store, dataDir string, userID int64) error {
+	docs, err := st.DeleteUser(ctx, userID)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, pk := range docs {
+		if err := os.RemoveAll(mediaDir(dataDir, pk)); err != nil {
+			errs = append(errs, fmt.Errorf("the account is deleted, but not all its images: %w", err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // queryMedia tells which of the ids in the body the document has.
@@ -390,20 +437,27 @@ func (s *Server) putMedia(w http.ResponseWriter, r *http.Request, user *store.Us
 	if doc == nil {
 		return
 	}
-	if have, err := s.store.MediaIDs(r.Context(), doc); err != nil {
-		s.failStore(w, err)
-		return
-	} else if have[id] {
-		// images are named by their content: it is there already
-		w.WriteHeader(http.StatusNoContent)
+	if have, err := s.hasMedia(r.Context(), doc, id); err != nil || have {
+		s.storedAlready(w, err)
 		return
 	}
 	if r.ContentLength > s.cfg.MaxUploadBytes {
 		fail(w, http.StatusRequestEntityTooLarge, "too large")
 		return
 	}
-	if r.ContentLength > 0 && !s.room(w, r, doc, r.ContentLength) {
-		return
+	if r.ContentLength > 0 {
+		if full, err := s.full(r.Context(), doc, r.ContentLength); err != nil {
+			s.failStore(w, err)
+			return
+		} else if full {
+			// a parallel upload of the same image may have filled the storage with it
+			if have, err := s.hasMedia(r.Context(), doc, id); err != nil || have {
+				s.storedAlready(w, err)
+			} else {
+				storageFull(w)
+			}
+			return
+		}
 	}
 	path := s.mediaPath(doc, id)
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
@@ -420,18 +474,41 @@ func (s *Server) putMedia(w http.ResponseWriter, r *http.Request, user *store.Us
 		fail(w, http.StatusBadRequest, "empty")
 		return
 	}
-	if !s.room(w, r, doc, size) {
-		return
-	}
 	if err := os.Rename(temporary, path); err != nil {
 		s.failStore(w, err)
 		return
 	}
-	if _, err := s.store.AddMedia(r.Context(), doc, id, size); err != nil {
+	if _, err := s.store.AddMedia(r.Context(), doc, id, size, s.cfg.QuotaBytes); err != nil {
+		s.dropUnlisted(r.Context(), doc, path)
 		s.failStore(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) hasMedia(ctx context.Context, doc *store.Doc, id string) (bool, error) {
+	have, err := s.store.MediaIDs(ctx, doc)
+	return have[id], err
+}
+
+// storedAlready answers an upload of an image that is there: images are named by their content.
+func (s *Server) storedAlready(w http.ResponseWriter, err error) {
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// dropUnlisted removes an image file the database does not list, so an upload that ran while its document was
+// deleted leaves nothing behind. One that another upload stored meanwhile stays, and so does one the database cannot
+// tell about.
+func (s *Server) dropUnlisted(ctx context.Context, doc *store.Doc, path string) {
+	if have, err := s.store.MediaIDs(ctx, doc); err != nil || have[filepath.Base(path)] {
+		return
+	}
+	_ = os.Remove(path)
+	_ = os.Remove(filepath.Dir(path))
 }
 
 // receive writes the request's body, of at most MaxUploadBytes, to a new file next to path; it answers itself when
@@ -448,12 +525,7 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request, path string) (s
 	}
 	if err != nil {
 		_ = os.Remove(file.Name())
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			fail(w, http.StatusRequestEntityTooLarge, "too large")
-		} else {
-			fail(w, http.StatusBadRequest, "the request could not be read")
-		}
+		failBody(w, err)
 		return "", 0, false
 	}
 	return file.Name(), size, true
@@ -626,13 +698,19 @@ func (s *Server) putMember(w http.ResponseWriter, r *http.Request, user *store.U
 		s.invite(w, r, user, doc, other, body.Role, keys, invited)
 		return
 	}
-	if err := s.store.Share(r.Context(), doc, other.ID, body.Role, keys); err != nil {
+	added, err := s.store.Share(r.Context(), doc, other.ID, body.Role, keys)
+	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			fail(w, http.StatusConflict, "this user has a deck of their own with the same origin")
 			return
 		}
 		s.failStore(w, err)
 		return
+	}
+	if added {
+		s.log.Info("shared", "owner", user.Name, "doc", doc.ID, "with", other.Name, "role", body.Role)
+	} else {
+		s.log.Info("role changed", "owner", user.Name, "doc", doc.ID, "member", other.Name, "role", body.Role)
 	}
 	s.hub.tell([]int64{other.ID}, doc.ID)
 	w.WriteHeader(http.StatusNoContent)
@@ -668,6 +746,7 @@ func (s *Server) deleteMember(w http.ResponseWriter, r *http.Request, user *stor
 		s.failStore(w, err)
 		return
 	}
+	s.log.Info("sharing ended", "doc", doc.ID, "owner", doc.Owner, "member", other.Name, "by", user.Name)
 	s.hub.tell([]int64{other.ID}, doc.ID)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -677,7 +756,7 @@ func (s *Server) invite(w http.ResponseWriter, r *http.Request, user *store.User
 	counted := s.invites != nil && !again
 	if counted {
 		if ok, wait := s.invites.allow(limiterKey); !ok {
-			w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+			setRetryAfter(w, wait)
 			fail(w, http.StatusTooManyRequests, "too many invitations; try again later")
 			return
 		}

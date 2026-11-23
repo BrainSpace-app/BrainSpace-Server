@@ -2,9 +2,59 @@
 
 ## Unreleased
 
+- Stored password hashes whose parameters cost much more than the server's own (more than four times the memory
+  times passes), or that are not written exactly in the usual format, are refused.
+- Request bodies have 10 minutes to arrive (more with a `MAX_UPLOAD_MB` above 64) and get `408` after that, and idle
+  connections close after 2 minutes.
+- A refresh token used several times at once can no longer leave working tokens in a session its reuse ended, and
+  a retry of a refresh token whose new token was already used ends the sign-in.
+- A database error during a refresh answers 500, so the app tries again instead of signing out.
+- `POST /api/v1/logout/all` (feature `logout-all`) and `user signout` sign an account out everywhere. A refresh
+  under way at that moment gets no new tokens, sign-ins not yet exchanged for tokens are dropped, and open event
+  streams of an ended sign-in close within a minute (also after `user disable` and a password reset).
 - The API no longer tells which user names have an account: one answer for unknown, blocked and not set up, and a
   limit per account on looking users up. `GET /api/v1/users/{name}/key` answers 404 instead of 409 for a user who
   has not set up sync, and sharing with such a user answers 404 instead of 204.
+- The quota is checked as an upload is stored, so parallel uploads cannot overshoot it. Parallel uploads of one
+  image keep it, also when it fills the storage.
+- The server starts while an OpenID Connect provider cannot be reached, and tries it again later. A provider that
+  answers but is set up wrong, such as a mistyped issuer, still stops the start.
+- An account whose address was never confirmed no longer holds it: with mail, a new account for the address replaces
+  it, and such accounts are deleted at the next registration after their link stopped working. A confirmed address (`user add`, `user email`,
+  a provider) is taken from an account that has it unconfirmed. Open registration without mail logs a warning.
+- `user delete` deletes an account with its decks and images, never one that shares decks with others. It asks for the
+  name again first.
+- Sign-ins, wrong passwords, refused sign-ins, new accounts, confirmed addresses, passwords set through a mail, and the
+  start, role changes and end of sharing are logged.
+- The docs say that shared decks need no accepting, that the server runs as one instance, and how media ids are
+  checked.
+- Clients besides the BrainSpace apps can be registered in `config.yaml` (`clients`), each with the exact addresses it
+  may be sent back to (feature `clients`). Codes and refresh tokens are bound to the client they were issued to, a
+  client's web page may call `/token` and the API from its origin, and a removed client is signed out at start.
+  A redirect's host is a name or an IPv4 address.
+- The event stream opens with a one-time ticket from `POST /api/v1/events/ticket` instead of the Authorization
+  header, so `EventSource` in a browser or a web view can use it (feature `events-ticket`).
+- `CORS_ORIGINS` lets web pages of the listed origins call `/token` and the API.
+- Presence for shared decks (feature `presence`): `POST /api/v1/docs/{doc}/presence` passes up to 4 KiB of
+  encrypted bytes from a member to the other members' event streams as `event: presence`, without storing them;
+  each member may send up to 120 a minute per deck and 600 a minute over all decks.
+- An account page at `/account`: change the user name, the email address (confirmed by mail) and the password, and
+  sign out, at the provider too. The apps can change the name and address too (feature `account`). "Forgot your
+  password?" sends no link to an account without a password.
+- The server starts while an OpenID Connect provider cannot be reached, and tries it again later. A provider that answers but is set up wrong, such as a mistyped issuer, still stops the start.
+- Sign-ins through an OpenID Connect provider can end after its `session_days`, so the provider's decisions apply by
+  then. A verified address that changed at the provider is taken over at sign-in. The server asks the provider to
+  let the person pick an account (`prompt`), passes an app's `login_hint` on when it is an email address (feature
+  `login-hint`), and `/api/v1/info` says which providers can be reached (feature `oidc-available`).
+- A signed-in account can link a provider's identity, unlink one (never its last way to sign in) and set or change
+  its password (feature `identities`). Linking and unlinking go through a link the app opens in a browser window,
+  which first shows that it is the account's owner. Setting a password, there or with `user passwd`, ends the reset
+  links sent before. A rate-limited API request gets a JSON error.
+- Accounts have a role (user or administrator) and can have a quota of their own: `user add --admin`, `user admin`
+  and `user quota` set them, and a provider's `admin_claim` and `quota_claim` set them at every sign-in.
+  `/api/v1/me` tells both (feature `roles`).
+- An account's sign-ins have the device's name (`device_name` at `/token`), when they began and were last used, and
+  can be listed and ended one by one (`/api/v1/sessions`, feature `sessions`).
 - Invitations (feature `collab`): an app can offer a deck with `?invite=1`; the other person accepts or declines
   it, and gets no updates or keys before accepting. `INVITATIONS=required` makes every new share an invitation,
   `INVITE_LIMIT` limits them per hour. Users can block others, who then get the same answer as for an unknown name.

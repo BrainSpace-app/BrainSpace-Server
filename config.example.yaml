@@ -27,3 +27,22 @@ auth:
         # allowed_domains: [example.org]
         # Only people whose identity token has this claim with this value, or a list that holds it (optional).
         # required_claim: { name: groups, value: brainspace }
+        # Sign in at the provider again after this many days, so its decisions (someone removed, a lost group) apply
+        # by then at the latest (optional; SESSION_MAX_DAYS in .env applies to every sign-in).
+        # session_days: 7
+        # Sent to the provider as prompt. The default, select_account, lets a person with several accounts there pick
+        # one; "login" asks for the password each time; "" sends none ("none" is refused).
+        # prompt: select_account
+        # People whose identity token has this claim with this value, or a list that holds it, are administrators;
+        # everyone else signing in through this provider is a user. Applied at every sign-in (optional).
+        # admin_claim: { name: groups, value: brainspace-admins }
+        # A claim with the person's quota in megabytes (0 for no limit), applied at every sign-in; without it in the
+        # token the server's QUOTA_MB applies (optional).
+        # quota_claim: brainspace_quota_mb
+
+# Apps other than BrainSpace's own that sign in here, such as a web app. Each one may send people back only to its
+# redirect_uris, exactly (https, or http on localhost for trying one out). The BrainSpace apps sign in as the client
+# "brainspace" and need no entry.
+# clients:
+#   - id: web
+#     redirect_uris: [https://sync.example.org/app/callback]

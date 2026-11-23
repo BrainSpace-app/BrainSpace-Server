@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"testing"
+	"time"
 )
 
 func TestTheUniqueAddressMigrationKeepsOneAccountPerAddress(t *testing.T) {
@@ -69,5 +70,39 @@ func TestKeysFromBeforeVersionsStartAtOne(t *testing.T) {
 		if u, err := s.UserByName(ctx, name); err != nil || u.KeyVersion != want {
 			t.Errorf("%s: %+v %v, want the key version %d", name, u, err, want)
 		}
+	}
+}
+
+func TestANewAddressEndsTheLinksToTheOldOne(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, "", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ada, err := s.CreateUser(ctx, "ada", "ada@example.org", "hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddMailToken(ctx, "reset", ada.ID, "reset", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddEmailChange(ctx, "change", ada.ID, "new@example.org", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.ConfirmEmailChange(ctx, "change"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.MailTokenUser(ctx, "reset", "reset"); err != ErrNotFound {
+		t.Fatalf("the old address's reset link: %v", err)
+	}
+	if err := s.AddEmailChange(ctx, "again", ada.ID, "other@example.org", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetDisabled(ctx, ada.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.ConfirmEmailChange(ctx, "again"); err != ErrNotFound {
+		t.Fatalf("a blocked account's address changed: %v", err)
 	}
 }

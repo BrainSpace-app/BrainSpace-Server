@@ -2,11 +2,16 @@
 // hands them to the users' other devices and to the people they share decks with.
 //
 //	brainspace-sync                          run the server
-//	brainspace-sync user add <name> [email]  add an account (asks for the password, or reads it from PASSWORD)
+//	brainspace-sync user add [--admin] <name> [email]  add an account (asks for the password, or reads it from PASSWORD)
 //	brainspace-sync user email <name> <email> set the address the account signs in and resets its password with
 //	brainspace-sync user passwd <name>       set another password
 //	brainspace-sync user disable <name>      block an account and sign it out everywhere
 //	brainspace-sync user enable <name>
+//	brainspace-sync user signout <name>      sign the account out on every device, without blocking it
+//	brainspace-sync user delete <name>       delete an account and its decks after asking for the name again;
+//	                                         refused while it shares decks
+//	brainspace-sync user admin <name> [off]  make the account an administrator, or a user again
+//	brainspace-sync user quota <name> <MB|default>  what the account's decks may hold (0 for no limit)
 //	brainspace-sync user list
 //	brainspace-sync health                   exit 0 when the running server answers (for the container)
 //	brainspace-sync version
@@ -18,11 +23,14 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/mail"
 	"os"
 	"os/signal"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -80,7 +88,7 @@ func run(args []string) error {
 	case len(args) == 0 || args[0] == "serve":
 		return serve(ctx, cfg, st)
 	case args[0] == "user":
-		return user(ctx, st, args[1:])
+		return user(ctx, cfg, st, args[1:])
 	}
 	return fmt.Errorf("unknown command %q; see the top of cmd/brainspace-sync/main.go or the self-hosting guide", args[0])
 }
@@ -91,7 +99,7 @@ func serve(ctx context.Context, cfg *config.Config, st *store.Store) error {
 	if err != nil {
 		return err
 	}
-	httpServer := &http.Server{Addr: cfg.Listen, Handler: srv.Handler(), ReadHeaderTimeout: 15 * time.Second}
+	httpServer := &http.Server{Addr: cfg.Listen, Handler: srv.Handler(), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: 2 * time.Minute}
 	failed := make(chan error, 1)
 	go func() {
 		database := "SQLite"
@@ -132,7 +140,16 @@ func password() (string, error) {
 	return strings.TrimRight(line, "\r\n"), nil
 }
 
-func user(ctx context.Context, st *store.Store, args []string) error {
+func confirmDeletion(in io.Reader, out io.Writer, name string) error {
+	fmt.Fprintf(out, "This deletes %s with all their decks and images, for good. Type the name again to go on: ", name)
+	line, _ := bufio.NewReader(in).ReadString('\n')
+	if strings.TrimSpace(line) != name {
+		return fmt.Errorf("%s was not deleted: the name typed did not match", name)
+	}
+	return nil
+}
+
+func user(ctx context.Context, cfg *config.Config, st *store.Store, args []string) error {
 	if len(args) == 1 && args[0] == "list" {
 		users, err := st.Users(ctx)
 		if err != nil {
@@ -140,12 +157,30 @@ func user(ctx context.Context, st *store.Store, args []string) error {
 		}
 		for _, u := range users {
 			state := ""
+			if u.Role == store.RoleAdmin {
+				state += "  (admin)"
+			}
+			switch {
+			case u.Quota == nil:
+			case *u.Quota == 0:
+				state += "  (no quota)"
+			default:
+				state += fmt.Sprintf("  (quota %d MB)", (*u.Quota+1<<20-1)>>20)
+			}
 			if u.Disabled {
-				state = "  (blocked)"
+				state += "  (blocked)"
 			}
 			fmt.Printf("%s\t%s%s\n", u.Name, u.Email, state)
 		}
 		return nil
+	}
+	if len(args) >= 2 && (args[0] == "admin" || args[0] == "quota") {
+		return roleOrQuota(ctx, st, args)
+	}
+	admin := false
+	if len(args) >= 1 && args[0] == "add" {
+		admin = slices.Contains(args, "--admin")
+		args = slices.DeleteFunc(args, func(a string) bool { return a == "--admin" })
 	}
 	// the email address, where a command takes one
 	email := ""
@@ -154,13 +189,13 @@ func user(ctx context.Context, st *store.Store, args []string) error {
 		if _, err := mail.ParseAddress(email); err != nil || !strings.Contains(email, "@") {
 			return fmt.Errorf("%q is not an email address", args[2])
 		}
-		if other, err := st.UserByEmail(ctx, email); err == nil && other.Name != store.CleanName(args[1]) {
+		if other, err := st.UserByEmail(ctx, email); err == nil && other.EmailVerified && other.Name != store.CleanName(args[1]) {
 			return fmt.Errorf("the user %s has this email address already", other.Name)
 		}
 		args = args[:2]
 	}
 	if len(args) != 2 || (args[0] == "email" && email == "") {
-		return errors.New("usage: brainspace-sync user add <name> [email] | email <name> <email> | passwd|disable|enable <name> | list")
+		return errors.New(usage)
 	}
 	name := store.CleanName(args[1])
 	switch args[0] {
@@ -175,7 +210,12 @@ func user(ctx context.Context, st *store.Store, args []string) error {
 		if len(p) < 10 {
 			return errors.New("no account was added: the password needs at least 10 characters")
 		}
-		created, err := st.CreateUser(ctx, name, email, server.HashPassword(p))
+		create := st.CreateUser
+		if email != "" {
+			// an address the administrator gives needs no confirming
+			create = st.CreateConfirmedUser
+		}
+		created, err := create(ctx, name, email, server.HashPassword(p))
 		if err != nil {
 			if errors.Is(err, store.ErrEmailTaken) {
 				return fmt.Errorf("another account has the address %s", email)
@@ -185,9 +225,10 @@ func user(ctx context.Context, st *store.Store, args []string) error {
 			}
 			return err
 		}
-		// an address the administrator gives needs no confirming
-		if err := st.SetEmail(ctx, created.ID, email, email != ""); err != nil {
-			return err
+		if admin {
+			if err := st.SetRole(ctx, created.ID, store.RoleAdmin); err != nil {
+				return fmt.Errorf("added the account %s, but not as an administrator (%v): run user admin %s", name, err, name)
+			}
 		}
 		fmt.Println("Added the account", name)
 		return nil
@@ -217,6 +258,55 @@ func user(ctx context.Context, st *store.Store, args []string) error {
 		return st.SetDisabled(ctx, u.ID, true)
 	case "enable":
 		return st.SetDisabled(ctx, u.ID, false)
+	case "signout":
+		if err := st.DeleteSessions(ctx, u.ID); err != nil {
+			return err
+		}
+		fmt.Println("Signed", name, "out on every device")
+		return nil
+	case "delete":
+		if err := confirmDeletion(os.Stdin, os.Stderr, u.Name); err != nil {
+			return err
+		}
+		err := server.DeleteAccount(ctx, st, cfg.DataDir, u.ID)
+		if errors.Is(err, store.ErrShared) {
+			return fmt.Errorf("%s was not deleted: they share decks with others, which would be deleted for them too; the decks have to be unshared first", name)
+		}
+		if err == nil {
+			fmt.Println("Deleted the account", name)
+		}
+		return err
 	}
 	return fmt.Errorf("unknown command: user %s", args[0])
+}
+
+const usage = "usage: brainspace-sync user add [--admin] <name> [email] | email <name> <email> | passwd|disable|enable|signout|delete <name> | admin <name> [off] | quota <name> <MB|default> | list"
+
+func roleOrQuota(ctx context.Context, st *store.Store, args []string) error {
+	var set func(id int64) error
+	switch {
+	case args[0] == "admin" && len(args) == 2:
+		set = func(id int64) error { return st.SetRole(ctx, id, store.RoleAdmin) }
+	case args[0] == "admin" && len(args) == 3 && args[2] == "off":
+		set = func(id int64) error { return st.SetRole(ctx, id, store.RoleUser) }
+	case args[0] == "quota" && len(args) == 3 && args[2] == "default":
+		set = func(id int64) error { return st.SetQuota(ctx, id, nil) }
+	case args[0] == "quota" && len(args) == 3:
+		mb, err := strconv.ParseInt(args[2], 10, 64)
+		if err != nil || mb < 0 || mb > 1<<40 {
+			return fmt.Errorf("the quota is a number of megabytes (0 for no limit) or default, not %q", args[2])
+		}
+		quota := mb << 20
+		set = func(id int64) error { return st.SetQuota(ctx, id, &quota) }
+	default:
+		return errors.New(usage)
+	}
+	u, err := st.UserByName(ctx, args[1])
+	if errors.Is(err, store.ErrNotFound) {
+		return fmt.Errorf("there is no user %s", store.CleanName(args[1]))
+	}
+	if err != nil {
+		return err
+	}
+	return set(u.ID)
 }

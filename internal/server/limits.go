@@ -79,6 +79,10 @@ func (l *limiter) giveBack(key string) {
 }
 
 // limited answers 429 to an address that sends too many requests to the sign-in routes.
+func setRetryAfter(w http.ResponseWriter, wait time.Duration) {
+	w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+}
+
 func (s *Server) limited(next http.HandlerFunc) http.HandlerFunc {
 	if s.limiter == nil {
 		return next
@@ -89,8 +93,8 @@ func (s *Server) limited(next http.HandlerFunc) http.HandlerFunc {
 			next(w, r)
 			return
 		}
-		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
-		if r.URL.Path == "/token" {
+		setRetryAfter(w, wait)
+		if r.URL.Path == "/token" || strings.HasPrefix(r.URL.Path, "/api/") {
 			fail(w, http.StatusTooManyRequests, "too many requests")
 			return
 		}
@@ -112,7 +116,7 @@ func (s *Server) allowLookup(w http.ResponseWriter, user *store.User) bool {
 		return true
 	}
 	if ok, wait := s.lookups.allow(strconv.FormatInt(user.ID, 10)); !ok {
-		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+		setRetryAfter(w, wait)
 		fail(w, http.StatusTooManyRequests, "too many requests")
 		return false
 	}
@@ -239,6 +243,13 @@ type recent struct {
 	mu     sync.Mutex
 	at     map[string]time.Time
 	pruned time.Time
+}
+
+// forget drops what was noted for the key, so the next once for it is true.
+func (r *recent) forget(key string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.at, key)
 }
 
 // once tells whether nothing happened for the key within gap, and notes that it happens now.
