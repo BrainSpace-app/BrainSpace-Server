@@ -10,7 +10,7 @@ import (
 
 func load(t *testing.T, yaml string, env map[string]string) (*Config, error) {
 	t.Helper()
-	for _, name := range []string{"PORT", "PUBLIC_URL", "DATABASE_URL", "TLS_CERT", "TLS_KEY", "MAX_UPLOAD_MB", "QUOTA_MB", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM", "SMTP_TLS", "RATE_LIMIT", "TRUSTED_PROXY", "SESSION_MAX_DAYS"} {
+	for _, name := range []string{"PORT", "PUBLIC_URL", "DATABASE_URL", "TLS_CERT", "TLS_KEY", "MAX_UPLOAD_MB", "QUOTA_MB", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM", "SMTP_TLS", "RATE_LIMIT", "TRUSTED_PROXY", "SESSION_MAX_DAYS", "MEMBER_WRITES_PER_MINUTE", "MEMBER_MB_PER_DAY"} {
 		t.Setenv(name, "")
 	}
 	file := filepath.Join(t.TempDir(), "config.yaml")
@@ -33,7 +33,8 @@ func TestDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !c.Auth.Local.Enabled || c.Auth.Local.Registration || len(c.Auth.OIDC.Providers) != 0 || c.Listen != ":8080" || c.DatabaseURL != "" || c.QuotaBytes != 2048<<20 || c.RateLimit != 30 || c.SessionLifetime != 365*24*time.Hour || len(c.TrustedProxies) != 0 {
+	if !c.Auth.Local.Enabled || c.Auth.Local.Registration || len(c.Auth.OIDC.Providers) != 0 || c.Listen != ":8080" || c.DatabaseURL != "" || c.QuotaBytes != 2048<<20 || c.RateLimit != 30 || c.SessionLifetime != 365*24*time.Hour || len(c.TrustedProxies) != 0 ||
+		c.MemberWritesPerMinute != 120 || c.MemberBytesPerDay != 512<<20 {
 		t.Fatalf("defaults: %+v", c)
 	}
 }
@@ -81,6 +82,9 @@ func TestRefused(t *testing.T) {
 		"a lifetime that is no number":     {"", map[string]string{"SESSION_MAX_DAYS": "-1"}, "SESSION_MAX_DAYS"},
 		"a rate that is no number":         {"", map[string]string{"RATE_LIMIT": "many"}, "RATE_LIMIT"},
 		"a proxy that is no address":       {"", map[string]string{"TRUSTED_PROXY": "10.0.0.1, proxy.local"}, "TRUSTED_PROXY"},
+		"member writes that are no number": {"", map[string]string{"MEMBER_WRITES_PER_MINUTE": "-5"}, "MEMBER_WRITES_PER_MINUTE"},
+		"member bytes that are no number":  {"", map[string]string{"MEMBER_MB_PER_DAY": "a lot"}, "MEMBER_MB_PER_DAY"},
+		"member bytes below one upload":    {"", map[string]string{"MEMBER_MB_PER_DAY": "10", "MAX_UPLOAD_MB": "64"}, "at least MAX_UPLOAD_MB"},
 		"an allowed address, not a domain": {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, allowed_domains: [ada@example.org] }\n", nil, "allowed_domains"},
 		"a claim without a value":          {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, required_claim: { name: groups } }\n", nil, "required_claim"},
 		"broken yaml":                      {"auth: [", nil, "config.yaml"},
@@ -120,5 +124,16 @@ func TestTrustedProxies(t *testing.T) {
 	}
 	if strings.Join(got, " ") != "10.0.0.0/8 192.168.1.2/32 ::1/128" || c.RateLimit != 0 {
 		t.Fatalf("proxies %v, rate %d", got, c.RateLimit)
+	}
+}
+
+func TestMemberLimits(t *testing.T) {
+	c, err := load(t, "", map[string]string{"MEMBER_WRITES_PER_MINUTE": "0", "MEMBER_MB_PER_DAY": "0", "MAX_UPLOAD_MB": "64"})
+	if err != nil || c.MemberWritesPerMinute != 0 || c.MemberBytesPerDay != 0 {
+		t.Fatalf("no member limits: %+v %v", c, err)
+	}
+	c, err = load(t, "", map[string]string{"MEMBER_WRITES_PER_MINUTE": "10", "MEMBER_MB_PER_DAY": "64", "MAX_UPLOAD_MB": "64"})
+	if err != nil || c.MemberWritesPerMinute != 10 || c.MemberBytesPerDay != 64<<20 {
+		t.Fatalf("member limits: %+v %v", c, err)
 	}
 }

@@ -14,7 +14,7 @@ import (
 
 func TestLimiter(t *testing.T) {
 	clock := time.Unix(1000, 0)
-	l := newLimiter(3)
+	l := newLimiter(3, time.Minute)
 	l.now = func() time.Time { return clock }
 	for i := range 3 {
 		if ok, _ := l.allow("a"); !ok {

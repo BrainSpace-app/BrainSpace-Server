@@ -81,6 +81,11 @@ type Config struct {
 	SessionLifetime time.Duration
 	// RateLimit is how many requests one address may send to the sign-in routes per minute; 0 for no limit.
 	RateLimit int
+	// MemberWritesPerMinute is how many updates and images a member may send per minute into the documents of one
+	// other owner; 0 for no limit. An owner's own writes are not limited.
+	MemberWritesPerMinute int
+	// MemberBytesPerDay is how much a member may upload per day into the documents of one other owner; 0 for no limit.
+	MemberBytesPerDay int64
 	// TrustedProxies are the reverse proxies whose X-Forwarded-For names the client's address.
 	TrustedProxies []netip.Prefix
 	Auth           Auth
@@ -164,6 +169,12 @@ func Load() (*Config, error) {
 	if c.RateLimit, err = strconv.Atoi(env("RATE_LIMIT", "30")); err != nil || c.RateLimit < 0 {
 		return nil, fmt.Errorf("RATE_LIMIT must be a number of requests per minute, not %q", os.Getenv("RATE_LIMIT"))
 	}
+	if c.MemberWritesPerMinute, err = strconv.Atoi(env("MEMBER_WRITES_PER_MINUTE", "120")); err != nil || c.MemberWritesPerMinute < 0 {
+		return nil, fmt.Errorf("MEMBER_WRITES_PER_MINUTE must be a number of writes per minute, not %q", os.Getenv("MEMBER_WRITES_PER_MINUTE"))
+	}
+	if c.MemberBytesPerDay, err = envBytes("MEMBER_MB_PER_DAY", 512<<20); err != nil {
+		return nil, err
+	}
 	if c.TrustedProxies, err = prefixes(env("TRUSTED_PROXY", "")); err != nil {
 		return nil, err
 	}
@@ -196,6 +207,9 @@ func (c *Config) validate() error {
 	}
 	if (c.TLSCert == "") != (c.TLSKey == "") {
 		return errors.New("TLS_CERT and TLS_KEY must be set together")
+	}
+	if c.MemberBytesPerDay > 0 && c.MemberBytesPerDay < c.MaxUploadBytes {
+		return errors.New("MEMBER_MB_PER_DAY must be at least MAX_UPLOAD_MB, or 0 for no limit")
 	}
 	if c.Mail.Enabled() {
 		switch c.Mail.TLS {

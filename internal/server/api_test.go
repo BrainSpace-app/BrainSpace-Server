@@ -5,9 +5,12 @@ import (
 	"encoding/base64"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/BrainSpace-app/BrainSpace-Server/internal/config"
 )
 
 func TestWhatMembersMayUpload(t *testing.T) {
@@ -148,6 +151,72 @@ func TestSnapshotsReplaceOnlyWhatTheAppRead(t *testing.T) {
 			ada.expect(204, "PUT", "/docs/"+deck+"/snapshot?upto=4", []byte("one+two+three+four"))
 			if got := ada.updates(deck, 0); len(got) != 1 || got[4] != "one+two+three+four" {
 				t.Fatalf("after the old app's snapshot: %v", got)
+			}
+		})
+	}
+}
+
+// sharedDeck makes ada's deck, shared with eve for writing; it returns ada and eve.
+func sharedDeck(f *fixture) (*session, *session) {
+	f.addUser("ada", "password of ada")
+	f.addUser("eve", "password of eve")
+	ada, eve := f.signIn("ada", "password of ada"), f.signIn("eve", "password of eve")
+	ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("one"))
+	ada.expect(204, "PUT", "/docs/"+deck+"/members/eve", []byte(`{"role":"write","keys":[{"id":"aaaaaaaaaaaaaaaa","wrapped":"a2V5"}]}`))
+	return ada, eve
+}
+
+func expectTooMany(t *testing.T, s *session, method, path string, body []byte) {
+	t.Helper()
+	status, data, header := s.call(method, path, body)
+	if wait, err := strconv.Atoi(header.Get("Retry-After")); status != 429 || err != nil || wait < 1 {
+		t.Fatalf("%s %s: %d, Retry-After %q: %s", method, path, status, header.Get("Retry-After"), data)
+	}
+}
+
+func TestMembersWriteOnlySoOften(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, func(c *config.Config) { c.MemberWritesPerMinute = 3 })
+			ada, eve := sharedDeck(f)
+			image := strings.Repeat("ab", 32)
+			eve.expect(200, "POST", "/docs/"+deck+"/updates", []byte("two"))
+			eve.expect(204, "PUT", "/docs/"+deck+"/media/"+image, []byte("image"))
+			eve.expect(200, "POST", "/docs/"+deck+"/updates", []byte("three"))
+			expectTooMany(t, eve, "POST", "/docs/"+deck+"/updates", []byte("four"))
+			expectTooMany(t, eve, "PUT", "/docs/"+deck+"/media/"+strings.Repeat("cd", 32), []byte("image"))
+
+			// neither the owner nor eve's own documents are slowed down by it
+			for range 5 {
+				ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("ada's"))
+				eve.expect(200, "POST", "/docs/user/updates", []byte("eve's"))
+			}
+			if got := ada.updates(deck, 0); len(got) != 8 {
+				t.Fatalf("updates: %v", got)
+			}
+		})
+	}
+}
+
+func TestMembersUploadOnlySoMuch(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, func(c *config.Config) { c.MemberBytesPerDay = 2 << 20 })
+			ada, eve := sharedDeck(f)
+			megabyte := bytes.Repeat([]byte("x"), 1<<20)
+
+			// what is refused does not count
+			eve.expect(413, "POST", "/docs/"+deck+"/updates", append(megabyte, 'x'))
+			eve.expect(200, "POST", "/docs/"+deck+"/updates", megabyte[:1<<19])
+			eve.expect(204, "PUT", "/docs/"+deck+"/media/"+strings.Repeat("ab", 32), megabyte)
+			expectTooMany(t, eve, "POST", "/docs/"+deck+"/updates", megabyte[:1<<19+4096])
+			expectTooMany(t, eve, "PUT", "/docs/"+deck+"/media/"+strings.Repeat("cd", 32), megabyte[:1<<19+4096])
+			eve.expect(200, "POST", "/docs/"+deck+"/updates", megabyte[:1<<19])
+			expectTooMany(t, eve, "POST", "/docs/"+deck+"/updates", megabyte[:4096])
+
+			ada.expect(200, "POST", "/docs/"+deck+"/updates", megabyte)
+			if left, _ := filepath.Glob(filepath.Join(f.cfg.DataDir, "media", "*", "*")); len(left) != 1 {
+				t.Fatalf("files: %v", left)
 			}
 		})
 	}

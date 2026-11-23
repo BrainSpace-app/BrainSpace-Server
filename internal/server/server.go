@@ -42,6 +42,8 @@ type Server struct {
 	failures failures
 	// requests to the sign-in routes by address; nil without a limit
 	limiter *limiter
+	// writes and uploaded bytes of members into documents of others, by owner and member; nil without a limit
+	memberWrites, memberBytes *limiter
 	// mail sends the links that confirm an address and reset a password; nil when the server has no SMTP host
 	mail Mailer
 	// when a mail of a kind last went to an address
@@ -52,7 +54,13 @@ type Server struct {
 func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Logger) (*Server, error) {
 	s := &Server{cfg: cfg, store: st, log: log, hub: newHub()}
 	if cfg.RateLimit > 0 {
-		s.limiter = newLimiter(cfg.RateLimit)
+		s.limiter = newLimiter(int64(cfg.RateLimit), time.Minute)
+	}
+	if cfg.MemberWritesPerMinute > 0 {
+		s.memberWrites = newLimiter(int64(cfg.MemberWritesPerMinute), time.Minute)
+	}
+	if cfg.MemberBytesPerDay > 0 {
+		s.memberBytes = newLimiter(cfg.MemberBytesPerDay, 24*time.Hour)
 	}
 	if cfg.Mail.Enabled() {
 		s.mail = smtpMailer{cfg: cfg.Mail}

@@ -225,7 +225,12 @@ func (s *Server) getUpdates(w http.ResponseWriter, r *http.Request, user *store.
 
 func (s *Server) postUpdate(w http.ResponseWriter, r *http.Request, user *store.User) {
 	doc := s.writable(w, r, user, true)
-	if doc == nil {
+	if doc == nil || !s.mayWrite(w, doc, user) {
+		return
+	}
+	allowance := s.allowance(doc, user)
+	defer allowance.release()
+	if !allowance.takeUpTo(w, min(r.ContentLength, s.cfg.MaxUploadBytes)) {
 		return
 	}
 	data, ok := readBody(w, r, s.cfg.MaxUploadBytes)
@@ -236,7 +241,7 @@ func (s *Server) postUpdate(w http.ResponseWriter, r *http.Request, user *store.
 		fail(w, http.StatusBadRequest, "empty")
 		return
 	}
-	if !s.room(w, r, doc, int64(len(data))) {
+	if !s.room(w, r, doc, int64(len(data))) || !allowance.takeUpTo(w, int64(len(data))) {
 		return
 	}
 	seq, err := s.store.AddUpdate(r.Context(), doc, data, s.cfg.QuotaBytes)
@@ -244,6 +249,7 @@ func (s *Server) postUpdate(w http.ResponseWriter, r *http.Request, user *store.
 		s.failStore(w, err)
 		return
 	}
+	allowance.keep()
 	s.changed(r, doc)
 	writeJSON(w, http.StatusOK, map[string]int64{"seq": seq})
 }
@@ -365,7 +371,7 @@ func (s *Server) putMedia(w http.ResponseWriter, r *http.Request, user *store.Us
 		return
 	}
 	doc := s.writable(w, r, user, true)
-	if doc == nil {
+	if doc == nil || !s.mayWrite(w, doc, user) {
 		return
 	}
 	if have, err := s.store.MediaIDs(r.Context(), doc); err != nil {
@@ -383,6 +389,11 @@ func (s *Server) putMedia(w http.ResponseWriter, r *http.Request, user *store.Us
 	if r.ContentLength > 0 && !s.room(w, r, doc, r.ContentLength) {
 		return
 	}
+	allowance := s.allowance(doc, user)
+	defer allowance.release()
+	if !allowance.takeUpTo(w, r.ContentLength) {
+		return
+	}
 	path := s.mediaPath(doc, id)
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		s.failStore(w, err)
@@ -398,16 +409,23 @@ func (s *Server) putMedia(w http.ResponseWriter, r *http.Request, user *store.Us
 		fail(w, http.StatusBadRequest, "empty")
 		return
 	}
+	if !allowance.takeUpTo(w, size) {
+		return
+	}
 	if err := os.Rename(temporary, path); err != nil {
 		s.failStore(w, err)
 		return
 	}
-	if _, err := s.store.AddMedia(r.Context(), doc, id, size, s.cfg.QuotaBytes); err != nil {
+	added, err := s.store.AddMedia(r.Context(), doc, id, size, s.cfg.QuotaBytes)
+	if err != nil {
 		if errors.Is(err, store.ErrQuota) {
 			_ = os.Remove(path)
 		}
 		s.failStore(w, err)
 		return
+	}
+	if added {
+		allowance.keep()
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

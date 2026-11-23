@@ -142,6 +142,12 @@ period for a lost answer) signs that device out, since someone else may have a c
 (`/authorize`, `/login`, `/register`, `/forgot`, `/reset`, `/token`). After five wrong passwords for a name, further
 tries for that name from the same address wait, up to five minutes; the name still signs in from anywhere else.
 
+A member who may write to a deck someone else shared with them fills that owner's quota, so their writes are
+limited, per owner, across all of that owner's decks: `MEMBER_WRITES_PER_MINUTE` (default 120, 0 for none) updates
+and images per minute, and `MEMBER_MB_PER_DAY` (default 512, 0 for none, else at least `MAX_UPLOAD_MB`) megabytes
+per day. Both refill evenly over time, and an upload that is refused does not count. The app waits and tries again
+(answer 429 with `Retry-After`). An owner's own writes are never limited.
+
 ## Backup
 
 Back up the volume `data` (the database file `brainspace-sync.db` and the folder `media/`), and with Postgres the

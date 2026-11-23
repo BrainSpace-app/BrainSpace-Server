@@ -60,6 +60,13 @@ components:
     Forbidden:
       description: The caller may not do this, e.g. write to a document shared for reading.
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    TooManyWrites:
+      description: |
+        A member (not the owner) wrote too often or uploaded too much into documents of this owner
+        (`MEMBER_WRITES_PER_MINUTE`, `MEMBER_MB_PER_DAY`); `Retry-After` says in how many seconds to try again.
+      headers:
+        Retry-After: { schema: { type: integer } }
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
 paths:
   /authorize:
     get:
@@ -213,6 +220,7 @@ paths:
         "200": { description: The update's number, content: { application/json: { schema: { type: object, properties: { seq: { type: integer } } } } } }
         "403": { $ref: "#/components/responses/Forbidden" }
         "413": { description: Larger than the server allows for one upload. }
+        "429": { $ref: "#/components/responses/TooManyWrites" }
         "507": { description: The storage of the document's owner is full. }
   /api/v1/docs/{doc}/snapshot:
     parameters:
@@ -256,6 +264,9 @@ paths:
       responses:
         "204": { description: Stored }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "413": { description: Larger than the server allows for one upload. }
+        "429": { $ref: "#/components/responses/TooManyWrites" }
+        "507": { description: The storage of the document's owner is full. }
   /api/v1/docs/{doc}/keys:
     parameters:
       - { $ref: "#/components/parameters/doc" }
