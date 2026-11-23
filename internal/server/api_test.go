@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -528,3 +529,31 @@ func TestAFailedUploadKeepsTheImageAParallelOneStored(t *testing.T) {
 		})
 	}
 }
+
+func TestASecondUploadKeepsTheStoredImage(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			f.addUser("ada", "password of ada")
+			ada := f.signIn("ada", "password of ada")
+			id := fmt.Sprintf("%064x", 1)
+			ada.expect(204, "PUT", "/docs/"+deck+"/media/"+id, []byte("first bytes"))
+			doc, err := f.store.Doc(t.Context(), f.userID("ada"), deck)
+			if err != nil {
+				t.Fatal(err)
+			}
+			later := filepath.Join(t.TempDir(), "later")
+			if err := os.WriteFile(later, []byte("other bytes, longer"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// as an upload that passed the first check before the first one was noted
+			if added, err := f.srv.place(t.Context(), doc, id, later, 19); err != nil || added {
+				t.Fatalf("placing it again: %v %v", added, err)
+			}
+			if got := ada.expect(200, "GET", "/docs/"+deck+"/media/"+id, nil); string(got) != "first bytes" {
+				t.Fatalf("the image: %q", got)
+			}
+		})
+	}
+}
+

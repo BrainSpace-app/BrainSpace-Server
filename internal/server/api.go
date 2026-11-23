@@ -580,10 +580,14 @@ func (s *Server) putMedia(w http.ResponseWriter, r *http.Request, user *store.Us
 }
 
 // place moves an uploaded image into its path and notes it; a failed one leaves no file the database does not list.
-// Uploads of one image take turns, so one that fails never removes the file a parallel one is about to note.
+// Uploads of one image take turns, so one that fails never removes the file a parallel one is about to note, and one
+// that comes second never replaces the file the first one noted.
 func (s *Server) place(ctx context.Context, doc *store.Doc, id, temporary string, size int64) (bool, error) {
 	path := s.mediaPath(doc, id)
 	defer s.placing.lock(path)()
+	if have, err := s.hasMedia(ctx, doc, id); err != nil || have {
+		return false, err
+	}
 	if err := os.Rename(temporary, path); err != nil {
 		return false, err
 	}
