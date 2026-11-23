@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -47,11 +48,13 @@ type Server struct {
 	// when a mail of a kind last went to an address
 	mailed  recent
 	tickets tickets
+	// how often the event stream sends a ping and checks that its sign-in still works
+	pingEvery time.Duration
 }
 
 // New makes a server; it looks the OIDC providers up, so they must be reachable.
 func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Logger) (*Server, error) {
-	s := &Server{cfg: cfg, store: st, log: log, hub: newHub()}
+	s := &Server{cfg: cfg, store: st, log: log, hub: newHub(), pingEvery: 25 * time.Second}
 	if cfg.RateLimit > 0 {
 		s.limiter = newLimiter(cfg.RateLimit)
 	}
@@ -110,7 +113,34 @@ func (s *Server) Handler() http.Handler {
 	api("GET /api/v1/docs/{doc}/members", s.getMembers)
 	api("PUT /api/v1/docs/{doc}/members/{name}", s.putMember)
 	api("DELETE /api/v1/docs/{doc}/members/{name}", s.deleteMember)
-	return s.secure(mux)
+	return s.secure(s.cors(mux))
+}
+
+// cors lets pages of the configured origins call the API. Apps send the access token as a header, never a cookie,
+// so no credentials are allowed.
+func (s *Server) cors(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+		if origin == "" || !strings.HasPrefix(r.URL.Path, "/api/v1/") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Add("Vary", "Origin")
+		if !slices.Contains(s.cfg.CORSOrigins, strings.ToLower(origin)) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		h := w.Header()
+		h.Set("Access-Control-Allow-Origin", origin)
+		if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
+			h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE")
+			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			h.Set("Access-Control-Max-Age", "600")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // secure sets headers every answer gets.
@@ -250,11 +280,12 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, user *store.User
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("X-Accel-Buffering", "no")
+	session, _ := r.Context().Value(sessionKey{}).(string)
 	ch, stop := s.hub.listen(user.ID)
 	defer stop()
 	_, _ = io.WriteString(w, ": connected\n\n")
 	flusher.Flush()
-	ping := time.NewTicker(25 * time.Second)
+	ping := time.NewTicker(s.pingEvery)
 	defer ping.Stop()
 	for {
 		select {
@@ -263,6 +294,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, user *store.User
 		case doc := <-ch:
 			_, _ = io.WriteString(w, "event: doc\ndata: "+doc+"\n\n")
 		case <-ping.C:
+			if _, err := s.store.SessionUser(r.Context(), session); errors.Is(err, store.ErrNotFound) {
+				return
+			}
 			_, _ = io.WriteString(w, ": ping\n\n")
 		}
 		flusher.Flush()

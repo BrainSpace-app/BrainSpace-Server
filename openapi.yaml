@@ -180,7 +180,10 @@ paths:
         Opens with the access token in the Authorization header, or, with the feature `events-ticket`, with a ticket
         from `/api/v1/events/ticket` in the query and no header, as `EventSource` does. A client that can stream a
         response body (`fetch` with `response.body.getReader()`) needs no ticket: it sends the header and reads the
-        stream itself. A ticket counts for the sign-in it was issued to: once that ends, the ticket is refused.
+        stream itself. A ticket counts for the sign-in it was issued to, not for the access token: it works while that
+        sign-in lasts, also when the access token expires in between. The stream ends within half a minute after its
+        sign-in ends (signing out, a blocked account); a page of another origin needs it in the server's
+        `CORS_ORIGINS`.
       security:
         - bearer: []
         - {}
@@ -206,7 +209,7 @@ paths:
                 properties:
                   ticket: { type: string }
                   expiresIn: { type: integer, description: Seconds until the ticket expires. }
-        "429": { description: The sign-in has five open tickets; use one or wait until they expire. }
+        "429": { description: "The sign-in has five open tickets; `Retry-After` says the seconds until one expires." }
   /api/v1/docs:
     get:
       summary: The user's documents, their own and those shared with them
