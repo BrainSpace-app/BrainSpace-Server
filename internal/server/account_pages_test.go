@@ -93,13 +93,11 @@ func (f *fixture) accountWindowProvider(provider string) (*http.Client, string) 
 	f.t.Helper()
 	window := browser()
 	_, page := get(f.t, window, f.server.URL+"/account")
-	_, rest, ok := strings.Cut(page, `href="/oidc/`+provider+`/start?account=1"`)
-	if !ok {
+	href := "/oidc/" + provider + "/start?account=1"
+	if !strings.Contains(page, `href="`+href+`"`) {
 		f.t.Fatalf("no provider sign-in on the account page's sign-in:\n%s", page)
 	}
-	href := "/oidc/" + provider + "/start?account=1"
 	status, page := get(f.t, window, f.server.URL+href)
-	_ = rest
 	if status != 200 || !strings.Contains(page, "Your account") {
 		f.t.Fatalf("signing in to the account page through the provider: %d\n%s", status, page)
 	}
