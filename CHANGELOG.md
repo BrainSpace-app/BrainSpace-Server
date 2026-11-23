@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `GET /api/v1/account/export` (feature `account-data`) downloads everything the server holds for an account as a
+  zip archive — its documents with all their updates, the keys wrapped for it and their images, still
+  end-to-end encrypted — and the account page at `/account` serves the same download at `/account/export`.
+- `DELETE /api/v1/account` (feature `account-data`) deletes the account after its password in the body, counted and
+  waited on like a wrong sign-in password; it is refused (409) while the account owns decks shared with others and
+  ends every sign-in of the account. The account page at `/account` has the same deletion at `/account/delete`.
 - Stored password hashes whose parameters cost much more than the server's own (more than four times the memory
   times passes), or that are not written exactly in the usual format, are refused.
 - Request bodies have 10 minutes to arrive (more with a `MAX_UPLOAD_MB` above 64) and get `408` after that, and idle

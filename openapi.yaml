@@ -143,6 +143,10 @@ paths:
                       `presence`: `/api/v1/docs/{doc}/presence` passes a member's presence on to the other members'
                       event streams.
                       `account`: `/api/v1/account/name` and `/api/v1/account/email`, and the account page at `/account`.
+                      `account-data`: `GET /api/v1/account/export` downloads everything the server holds for the
+                      account as a zip archive (still encrypted), and `DELETE /api/v1/account` deletes the account
+                      after its password, refused while it owns decks shared with others; the account page at
+                      `/account` has the same download and deletion.
                       `sessions`: `/api/v1/sessions` lists and ends sign-ins, and `/token` takes `device_name`.
                       `collab`: invitations (`?invite=1` on `PUT /members/{name}`,
                       `/api/v1/invitations`), blocking other users (`/api/v1/users/me/blocked`), `state` in the member
@@ -154,7 +158,7 @@ paths:
                       `available`; without the feature, treat every provider as available.
                       `identities`: `/api/v1/account/identities`, `/api/v1/account/password` and its `/link`. `roles`:
                       `/api/v1/me` has `role`, and `quotaBytes` is the account's own quota.
-                    examples: [[share, events, snapshot-owner, oidc-pkce, logout-all, clients, events-ticket, presence, account, sessions, collab, write-limits, login-hint, oidc-available, identities, roles]]
+                    examples: [[share, events, snapshot-owner, oidc-pkce, logout-all, clients, events-ticket, presence, account, account-data, sessions, collab, write-limits, login-hint, oidc-available, identities, roles]]
                   maxUploadBytes: { type: integer }
                   auth:
                     type: object
@@ -200,6 +204,36 @@ paths:
       responses:
         "200": { description: "Done or under way", content: { application/json: { schema: { type: object, properties: { confirming: { type: boolean, description: "true: a link went to the new address." } } } } } }
         "400": { description: "Not an email address, the current password is wrong, or (without mail) another account has the address." }
+  /api/v1/account/export:
+    get:
+      summary: Download everything the server holds for the account (feature `account-data`)
+      description: |
+        A zip archive, still end-to-end encrypted: `account.json` names the account, its linked provider identities
+        and its sign-ins, and every document the account has (its own and those shared with it) has a folder of its
+        own with its updates, the keys wrapped for the account and its images exactly as the server stores them,
+        plus a `doc.json` that says what each file is. The account page at `/account` serves the same download at
+        `/account/export` to a browser session.
+      responses:
+        "200":
+          description: The archive
+          content: { application/zip: {} }
+  /api/v1/account:
+    delete:
+      summary: Delete the account (feature `account-data`)
+      description: |
+        The account's password in the body; wrong ones are counted and waited on like wrong sign-in passwords
+        (429 with `Retry-After`). Refused (409) while the account owns a deck shared with others, since deleting it
+        would delete the deck for them too; the answer names the decks. An account without a password (one that
+        signs in through a provider only) is refused until one is set. Done (204): the account, its decks with
+        their updates and images are gone, and every sign-in of it ends. The account page at `/account` has the same
+        deletion at `/account/delete`.
+      requestBody: { content: { application/json: { schema: { type: object, required: [password], properties: { password: { type: string } } } } } }
+      responses:
+        "204": { description: Deleted; the tokens stop working }
+        "400": { description: The body is not JSON }
+        "403": { description: "The password is wrong, or the account has none." }
+        "409": { description: "The account owns decks shared with others; the body lists their ids as `shared`." }
+        "429": { description: Too many wrong passwords; Retry-After tells when to try again. }
   /api/v1/logout:
     post:
       summary: End this sign-in; its tokens stop working

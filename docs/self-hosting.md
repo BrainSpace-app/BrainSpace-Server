@@ -313,6 +313,13 @@ out from the laptop. An event stream the lost device holds open closes within 25
 An account that owns a deck shared with others is not deleted (`user delete` refuses): its decks would be deleted
 for the others too. The owner ends the sharing first.
 
+The account page at `/account` (sign in on the server's sign-in page) deletes the account too, at `/account/delete`
+after the account's password, and downloads everything the server holds for it at `/account/export`. An app gets
+both through the API (feature `account-data`): `DELETE /api/v1/account` with the account's password in the body
+(refused while the account owns decks shared with others, and every sign-in of it ends) and `GET
+/api/v1/account/export`, a zip archive of the account's documents with all their updates, the keys wrapped for it
+and their images, still end-to-end encrypted, which the app can import.
+
 ## The log
 
 The server logs sign-ins (with the way and the address), wrong passwords and the tries it refuses after them,
