@@ -301,6 +301,13 @@ Presence (who else has a shared deck open, encrypted like everything else) is pa
 never stored. Each member may send up to 120 a minute per deck and 600 requests a minute over all decks, refused ones
 included; these limits are fixed and do not depend on `RATE_LIMIT`.
 
+The owner of a deck can offer it to a member with the role `write` to take it over (`POST /api/v1/docs/{doc}/owner`,
+feature `transfer-ownership`): the other person sees an invitation with the role `owner` and becomes the owner when
+they accept, while the old owner stays a member with `write` and the deck's bytes count toward the new owner's quota
+from then on. Until they accept, nothing changes; offering again replaces the open offer, and sharing with the
+member again or ending the sharing with them takes it back. Once the old owner is not the owner anymore, their
+account can be deleted even though the deck stays shared.
+
 ## Lost devices
 
 `user signout <name>` signs an account out on every device without blocking it, and an app can do the same for its
@@ -311,7 +318,8 @@ out from the laptop. An event stream the lost device holds open closes within 25
 ## Deleting an account
 
 An account that owns a deck shared with others is not deleted (`user delete` refuses): its decks would be deleted
-for the others too. The owner ends the sharing first.
+for the others too. The owner ends the sharing first, or offers the deck to a member with `write` and lets them take
+it over.
 
 ## The log
 

@@ -153,8 +153,10 @@ paths:
                       `login-hint`: `/authorize` takes `login_hint`. `oidc-available`: each provider in `auth.oidc` has
                       `available`; without the feature, treat every provider as available.
                       `identities`: `/api/v1/account/identities`, `/api/v1/account/password` and its `/link`. `roles`:
-                      `/api/v1/me` has `role`, and `quotaBytes` is the account's own quota.
-                    examples: [[share, events, snapshot-owner, oidc-pkce, logout-all, clients, events-ticket, presence, account, sessions, collab, write-limits, login-hint, oidc-available, identities, roles]]
+                      `/api/v1/me` has `role`, and `quotaBytes` is the account's own quota. `transfer-ownership`: the
+                      owner offers a deck to a member with `write` (`POST /api/v1/docs/{doc}/owner`), who becomes its
+                      owner when they accept the invitation.
+                    examples: [[share, events, snapshot-owner, oidc-pkce, logout-all, clients, events-ticket, presence, account, sessions, collab, write-limits, login-hint, oidc-available, identities, roles, transfer-ownership]]
                   maxUploadBytes: { type: integer }
                   auth:
                     type: object
@@ -576,6 +578,31 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { description: "The document, no such user, or the user is not a member.", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "429": { $ref: "#/components/responses/TooManyLookups" }
+  /api/v1/docs/{doc}/owner:
+    parameters:
+      - { $ref: "#/components/parameters/doc" }
+    post:
+      summary: Offer the document to a member with write to take it over (feature `transfer-ownership`, owner only)
+      description: |
+        The member is invited with the role `owner` and becomes the document's owner when they accept
+        (`POST /api/v1/invitations/{owner}/{doc}/accept`): the document's bytes then count toward their storage, and
+        the caller becomes a member with `write`. Until they accept, nothing changes. Once the caller is not the
+        owner anymore, their account can be deleted while the deck stays shared. Offering again replaces the open
+        offer; sharing with the member again or ending sharing with them takes it back.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, description: The member who may take over; they must have the role `write`. }
+      responses:
+        "202": { description: "Offered; the body is `{\"state\": \"invited\"}` and the member's `event: invitations` fires.", content: { application/json: { schema: { type: object, properties: { state: { enum: [invited] } } } } } }
+        "400": { description: The body does not name a user, or names the caller. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: "The document, or no such user, or the named user is not a member.", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "409": { description: "The named user is a member without `write`, e.g. with `read`." }
+        "429": { description: "Too many lookups (see TooManyLookups), or too many invitations this hour (`INVITE_LIMIT`). `Retry-After` says when to try again." }
   /api/v1/invitations:
     get:
       summary: The decks offered to the caller who has not answered yet (feature `collab`), oldest first
@@ -599,16 +626,20 @@ paths:
       - { $ref: "#/components/parameters/doc" }
     post:
       summary: Accept an invitation; the caller becomes a member with the role offered
+      description: |
+        An invitation with the role `owner` (feature `transfer-ownership`) transfers the document: the caller becomes
+        its owner, the old owner a member with `write`, and the document's bytes count toward the caller's storage.
       responses:
         "204": { description: Accepted; the deck's updates and keys are the caller's to read now }
         "404": { description: There is no such invitation }
         "409": { description: "The caller has a document of the same id, e.g. an own copy of the deck; the invitation stays." }
+        "507": { description: "The invitation offers ownership and the document does not fit into the caller's storage; the invitation stays." }
   /api/v1/invitations/{owner}/{doc}/decline:
     parameters:
       - { name: owner, in: path, required: true, schema: { type: string } }
       - { $ref: "#/components/parameters/doc" }
     post:
-      summary: Decline an invitation; the caller's copies of the deck's keys are removed
+      summary: Decline an invitation; the caller's copies of the deck's keys are removed, unless they are a member already
       responses:
         "204": { description: Declined }
         "404": { description: There is no such invitation }
