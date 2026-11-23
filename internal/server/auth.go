@@ -71,16 +71,17 @@ func HashPassword(password string) string {
 // CheckPassword tells whether the password is the one the hash was made from.
 func CheckPassword(hash, password string) bool {
 	parts := strings.Split(hash, "$")
-	if len(parts) != 6 || parts[1] != "argon2id" {
+	if len(parts) != 6 || parts[0] != "" || parts[1] != "argon2id" {
 		return false
 	}
 	var version int
 	var memory, iterations uint32
 	var threads uint8
-	if _, err := fmt.Sscanf(parts[2], "v=%d", &version); err != nil || version != argon2.Version {
+	if _, err := fmt.Sscanf(parts[2], "v=%d", &version); err != nil || version != argon2.Version || parts[2] != fmt.Sprintf("v=%d", version) {
 		return false
 	}
-	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &memory, &iterations, &threads); err != nil {
+	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &memory, &iterations, &threads); err != nil ||
+		parts[3] != fmt.Sprintf("m=%d,t=%d,p=%d", memory, iterations, threads) {
 		return false
 	}
 	salt, err1 := base64.RawStdEncoding.DecodeString(parts[4])
@@ -94,11 +95,14 @@ func CheckPassword(hash, password string) bool {
 	return subtle.ConstantTimeCompare(got, want) == 1
 }
 
-// sensibleArgon tells whether a stored hash's parameters are ones this server could have made: a broken or planted
-// hash must not make a check take gigabytes, hours, or panic (argon2 does for no threads).
+// sensibleArgon tells whether a stored hash's parameters are close to the ones this server makes: a broken or
+// planted hash must not make a check cost much more than withHashSlot plans for, or panic (argon2 does for no
+// threads).
 func sensibleArgon(memory, iterations uint32, threads uint8, saltLen, keyLen int) bool {
-	return memory >= 8*uint32(max(threads, 1)) && memory <= 1<<20 && iterations >= 1 && iterations <= 16 &&
-		threads >= 1 && threads <= 16 && saltLen >= 8 && saltLen <= 64 && keyLen >= 16 && keyLen <= 64
+	const maxCost = 4 * argonMemory * argonTime
+	return threads >= 1 && threads <= 4 && memory >= 8*uint32(threads) && memory <= 4*argonMemory &&
+		iterations >= 1 && uint64(memory)*uint64(iterations) <= maxCost &&
+		saltLen >= 8 && saltLen <= 64 && keyLen >= 16 && keyLen <= 64
 }
 
 // dummyHash is checked for names without an account.

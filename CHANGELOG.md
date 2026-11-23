@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Stored password hashes with parameters the server never makes are refused.
+- Stored password hashes whose parameters cost much more than the server's own (more than four times the memory
+  times passes), or that are not written exactly in the usual format, are refused.
 
 ## 0.1.0 (2026-11-21)
 
