@@ -32,7 +32,7 @@ const APIVersion = 1
 
 // Features names the optional abilities of this server, which /api/v1/info lists. An app uses one only when the
 // server lists it; openapi.yaml says what each one means.
-var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients", "events-ticket"}
+var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients", "events-ticket", "presence"}
 
 // Server serves the sign-in pages and the API.
 type Server struct {
@@ -47,6 +47,9 @@ type Server struct {
 	limiter *limiter
 	// requests that name another user, by account; nil without a limit
 	lookups *limiter
+	// presence messages by user and document, and by user over all documents
+	presence        *limiter
+	presenceSenders *limiter
 	// mail sends the links that confirm an address and reset a password; nil when the server has no SMTP host
 	mail Mailer
 	// when a mail of a kind last went to an address
@@ -79,7 +82,8 @@ func bodyTimeoutFor(maxUploadBytes int64) time.Duration {
 func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Logger) (*Server, error) {
 	s := &Server{cfg: cfg, store: st, log: log, hub: newHub(), bodyTimeout: bodyTimeoutFor(cfg.MaxUploadBytes),
 		formAction: formAction(cfg.Clients), corsOrigins: append(clientOrigins(cfg.Clients), cfg.CORSOrigins...),
-		pingEvery: 25 * time.Second}
+		pingEvery: 25 * time.Second, presence: newLimiter(presencePerMinute),
+		presenceSenders: newLimiter(presencePerSenderMinute)}
 	if n, err := st.DeleteTokensOfOtherClients(ctx, clientIDs(cfg.Clients)); err != nil {
 		return nil, err
 	} else if n > 0 {
@@ -203,6 +207,7 @@ func (s *Server) Handler() http.Handler {
 	api("GET /api/v1/docs/{doc}/updates", s.getUpdates)
 	api("POST /api/v1/docs/{doc}/updates", s.postUpdate)
 	api("PUT /api/v1/docs/{doc}/snapshot", s.putSnapshot)
+	api("POST /api/v1/docs/{doc}/presence", s.postPresence)
 	api("POST /api/v1/docs/{doc}/media/query", s.queryMedia)
 	api("GET /api/v1/docs/{doc}/media/{id}", s.getMedia)
 	api("PUT /api/v1/docs/{doc}/media/{id}", s.putMedia)
@@ -350,18 +355,27 @@ type sessionKey struct{}
 
 // --- telling apps that a document changed ---
 
-type hub struct {
-	mu        sync.Mutex
-	listeners map[int64]map[chan string]bool
+// event is what an app's event stream gets: its kind names the SSE event, data is one line.
+type event struct {
+	kind string
+	data string
 }
 
-func newHub() *hub { return &hub{listeners: map[int64]map[chan string]bool{}} }
+// streamBuffer is how many events wait for a slow event stream before more are dropped.
+const streamBuffer = 16
 
-func (h *hub) listen(userID int64) (chan string, func()) {
-	ch := make(chan string, 16)
+type hub struct {
+	mu        sync.Mutex
+	listeners map[int64]map[chan event]bool
+}
+
+func newHub() *hub { return &hub{listeners: map[int64]map[chan event]bool{}} }
+
+func (h *hub) listen(userID int64) (chan event, func()) {
+	ch := make(chan event, streamBuffer)
 	h.mu.Lock()
 	if h.listeners[userID] == nil {
-		h.listeners[userID] = map[chan string]bool{}
+		h.listeners[userID] = map[chan event]bool{}
 	}
 	h.listeners[userID][ch] = true
 	h.mu.Unlock()
@@ -374,12 +388,25 @@ func (h *hub) listen(userID int64) (chan string, func()) {
 
 // tell tells the users' apps that the document changed. A listener that is behind misses nothing: it syncs anyway.
 func (h *hub) tell(userIDs []int64, docID string) {
+	h.send(userIDs, event{kind: "doc", data: docID}, 0)
+}
+
+// relay passes presence on only to streams with half their buffer free, so presence never crowds out a doc event,
+// which an app needs to sync soon.
+func (h *hub) relay(userIDs []int64, e event) {
+	h.send(userIDs, e, streamBuffer/2)
+}
+
+func (h *hub) send(userIDs []int64, e event, keepFree int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, id := range userIDs {
 		for ch := range h.listeners[id] {
+			if cap(ch)-len(ch) <= keepFree {
+				continue
+			}
 			select {
-			case ch <- docID:
+			case ch <- e:
 			default:
 			}
 		}
@@ -407,8 +434,8 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, user *store.User
 		select {
 		case <-r.Context().Done():
 			return
-		case doc := <-ch:
-			_, _ = io.WriteString(w, "event: doc\ndata: "+doc+"\n\n")
+		case e := <-ch:
+			_, _ = io.WriteString(w, "event: "+e.kind+"\ndata: "+e.data+"\n\n")
 		case <-ping.C:
 			if _, err := s.store.SessionUser(r.Context(), session); errors.Is(err, store.ErrNotFound) {
 				if missed++; missed == 2 {

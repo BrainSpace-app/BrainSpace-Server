@@ -215,6 +215,11 @@ app. There is no invitation to accept yet, and nothing to block a person who sha
 an account on the server, made by the administrator, through open registration or through a provider, can put a deck
 on anyone whose user name they know; open registration and provider accounts only widen who that is.
 
+Presence (who else has a shared deck open, encrypted like everything else) is passed on to the other members and
+never stored. Each member may send up to 120 a minute per deck and 600 requests a minute over all decks, refused ones
+included; these limits are
+fixed and do not depend on `RATE_LIMIT`.
+
 ## Backup
 
 Back up the volume `data` (the database file `brainspace-sync.db` and the folder `media/`), and with Postgres the

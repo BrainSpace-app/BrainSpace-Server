@@ -131,7 +131,9 @@ paths:
                       and may call `/token` and the API from their redirect addresses' origins (CORS).
                       `events-ticket`: `/api/v1/events` also opens with a ticket from `/api/v1/events/ticket`, for
                       clients that cannot send the Authorization header.
-                    examples: [[share, events, snapshot-owner, oidc-pkce, logout-all, clients, events-ticket]]
+                      `presence`: `/api/v1/docs/{doc}/presence` passes a member's presence on to the other members'
+                      event streams.
+                    examples: [[share, events, snapshot-owner, oidc-pkce, logout-all, clients, events-ticket, presence]]
                   maxUploadBytes: { type: integer }
                   auth:
                     type: object
@@ -206,7 +208,14 @@ paths:
       parameters:
         - { name: ticket, in: query, required: false, schema: { type: string }, description: "A ticket from `/api/v1/events/ticket`, used instead of the Authorization header. It works once." }
       responses:
-        "200": { description: "A stream: `event: doc` with the document's id as data whenever a document of the user got an update, a member or a key.", content: { text/event-stream: {} } }
+        "200":
+          description: |
+            A stream of events; an app ignores kinds it does not know.
+            `event: doc` with the document's id as data whenever a document of the user got an update, a member or a key.
+            `event: presence` (feature `presence`) when another member sent presence for a document of the user; the
+            data is JSON on one line, `{"doc":"<id>","from":"<user name>","data":"<the bytes, base64>"}`. Presence
+            that would fill more than half of a slow stream's buffer is dropped.
+          content: { text/event-stream: {} }
         "401": { description: No valid access token, or a ticket that is unknown, used, expired or of a sign-in that ended. }
   /api/v1/events/ticket:
     post:
@@ -277,6 +286,27 @@ paths:
         "204": { description: Replaced; the snapshot has the number `upto`. }
         "403": { $ref: "#/components/responses/Forbidden" }
         "408": { $ref: "#/components/responses/TooSlow" }
+  /api/v1/docs/{doc}/presence:
+    parameters:
+      - { $ref: "#/components/parameters/doc" }
+    post:
+      summary: Tell the document's other members' apps about the caller, e.g. where they are (feature `presence`)
+      description: |
+        The body is up to 4 KiB of bytes, encrypted by the app; the server does not store them. It passes them on as
+        `event: presence` to the event streams of the document's other members, not to the caller's own devices. Any
+        member may send presence, readers too, up to 120 a minute per document and 600 a minute over all
+        documents. A request that is refused for its body does not count against the limit per document; every request,
+        refused ones too, counts against the 600.
+      requestBody: { content: { application/octet-stream: {} } }
+      responses:
+        "204": { description: Passed on to the streams that are open now. }
+        "400": { description: Not a document id, or the body is empty or could not be read. }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "408": { $ref: "#/components/responses/TooSlow" }
+        "413": { description: Larger than 4 KiB. }
+        "429":
+          description: Too many from this member for this document, or from this user over all documents; `Retry-After` tells the seconds to wait.
+          headers: { Retry-After: { schema: { type: integer } } }
   /api/v1/docs/{doc}/media/query:
     parameters:
       - { $ref: "#/components/parameters/doc" }

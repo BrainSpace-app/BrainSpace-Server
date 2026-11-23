@@ -35,6 +35,9 @@
 - The event stream opens with a one-time ticket from `POST /api/v1/events/ticket` instead of the Authorization
   header, so `EventSource` in a browser or a web view can use it (feature `events-ticket`).
 - `CORS_ORIGINS` lets web pages of the listed origins call `/token` and the API.
+- Presence for shared decks (feature `presence`): `POST /api/v1/docs/{doc}/presence` passes up to 4 KiB of
+  encrypted bytes from a member to the other members' event streams as `event: presence`, without storing them;
+  each member may send up to 120 a minute per deck and 600 a minute over all decks.
 
 ## 0.1.0 (2026-11-21)
 

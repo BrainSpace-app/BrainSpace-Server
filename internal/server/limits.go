@@ -75,7 +75,7 @@ func (s *Server) limited(next http.HandlerFunc) http.HandlerFunc {
 			next(w, r)
 			return
 		}
-		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+		setRetryAfter(w, wait)
 		if r.URL.Path == "/token" {
 			fail(w, http.StatusTooManyRequests, "too many requests")
 			return
@@ -84,13 +84,17 @@ func (s *Server) limited(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+func setRetryAfter(w http.ResponseWriter, wait time.Duration) {
+	w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+}
+
 // allowLookup answers 429 to an account that names too many other users.
 func (s *Server) allowLookup(w http.ResponseWriter, user *store.User) bool {
 	if s.lookups == nil {
 		return true
 	}
 	if ok, wait := s.lookups.allow(strconv.FormatInt(user.ID, 10)); !ok {
-		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+		setRetryAfter(w, wait)
 		fail(w, http.StatusTooManyRequests, "too many requests")
 		return false
 	}
