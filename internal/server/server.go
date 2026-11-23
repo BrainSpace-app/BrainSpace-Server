@@ -32,7 +32,7 @@ const APIVersion = 1
 
 // Features names the optional abilities of this server, which /api/v1/info lists. An app uses one only when the
 // server lists it; openapi.yaml says what each one means.
-var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients", "events-ticket", "presence", "account", "sessions", "collab", "login-hint", "oidc-available", "identities", "roles"}
+var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients", "events-ticket", "presence", "account", "sessions", "collab", "write-limits", "login-hint", "oidc-available", "identities", "roles"}
 
 // Server serves the sign-in pages and the API.
 type Server struct {
@@ -45,6 +45,8 @@ type Server struct {
 	failures failures
 	// requests to the sign-in routes by address; nil without a limit
 	limiter *limiter
+	// writes and uploaded bytes of members into documents of others, by owner and member; nil without a limit
+	memberWrites, memberBytes *limiter
 	// requests that name another user, by account; nil without a limit
 	lookups *limiter
 	// invitations sent, by account; nil without a limit
@@ -86,16 +88,22 @@ func bodyTimeoutFor(maxUploadBytes int64) time.Duration {
 func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Logger) (*Server, error) {
 	s := &Server{cfg: cfg, store: st, log: log, hub: newHub(), bodyTimeout: bodyTimeoutFor(cfg.MaxUploadBytes),
 		formAction: formAction(cfg.Clients), corsOrigins: append(clientOrigins(cfg.Clients), cfg.CORSOrigins...),
-		pingEvery: 25 * time.Second, presence: newLimiter(presencePerMinute),
-		presenceSenders: newLimiter(presencePerSenderMinute)}
+		pingEvery: 25 * time.Second, presence: newLimiter(int64(presencePerMinute), time.Minute),
+		presenceSenders: newLimiter(int64(presencePerSenderMinute), time.Minute)}
 	if n, err := st.DeleteTokensOfOtherClients(ctx, clientIDs(cfg.Clients)); err != nil {
 		return nil, err
 	} else if n > 0 {
 		log.Info("signed out the clients no longer in the configuration", "tokens", n)
 	}
 	if cfg.RateLimit > 0 {
-		s.limiter = newLimiter(cfg.RateLimit)
-		s.lookups = newLimiter(cfg.RateLimit)
+		s.limiter = newLimiter(int64(cfg.RateLimit), time.Minute)
+		s.lookups = newLimiter(int64(cfg.RateLimit), time.Minute)
+	}
+	if cfg.MemberWritesPerMinute > 0 {
+		s.memberWrites = newLimiter(int64(cfg.MemberWritesPerMinute), time.Minute)
+	}
+	if cfg.MemberBytesPerDay > 0 {
+		s.memberBytes = newLimiter(cfg.MemberBytesPerDay, 24*time.Hour)
 	}
 	if cfg.InviteLimit > 0 {
 		s.invites = newHourlyLimiter(cfg.InviteLimit)
@@ -226,6 +234,9 @@ func (s *Server) Handler() http.Handler {
 	api := func(pattern string, h func(http.ResponseWriter, *http.Request, *store.User)) {
 		mux.HandleFunc(pattern, s.authenticated(h))
 	}
+	upload := func(pattern string, h func(http.ResponseWriter, *http.Request, *store.User)) {
+		api(pattern, s.drainedOnRefusal(h))
+	}
 	api("GET /api/v1/me", s.me)
 	api("PUT /api/v1/account/name", s.apiName)
 	// it can send a mail, so it counts toward the sign-in routes' limit
@@ -247,12 +258,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/events", s.withTicket(s.events))
 	api("GET /api/v1/docs", s.listDocs)
 	api("GET /api/v1/docs/{doc}/updates", s.getUpdates)
-	api("POST /api/v1/docs/{doc}/updates", s.postUpdate)
-	api("PUT /api/v1/docs/{doc}/snapshot", s.putSnapshot)
+	upload("POST /api/v1/docs/{doc}/updates", s.postUpdate)
+	api("DELETE /api/v1/docs/{doc}/updates/{seq}", s.deleteUpdate)
+	upload("PUT /api/v1/docs/{doc}/snapshot", s.putSnapshot)
 	api("POST /api/v1/docs/{doc}/presence", s.postPresence)
 	api("POST /api/v1/docs/{doc}/media/query", s.queryMedia)
 	api("GET /api/v1/docs/{doc}/media/{id}", s.getMedia)
-	api("PUT /api/v1/docs/{doc}/media/{id}", s.putMedia)
+	upload("PUT /api/v1/docs/{doc}/media/{id}", s.putMedia)
 	api("GET /api/v1/docs/{doc}/keys", s.getDocKeys)
 	api("PUT /api/v1/docs/{doc}/keys/{key}", s.putDocKey)
 	api("GET /api/v1/docs/{doc}/members", s.getMembers)
@@ -358,6 +370,29 @@ func (s *Server) failStore(w http.ResponseWriter, err error) {
 		fail(w, http.StatusInternalServerError, "the server could not do that")
 	}
 }
+
+// drainedOnRefusal reads the rest of an upload's body before a refusal is sent. Unread, a large body makes the server
+// close the connection while the app still sends, and browsers then report a network error instead of the answer.
+func (s *Server) drainedOnRefusal(next func(http.ResponseWriter, *http.Request, *store.User)) func(http.ResponseWriter, *http.Request, *store.User) {
+	return func(w http.ResponseWriter, r *http.Request, user *store.User) {
+		next(&drainingWriter{ResponseWriter: w, body: r.Body, limit: s.cfg.MaxUploadBytes}, r, user)
+	}
+}
+
+type drainingWriter struct {
+	http.ResponseWriter
+	body  io.Reader
+	limit int64
+}
+
+func (d *drainingWriter) WriteHeader(status int) {
+	if status >= 400 && status != http.StatusRequestEntityTooLarge {
+		_, _ = io.CopyN(io.Discard, d.body, d.limit)
+	}
+	d.ResponseWriter.WriteHeader(status)
+}
+
+func (d *drainingWriter) Unwrap() http.ResponseWriter { return d.ResponseWriter }
 
 // readBody reads a body of at most limit bytes; it answers itself when the body is too large.
 func readBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {

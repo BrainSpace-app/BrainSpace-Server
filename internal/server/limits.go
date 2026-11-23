@@ -15,14 +15,14 @@ import (
 // pruneEvery is how often the in-memory tables drop what no longer matters.
 const pruneEvery = time.Minute
 
-// limiter is a token bucket per key: burst requests at once, then perMinute a minute.
+// limiter is a token bucket per key: size tokens at once, refilled evenly over period.
 type limiter struct {
-	mu        sync.Mutex
-	perMinute float64
-	burst     float64
-	buckets   map[string]*bucket
-	pruned    time.Time
-	now       func() time.Time
+	mu      sync.Mutex
+	size    float64
+	period  time.Duration
+	buckets map[string]*bucket
+	pruned  time.Time
+	now     func() time.Time
 }
 
 type bucket struct {
@@ -30,51 +30,126 @@ type bucket struct {
 	at     time.Time
 }
 
-func newLimiter(perMinute int) *limiter {
-	return &limiter{perMinute: float64(perMinute), burst: float64(perMinute), buckets: map[string]*bucket{}, now: time.Now}
+func newLimiter(size int64, period time.Duration) *limiter {
+	return &limiter{size: float64(size), period: period, buckets: map[string]*bucket{}, now: time.Now}
 }
 
 func newHourlyLimiter(perHour int) *limiter {
-	return &limiter{perMinute: float64(perHour) / 60, burst: float64(perHour), buckets: map[string]*bucket{}, now: time.Now}
+	return newLimiter(int64(perHour), time.Hour)
 }
 
 func (l *limiter) refill(b *bucket, now time.Time) {
-	b.tokens = min(l.burst, b.tokens+now.Sub(b.at).Minutes()*l.perMinute)
+	b.tokens = min(l.size, b.tokens+float64(now.Sub(b.at))/float64(l.period)*l.size)
 	b.at = now
 }
 
-// allow takes a token for the address; when there is none, it tells how long until there is.
-func (l *limiter) allow(address string) (bool, time.Duration) {
+// allow takes a token for the key; when there is none, it tells how long until there is.
+func (l *limiter) allow(key string) (bool, time.Duration) { return l.take(key, 1) }
+
+// take takes n tokens for the key, or none when it has fewer; then it tells how long until it has n.
+func (l *limiter) take(key string, n float64) (bool, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
 	if now.Sub(l.pruned) > pruneEvery {
-		for key, b := range l.buckets {
-			if l.refill(b, now); b.tokens >= l.burst {
-				delete(l.buckets, key)
+		for k, b := range l.buckets {
+			if l.refill(b, now); b.tokens >= l.size {
+				delete(l.buckets, k)
 			}
 		}
 		l.pruned = now
 	}
-	b, ok := l.buckets[address]
+	b, ok := l.buckets[key]
 	if !ok {
-		b = &bucket{tokens: l.burst, at: now}
-		l.buckets[address] = b
+		b = &bucket{tokens: l.size, at: now}
+		l.buckets[key] = b
 	}
 	l.refill(b, now)
-	if b.tokens < 1 {
-		return false, time.Duration((1 - b.tokens) / l.perMinute * float64(time.Minute))
+	if b.tokens < n {
+		return false, time.Duration((n - b.tokens) / l.size * float64(l.period))
 	}
-	b.tokens--
+	b.tokens -= n
 	return true, 0
 }
 
-// giveBack returns a token taken for a request that did not count.
-func (l *limiter) giveBack(key string) {
+// giveBack returns n tokens that were taken for something that did not happen.
+func (l *limiter) giveBack(key string, n float64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if b, ok := l.buckets[key]; ok {
-		b.tokens = min(l.burst, b.tokens+1)
+		b.tokens = min(l.size, b.tokens+n)
+	}
+}
+
+func tooMany(w http.ResponseWriter, wait time.Duration, message string) {
+	w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+	fail(w, http.StatusTooManyRequests, message)
+}
+
+// memberKey names the limits of a member who writes into a document of someone else, per owner; it is empty for the
+// owner, whom a member's limits never slow down.
+func memberKey(doc *store.Doc, user *store.User) string {
+	if doc.Role == "owner" {
+		return ""
+	}
+	return strconv.FormatInt(doc.OwnerID, 10) + " " + strconv.FormatInt(user.ID, 10)
+}
+
+// allowance is what one upload takes of a member's limits: a write, and its bytes for the day. release gives them
+// back unless the upload was kept.
+type allowance struct {
+	writes, bytes *limiter
+	key           string
+	wrote         bool
+	taken         int64
+	kept          bool
+}
+
+func (s *Server) allowance(doc *store.Doc, user *store.User) *allowance {
+	return &allowance{writes: s.memberWrites, bytes: s.memberBytes, key: memberKey(doc, user)}
+}
+
+// takeWrite counts the upload as one write; it answers 429 itself when the member wrote too often.
+func (a *allowance) takeWrite(w http.ResponseWriter) bool {
+	if a.writes == nil || a.key == "" {
+		return true
+	}
+	ok, wait := a.writes.allow(a.key)
+	if !ok {
+		tooMany(w, wait, "too many changes to documents of this owner, try again later")
+		return false
+	}
+	a.wrote = true
+	return true
+}
+
+// takeUpTo takes what the upload needs beyond what it took already, so that it holds size; it answers 429 itself
+// when the member has not that much left.
+func (a *allowance) takeUpTo(w http.ResponseWriter, size int64) bool {
+	more := size - a.taken
+	if a.bytes == nil || a.key == "" || more <= 0 {
+		return true
+	}
+	ok, wait := a.bytes.take(a.key, float64(more))
+	if !ok {
+		tooMany(w, wait, "too much uploaded to documents of this owner today, try again later")
+		return false
+	}
+	a.taken = size
+	return true
+}
+
+func (a *allowance) keep() { a.kept = true }
+
+func (a *allowance) release() {
+	if a.kept {
+		return
+	}
+	if a.wrote {
+		a.writes.giveBack(a.key, 1)
+	}
+	if a.taken > 0 {
+		a.bytes.giveBack(a.key, float64(a.taken))
 	}
 }
 
@@ -98,6 +173,7 @@ func (s *Server) limited(next http.HandlerFunc) http.HandlerFunc {
 			fail(w, http.StatusTooManyRequests, "too many requests")
 			return
 		}
+		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
 		s.message(w, http.StatusTooManyRequests, "Too many attempts", "Wait a minute, then try again.")
 	}
 }

@@ -4,14 +4,19 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/BrainSpace-app/BrainSpace-Server/internal/config"
 )
 
 func TestWhatMembersMayUpload(t *testing.T) {
@@ -77,7 +82,7 @@ func TestInfoTellsNoVersion(t *testing.T) {
 	if strings.Contains(info, "1.2.3") || strings.Contains(info, `"version"`) || !strings.Contains(info, `"api":1`) {
 		t.Fatalf("info: %s", info)
 	}
-	if !strings.Contains(info, `"features":["share","events","snapshot-owner","oidc-pkce","logout-all","clients","events-ticket","presence","account","sessions","collab","login-hint","oidc-available","identities","roles"]`) {
+	if !strings.Contains(info, `"features":["share","events","snapshot-owner","oidc-pkce","logout-all","clients","events-ticket","presence","account","sessions","collab","write-limits","login-hint","oidc-available","identities","roles"]`) {
 		t.Fatalf("info lists other features: %s", info)
 	}
 }
@@ -174,6 +179,200 @@ func TestParallelUploadsDoNotOvershootTheQuota(t *testing.T) {
 	}
 }
 
+func TestSnapshotsReplaceOnlyWhatTheAppRead(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			f.addUser("ada", "password of ada")
+			ada := f.signIn("ada", "password of ada")
+			for _, update := range []string{"one", "two", "three"} {
+				ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte(update))
+			}
+			snapshot := "/docs/" + deck + "/snapshot?upto=3"
+
+			ada.expect(409, "PUT", snapshot, []byte("one+two"), "X-Seq", "2")
+			ada.expect(409, "PUT", snapshot, bytes.Repeat([]byte("x"), 1<<20+1), "X-Seq", "2")
+			if got := ada.updates(deck, 0); len(got) != 3 || got[3] != "three" {
+				t.Fatalf("after the refused snapshot: %v", got)
+			}
+			for _, invalid := range []string{"none", "0", "-1", "4"} {
+				ada.expect(400, "PUT", snapshot, []byte("x"), "X-Seq", invalid)
+			}
+
+			ada.expect(204, "PUT", "/docs/"+deck+"/snapshot?upto=2", []byte("one+two"), "X-Seq", "3")
+			if got := ada.updates(deck, 0); len(got) != 2 || got[2] != "one+two" || got[3] != "three" {
+				t.Fatalf("after the snapshot: %v", got)
+			}
+
+			// an app from before X-Seq is not checked
+			ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("four"))
+			ada.expect(204, "PUT", "/docs/"+deck+"/snapshot?upto=4", []byte("one+two+three+four"))
+			if got := ada.updates(deck, 0); len(got) != 1 || got[4] != "one+two+three+four" {
+				t.Fatalf("after the old app's snapshot: %v", got)
+			}
+		})
+	}
+}
+
+// sharedDeck makes ada's deck, shared with eve for writing; it returns ada and eve.
+func sharedDeck(f *fixture) (*session, *session) {
+	f.addUser("ada", "password of ada")
+	f.addUser("eve", "password of eve")
+	ada, eve := f.signIn("ada", "password of ada"), f.signIn("eve", "password of eve")
+	eve.expect(204, "PUT", "/keys", []byte(`{"publicKey":"eve-public"}`))
+	ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("one"))
+	ada.expect(204, "PUT", "/docs/"+deck+"/members/eve", []byte(`{"role":"write","keys":[{"id":"aaaaaaaaaaaaaaaa","wrapped":"a2V5"}]}`))
+	return ada, eve
+}
+
+func expectTooMany(t *testing.T, s *session, method, path string, body []byte) {
+	t.Helper()
+	status, data, header := s.call(method, path, body)
+	if wait, err := strconv.Atoi(header.Get("Retry-After")); status != 429 || err != nil || wait < 1 {
+		t.Fatalf("%s %s: %d, Retry-After %q: %s", method, path, status, header.Get("Retry-After"), data)
+	}
+}
+
+func TestMembersWriteOnlySoOften(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, func(c *config.Config) { c.MemberWritesPerMinute = 3 })
+			ada, eve := sharedDeck(f)
+			image := strings.Repeat("ab", 32)
+			eve.expect(200, "POST", "/docs/"+deck+"/updates", []byte("two"))
+			eve.expect(204, "PUT", "/docs/"+deck+"/media/"+image, []byte("image"))
+			// what stores nothing does not count
+			for range 3 {
+				eve.expect(204, "PUT", "/docs/"+deck+"/media/"+image, []byte("image"))
+				eve.expect(413, "POST", "/docs/"+deck+"/updates", bytes.Repeat([]byte("x"), 1<<20+1))
+			}
+			eve.expect(200, "POST", "/docs/"+deck+"/updates", []byte("three"))
+			expectTooMany(t, eve, "POST", "/docs/"+deck+"/updates", []byte("four"))
+			expectTooMany(t, eve, "PUT", "/docs/"+deck+"/media/"+strings.Repeat("cd", 32), []byte("image"))
+
+			// neither the owner nor eve's own documents are slowed down by it
+			for range 5 {
+				ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("ada's"))
+				eve.expect(200, "POST", "/docs/user/updates", []byte("eve's"))
+			}
+			if got := ada.updates(deck, 0); len(got) != 8 {
+				t.Fatalf("updates: %v", got)
+			}
+		})
+	}
+}
+
+func TestMembersUploadOnlySoMuch(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, func(c *config.Config) { c.MemberBytesPerDay = 2 << 20 })
+			ada, eve := sharedDeck(f)
+			megabyte := bytes.Repeat([]byte("x"), 1<<20)
+
+			// what is refused does not count
+			eve.expect(413, "POST", "/docs/"+deck+"/updates", append(megabyte, 'x'))
+			eve.expect(200, "POST", "/docs/"+deck+"/updates", megabyte[:1<<19])
+			eve.expect(204, "PUT", "/docs/"+deck+"/media/"+strings.Repeat("ab", 32), megabyte)
+			expectTooMany(t, eve, "POST", "/docs/"+deck+"/updates", megabyte[:1<<19+4096])
+			expectTooMany(t, eve, "PUT", "/docs/"+deck+"/media/"+strings.Repeat("cd", 32), megabyte[:1<<19+4096])
+			eve.expect(200, "POST", "/docs/"+deck+"/updates", megabyte[:1<<19])
+			expectTooMany(t, eve, "POST", "/docs/"+deck+"/updates", megabyte[:4096])
+
+			ada.expect(200, "POST", "/docs/"+deck+"/updates", megabyte)
+			if left, _ := filepath.Glob(filepath.Join(f.cfg.DataDir, "media", "*", "*")); len(left) != 1 {
+				t.Fatalf("files: %v", left)
+			}
+		})
+	}
+}
+
+func TestOwnersDeleteAnUpdate(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			ada, eve := sharedDeck(f)
+			eve.expect(200, "POST", "/docs/"+deck+"/updates", []byte("eve's large update"))
+			ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("three"))
+			used := func() string {
+				var me struct{ UsedBytes int64 }
+				_ = json.Unmarshal(ada.expect(200, "GET", "/me", nil), &me)
+				return strconv.FormatInt(me.UsedBytes, 10)
+			}
+			if got := used(); got != "26" {
+				t.Fatalf("used before: %s", got)
+			}
+
+			eve.expect(403, "DELETE", "/docs/"+deck+"/updates/2", nil)
+			ada.expect(404, "DELETE", "/docs/"+deck+"/updates/9", nil)
+			ada.expect(400, "DELETE", "/docs/"+deck+"/updates/two", nil)
+			ada.expect(204, "DELETE", "/docs/"+deck+"/updates/2", nil)
+			ada.expect(404, "DELETE", "/docs/"+deck+"/updates/2", nil)
+			if got := eve.updates(deck, 0); len(got) != 2 || got[1] != "one" || got[3] != "three" {
+				t.Fatalf("updates after the delete: %v", got)
+			}
+			if got := used(); got != "8" {
+				t.Fatalf("used after: %s", got)
+			}
+
+			ada.expect(204, "DELETE", "/docs/"+deck+"/updates/3", nil)
+			if status, data, header := eve.call("GET", "/docs/"+deck+"/updates?after=1", nil); status != 200 || len(data) != 0 || header.Get("X-More") != "" {
+				t.Fatalf("after deleting the last update: %d %q X-More %q", status, data, header.Get("X-More"))
+			}
+		})
+	}
+}
+
+func TestASnapshotIsNotDeletedAsOneUpdate(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			f.addUser("ada", "password of ada")
+			ada := f.signIn("ada", "password of ada")
+			for _, update := range []string{"one", "two", "three"} {
+				ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte(update))
+			}
+			ada.expect(204, "PUT", "/docs/"+deck+"/snapshot?upto=2", []byte("one+two"))
+
+			status, data, _ := ada.call("DELETE", "/docs/"+deck+"/updates/2", nil)
+			if status != 409 || !strings.Contains(string(data), `"error":"this is a snapshot`) {
+				t.Fatalf("deleting the snapshot: %d %s", status, data)
+			}
+			ada.expect(204, "DELETE", "/docs/"+deck+"/updates/3", nil)
+			if got := ada.updates(deck, 0); len(got) != 1 || got[2] != "one+two" {
+				t.Fatalf("updates: %v", got)
+			}
+		})
+	}
+}
+
+func TestDeletesDuringASnapshotKeepTheUsage(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			f.addUser("ada", "password of ada")
+			ada := f.signIn("ada", "password of ada")
+			for i := range 20 {
+				ada.expect(200, "POST", "/docs/"+deck+"/updates", bytes.Repeat([]byte("x"), 1000+i))
+			}
+			var wg sync.WaitGroup
+			for seq := 1; seq <= 19; seq++ {
+				wg.Go(func() { ada.call("DELETE", fmt.Sprintf("/docs/%s/updates/%d", deck, seq), nil) })
+			}
+			wg.Go(func() { ada.call("PUT", "/docs/"+deck+"/snapshot?upto=19", []byte("snapshot")) })
+			wg.Wait()
+			stored := 0
+			for _, update := range ada.updates(deck, 0) {
+				stored += len(update)
+			}
+			var me struct{ UsedBytes int }
+			_ = json.Unmarshal(ada.expect(200, "GET", "/me", nil), &me)
+			if me.UsedBytes != stored {
+				t.Fatalf("usage %d, the updates hold %d", me.UsedBytes, stored)
+			}
+		})
+	}
+}
+
 func TestParallelUploadsOfOneImageKeepIt(t *testing.T) {
 	for name, database := range databases(t) {
 		t.Run(name, func(t *testing.T) {
@@ -202,5 +401,30 @@ func TestParallelUploadsOfOneImageKeepIt(t *testing.T) {
 			}
 			ada.expect(200, "GET", image, nil)
 		})
+	}
+}
+
+func TestARefusedLargeUploadIsReadToTheEnd(t *testing.T) {
+	f := start(t, "", func(c *config.Config) { c.MaxUploadBytes = 64 << 20 })
+	f.addUser("ada", "password of ada")
+	ada := f.signIn("ada", "password of ada")
+	for _, update := range []string{"one", "two"} {
+		ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte(update))
+	}
+	conn, err := net.Dial("tcp", strings.TrimPrefix(f.server.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	body := bytes.Repeat([]byte("x"), 32<<20)
+	fmt.Fprintf(conn, "PUT /api/v1/docs/%s/snapshot?upto=2 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nX-Seq: 1\r\nContent-Length: %d\r\n\r\n", deck, ada.access, len(body))
+	for chunk := range slices.Chunk(body, 64<<10) {
+		if _, err := conn.Write(chunk); err != nil {
+			t.Fatalf("the server stopped reading: %v", err)
+		}
+	}
+	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil || res.StatusCode != 409 {
+		t.Fatalf("answer: %v %v", res, err)
 	}
 }

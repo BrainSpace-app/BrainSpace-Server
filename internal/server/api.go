@@ -270,19 +270,15 @@ func (s *Server) getUpdates(w http.ResponseWriter, r *http.Request, user *store.
 		return
 	}
 	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
-	updates, count, err := s.store.Updates(r.Context(), doc, after, 32<<20)
+	updates, count, more, err := s.store.Updates(r.Context(), doc, after, 32<<20)
 	if err != nil {
 		s.failStore(w, err)
 		return
 	}
-	last := after
-	if n := len(updates); n > 0 {
-		last = updates[n-1].Seq
-	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("X-Update-Count", strconv.Itoa(count))
 	w.Header().Set("X-Role", doc.Role)
-	if last < doc.LastSeq {
+	if more {
 		w.Header().Set("X-More", "1")
 	}
 	var head [12]byte
@@ -299,6 +295,15 @@ func (s *Server) postUpdate(w http.ResponseWriter, r *http.Request, user *store.
 	if doc == nil {
 		return
 	}
+	if r.ContentLength > s.cfg.MaxUploadBytes {
+		fail(w, http.StatusRequestEntityTooLarge, "too large")
+		return
+	}
+	allowance := s.allowance(doc, user)
+	defer allowance.release()
+	if !allowance.takeWrite(w) || !allowance.takeUpTo(w, r.ContentLength) {
+		return
+	}
 	data, ok := readBody(w, r, s.cfg.MaxUploadBytes)
 	if !ok {
 		return
@@ -307,7 +312,7 @@ func (s *Server) postUpdate(w http.ResponseWriter, r *http.Request, user *store.
 		fail(w, http.StatusBadRequest, "empty")
 		return
 	}
-	if !s.room(w, r, doc, int64(len(data))) {
+	if !s.room(w, r, doc, int64(len(data))) || !allowance.takeUpTo(w, int64(len(data))) {
 		return
 	}
 	seq, err := s.store.AddUpdate(r.Context(), doc, data, s.cfg.QuotaBytes)
@@ -315,6 +320,7 @@ func (s *Server) postUpdate(w http.ResponseWriter, r *http.Request, user *store.
 		s.failStore(w, err)
 		return
 	}
+	allowance.keep()
 	s.changed(r, doc)
 	writeJSON(w, http.StatusOK, map[string]int64{"seq": seq})
 }
@@ -329,19 +335,71 @@ func (s *Server) putSnapshot(w http.ResponseWriter, r *http.Request, user *store
 		fail(w, http.StatusForbidden, "only the owner of a document replaces its updates by a snapshot")
 		return
 	}
+	upto, err := strconv.ParseInt(r.URL.Query().Get("upto"), 10, 64)
+	if err != nil || upto < 1 || upto > doc.LastSeq {
+		fail(w, http.StatusBadRequest, "upto must be the number of an update the snapshot includes")
+		return
+	}
+	if !coversWhatWasRead(w, r, doc, upto) {
+		return
+	}
 	data, ok := readBody(w, r, s.cfg.MaxUploadBytes)
 	if !ok {
 		return
 	}
-	upto, err := strconv.ParseInt(r.URL.Query().Get("upto"), 10, 64)
-	if err != nil || upto < 1 || upto > doc.LastSeq || len(data) == 0 {
-		fail(w, http.StatusBadRequest, "upto must be the number of an update the snapshot includes")
+	if len(data) == 0 {
+		fail(w, http.StatusBadRequest, "empty")
 		return
 	}
 	if err := s.store.Snapshot(r.Context(), doc, upto, data); err != nil {
 		s.failStore(w, err)
 		return
 	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// coversWhatWasRead checks X-Seq, the last update the app had read as it built the snapshot: the snapshot must not
+// replace an update after it. It answers itself when it refuses. Apps from before X-Seq send none and are not checked.
+func coversWhatWasRead(w http.ResponseWriter, r *http.Request, doc *store.Doc, upto int64) bool {
+	header := r.Header.Get("X-Seq")
+	if header == "" {
+		return true
+	}
+	read, err := strconv.ParseInt(header, 10, 64)
+	if err != nil || read < 1 || read > doc.LastSeq {
+		fail(w, http.StatusBadRequest, "X-Seq must be the number of the last update the app had read")
+		return false
+	}
+	if read < upto {
+		fail(w, http.StatusConflict, "the snapshot would replace updates the app has not read")
+		return false
+	}
+	return true
+}
+
+// deleteUpdate removes one update, e.g. a broken one or one a member should not have sent. Only the owner may.
+func (s *Server) deleteUpdate(w http.ResponseWriter, r *http.Request, user *store.User) {
+	doc := s.doc(w, r, user, false)
+	if doc == nil {
+		return
+	}
+	if doc.Role != "owner" {
+		fail(w, http.StatusForbidden, "only the owner of a document deletes its updates")
+		return
+	}
+	seq, err := strconv.ParseInt(r.PathValue("seq"), 10, 64)
+	if err != nil || seq < 1 {
+		fail(w, http.StatusBadRequest, "not the number of an update")
+		return
+	}
+	if err := s.store.DeleteUpdate(r.Context(), doc, seq); errors.Is(err, store.ErrSnapshot) {
+		fail(w, http.StatusConflict, "this is a snapshot of every update up to its number, it is not deleted as one update")
+		return
+	} else if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	s.changed(r, doc)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -459,6 +517,11 @@ func (s *Server) putMedia(w http.ResponseWriter, r *http.Request, user *store.Us
 			return
 		}
 	}
+	allowance := s.allowance(doc, user)
+	defer allowance.release()
+	if !allowance.takeWrite(w) || !allowance.takeUpTo(w, r.ContentLength) {
+		return
+	}
 	path := s.mediaPath(doc, id)
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		s.failStore(w, err)
@@ -474,14 +537,21 @@ func (s *Server) putMedia(w http.ResponseWriter, r *http.Request, user *store.Us
 		fail(w, http.StatusBadRequest, "empty")
 		return
 	}
+	if !allowance.takeUpTo(w, size) {
+		return
+	}
 	if err := os.Rename(temporary, path); err != nil {
 		s.failStore(w, err)
 		return
 	}
-	if _, err := s.store.AddMedia(r.Context(), doc, id, size, s.cfg.QuotaBytes); err != nil {
+	added, err := s.store.AddMedia(r.Context(), doc, id, size, s.cfg.QuotaBytes)
+	if err != nil {
 		s.dropUnlisted(r.Context(), doc, path)
 		s.failStore(w, err)
 		return
+	}
+	if added {
+		allowance.keep()
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -763,7 +833,7 @@ func (s *Server) invite(w http.ResponseWriter, r *http.Request, user *store.User
 	}
 	invited, err := s.store.Invite(r.Context(), doc, other.ID, role, keys)
 	if counted && (err != nil || !invited) {
-		s.invites.giveBack(limiterKey)
+		s.invites.giveBack(limiterKey, 1)
 	}
 	if errors.Is(err, store.ErrConflict) {
 		fail(w, http.StatusConflict, "this user has a deck of their own with the same origin")

@@ -102,7 +102,7 @@ func TestPresence(t *testing.T) {
 
 func TestPresenceIsLimitedPerMemberAndDocument(t *testing.T) {
 	f := start(t, "", nil)
-	f.srv.presence = newLimiter(2)
+	f.srv.presence = newLimiter(2, time.Minute)
 	f.addUser("ada", "password of ada")
 	f.addUser("bob", "password of bob")
 	ada, bob := f.signIn("ada", "password of ada"), f.signIn("bob", "password of bob")
@@ -116,14 +116,14 @@ func TestPresenceIsLimitedPerMemberAndDocument(t *testing.T) {
 	for range 2 {
 		ada.expect(204, "POST", "/docs/"+deck+"/presence", []byte("here"))
 	}
-	expectTooMany(t, ada, deck)
+	expectPresenceTooMany(t, ada, deck)
 	ada.expect(204, "POST", "/docs/user/presence", []byte("here"))
 	bob.expect(204, "POST", "/docs/"+deck+"/presence", []byte("here"))
 }
 
 func TestPresenceIsLimitedPerSender(t *testing.T) {
 	f := start(t, "", nil)
-	f.srv.presenceSenders = newLimiter(3)
+	f.srv.presenceSenders = newLimiter(3, time.Minute)
 	f.addUser("ada", "password of ada")
 	f.addUser("bob", "password of bob")
 	ada, bob := f.signIn("ada", "password of ada"), f.signIn("bob", "password of bob")
@@ -133,12 +133,12 @@ func TestPresenceIsLimitedPerSender(t *testing.T) {
 	ada.expect(404, "POST", "/docs/d-99999999-2222-4333-8444-555555555555/presence", []byte("here"))
 	ada.expect(204, "POST", "/docs/"+deck+"/presence", []byte("here"))
 	ada.expect(204, "POST", "/docs/user/presence", []byte("here"))
-	expectTooMany(t, ada, "user")
-	expectTooMany(t, ada, "d-99999999-2222-4333-8444-555555555555")
+	expectPresenceTooMany(t, ada, "user")
+	expectPresenceTooMany(t, ada, "d-99999999-2222-4333-8444-555555555555")
 	bob.expect(404, "POST", "/docs/"+deck+"/presence", []byte("here"))
 }
 
-func expectTooMany(t *testing.T, s *session, doc string) {
+func expectPresenceTooMany(t *testing.T, s *session, doc string) {
 	t.Helper()
 	status, body, header := s.call("POST", "/docs/"+doc+"/presence", []byte("here"))
 	if wait, err := strconv.Atoi(header.Get("Retry-After")); status != 429 || err != nil || wait < 1 || wait > 61 {

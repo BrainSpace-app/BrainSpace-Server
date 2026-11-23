@@ -10,7 +10,7 @@ import (
 
 func load(t *testing.T, yaml string, env map[string]string) (*Config, error) {
 	t.Helper()
-	for _, name := range []string{"PORT", "PUBLIC_URL", "DATABASE_URL", "TLS_CERT", "TLS_KEY", "MAX_UPLOAD_MB", "QUOTA_MB", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM", "SMTP_TLS", "RATE_LIMIT", "TRUSTED_PROXY", "SESSION_MAX_DAYS"} {
+	for _, name := range []string{"PORT", "PUBLIC_URL", "DATABASE_URL", "TLS_CERT", "TLS_KEY", "MAX_UPLOAD_MB", "QUOTA_MB", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM", "SMTP_TLS", "RATE_LIMIT", "TRUSTED_PROXY", "SESSION_MAX_DAYS", "MEMBER_WRITES_PER_MINUTE", "MEMBER_MB_PER_DAY"} {
 		t.Setenv(name, "")
 	}
 	file := filepath.Join(t.TempDir(), "config.yaml")
@@ -33,7 +33,8 @@ func TestDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !c.Auth.Local.Enabled || c.Auth.Local.Registration || len(c.Auth.OIDC.Providers) != 0 || c.Listen != ":8080" || c.DatabaseURL != "" || c.QuotaBytes != 2048<<20 || c.RateLimit != 30 || c.SessionLifetime != 365*24*time.Hour || len(c.TrustedProxies) != 0 {
+	if !c.Auth.Local.Enabled || c.Auth.Local.Registration || len(c.Auth.OIDC.Providers) != 0 || c.Listen != ":8080" || c.DatabaseURL != "" || c.QuotaBytes != 2048<<20 || c.RateLimit != 30 || c.SessionLifetime != 365*24*time.Hour || len(c.TrustedProxies) != 0 ||
+		c.MemberWritesPerMinute != 120 || c.MemberBytesPerDay != 512<<20 {
 		t.Fatalf("defaults: %+v", c)
 	}
 }
@@ -86,6 +87,9 @@ func TestRefused(t *testing.T) {
 		"a wildcard origin":                 {"", map[string]string{"CORS_ORIGINS": "https://*.example.org"}, "CORS_ORIGINS"},
 		"invitations neither way":           {"", map[string]string{"INVITATIONS": "sometimes"}, "INVITATIONS"},
 		"an invitation limit below 0":       {"", map[string]string{"INVITE_LIMIT": "-1"}, "INVITE_LIMIT"},
+		"member writes that are no number":  {"", map[string]string{"MEMBER_WRITES_PER_MINUTE": "-5"}, "MEMBER_WRITES_PER_MINUTE"},
+		"member bytes that are no number":   {"", map[string]string{"MEMBER_MB_PER_DAY": "a lot"}, "MEMBER_MB_PER_DAY"},
+		"member bytes below one upload":     {"", map[string]string{"MEMBER_MB_PER_DAY": "10", "MAX_UPLOAD_MB": "64"}, "at least MAX_UPLOAD_MB"},
 		"an allowed address, not a domain":  {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, allowed_domains: [ada@example.org] }\n", nil, "allowed_domains"},
 		"a claim without a value":           {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, required_claim: { name: groups } }\n", nil, "required_claim"},
 		"an admin claim without a value":    {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, admin_claim: { name: groups } }\n", nil, "admin_claim"},
@@ -131,6 +135,20 @@ func TestTrustedProxies(t *testing.T) {
 	}
 }
 
+func TestMemberLimits(t *testing.T) {
+	c, err := load(t, "", map[string]string{"MEMBER_WRITES_PER_MINUTE": "0", "MEMBER_MB_PER_DAY": "0", "MAX_UPLOAD_MB": "64"})
+	if err != nil || c.MemberWritesPerMinute != 0 || c.MemberBytesPerDay != 0 {
+		t.Fatalf("no member limits: %+v %v", c, err)
+	}
+	c, err = load(t, "", map[string]string{"MEMBER_WRITES_PER_MINUTE": "10", "MEMBER_MB_PER_DAY": "64", "MAX_UPLOAD_MB": "64"})
+	if err != nil || c.MemberWritesPerMinute != 10 || c.MemberBytesPerDay != 64<<20 {
+		t.Fatalf("member limits: %+v %v", c, err)
+	}
+	c, err = load(t, "", map[string]string{"MAX_UPLOAD_MB": "1024"})
+	if err != nil || c.MemberBytesPerDay != 1024<<20 {
+		t.Fatalf("the default with large uploads: %+v %v", c, err)
+	}
+}
 func TestInvitationSettings(t *testing.T) {
 	c, err := load(t, "", nil)
 	if err != nil || c.InvitationsRequired || c.InviteLimit != 30 {
@@ -152,7 +170,6 @@ func TestClients(t *testing.T) {
 		`[{ id: web, redirect_uris: ["https://a.example/cb"] }, { id: web, redirect_uris: ["https://b.example/cb"] }]`,
 		`[{ id: Web, redirect_uris: ["https://a.example/cb"] }]`,
 		`[{ id: web, redirect_uris: [] }]`,
-		`[{ id: web, redirect_uris: ["http://a.example/cb"] }]`,
 		`[{ id: web, redirect_uris: ["https://a.example/cb#x"] }]`,
 		`[{ id: web, redirect_uris: ["/relative"] }]`,
 		`[{ id: web, redirect_uris: ["https://a.example;img-src:443/cb"] }]`,

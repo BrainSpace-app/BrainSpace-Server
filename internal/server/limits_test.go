@@ -14,7 +14,7 @@ import (
 
 func TestLimiter(t *testing.T) {
 	clock := time.Unix(1000, 0)
-	l := newLimiter(3)
+	l := newLimiter(3, time.Minute)
 	l.now = func() time.Time { return clock }
 	for i := range 3 {
 		if ok, _ := l.allow("a"); !ok {
@@ -172,7 +172,7 @@ func TestLookingUpUsersIsLimitedPerAccount(t *testing.T) {
 	f.addUser("bob", "password of bob")
 	ada, bob := f.signIn("ada", "password of ada"), f.signIn("bob", "password of bob")
 	ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("card"))
-	f.srv.lookups = newLimiter(3)
+	f.srv.lookups = newLimiter(3, time.Minute)
 	for range 3 {
 		ada.expect(404, "GET", "/users/someone/key", nil)
 	}

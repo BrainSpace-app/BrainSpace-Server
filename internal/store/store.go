@@ -330,6 +330,11 @@ CREATE INDEX user_blocks_blocked ON user_blocks (blocked_id);
 --- counts up whenever the public key changes, so apps notice a new one
 ALTER TABLE users ADD COLUMN key_version BIGINT NOT NULL DEFAULT 0;
 UPDATE users SET key_version = 1 WHERE public_key <> '';
+`, `
+-- a snapshot stands for every update up to its number, so it is not deleted as one update
+ALTER TABLE doc_updates ADD COLUMN snapshot INTEGER NOT NULL DEFAULT 0;
+-- before updates could be deleted one by one, a first update after a gap could only be a snapshot
+UPDATE doc_updates SET snapshot = 1 WHERE seq > 1 AND seq = (SELECT MIN(u.seq) FROM doc_updates u WHERE u.doc_pk = doc_updates.doc_pk);
 `}
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -1489,6 +1494,9 @@ func (s *Store) Usage(ctx context.Context, userID int64) (int64, error) {
 // ErrQuota is returned when the document's owner may not store more.
 var ErrQuota = errors.New("the owner's storage is full")
 
+// ErrSnapshot is returned for deleting a snapshot as if it were one update.
+var ErrSnapshot = errors.New("a snapshot")
+
 // reserve checks, in the transaction that stores them, that the document's owner may store size more bytes; the
 // owner's own quota (users.quota_bytes) takes the place of defaultQuota, 0 is no limit. The owner's row stays locked
 // until the transaction ends, so two uploads cannot both take the last room.
@@ -1544,48 +1552,91 @@ type Update struct {
 	Data []byte
 }
 
-// Updates returns the document's updates after a number, up to about maxBytes, and how many it has in all.
-func (s *Store) Updates(ctx context.Context, doc *Doc, after int64, maxBytes int) ([]Update, int, error) {
+// Updates returns the document's updates after a number, up to about maxBytes, how many it has in all, and whether
+// more follow the ones returned.
+func (s *Store) Updates(ctx context.Context, doc *Doc, after int64, maxBytes int) ([]Update, int, bool, error) {
 	rows, err := s.db.QueryContext(ctx, s.q(`SELECT seq, data FROM doc_updates WHERE doc_pk = ? AND seq > ? ORDER BY seq`), doc.PK, after)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
 	}
 	var out []Update
-	size := 0
-	for rows.Next() && (size < maxBytes || len(out) == 0) {
+	size, more := 0, false
+	for rows.Next() {
+		if size >= maxBytes && len(out) > 0 {
+			more = true
+			break
+		}
 		var u Update
 		if err := rows.Scan(&u.Seq, &u.Data); err != nil {
 			rows.Close()
-			return nil, 0, err
+			return nil, 0, false, err
 		}
 		size += len(u.Data)
 		out = append(out, u)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
 	}
 	var count int
 	err = s.row(ctx, s.db, `SELECT COUNT(*) FROM doc_updates WHERE doc_pk = ?`, doc.PK).Scan(&count)
-	return out, count, err
+	return out, count, more, err
+}
+
+// deleteUpdates deletes the updates up to a number and tells how many bytes and updates it deleted. The sizes come
+// from the deleted rows themselves: an update deleted meanwhile by another transaction is not counted twice.
+func (s *Store) deleteUpdates(ctx context.Context, tx *sql.Tx, doc *Doc, upto int64) (int64, int, error) {
+	rows, err := tx.QueryContext(ctx, s.q(`DELETE FROM doc_updates WHERE doc_pk = ? AND seq <= ? RETURNING LENGTH(data)`), doc.PK, upto)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer rows.Close()
+	var freed int64
+	n := 0
+	for rows.Next() {
+		var size int64
+		if err := rows.Scan(&size); err != nil {
+			return 0, 0, err
+		}
+		freed += size
+		n++
+	}
+	return freed, n, rows.Err()
 }
 
 // Snapshot replaces the updates up to a number by one that holds them all.
 func (s *Store) Snapshot(ctx context.Context, doc *Doc, upto int64, data []byte) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		var freed int64
-		if err := s.row(ctx, tx, `SELECT COALESCE(SUM(LENGTH(data)), 0) FROM doc_updates WHERE doc_pk = ? AND seq <= ?`, doc.PK, upto).Scan(&freed); err != nil {
+		freed, n, err := s.deleteUpdates(ctx, tx, doc, upto)
+		if err != nil {
 			return err
 		}
-		if n, err := s.exec(ctx, tx, `DELETE FROM doc_updates WHERE doc_pk = ? AND seq <= ?`, doc.PK, upto); err != nil {
-			return err
-		} else if n == 0 {
+		if n == 0 {
 			return ErrNotFound
 		}
-		if _, err := s.exec(ctx, tx, `INSERT INTO doc_updates (doc_pk, seq, data, created_at) VALUES (?, ?, ?, ?)`, doc.PK, upto, data, now()); err != nil {
+		if _, err := s.exec(ctx, tx, `INSERT INTO doc_updates (doc_pk, seq, data, created_at, snapshot) VALUES (?, ?, ?, ?, 1)`, doc.PK, upto, data, now()); err != nil {
 			return err
 		}
-		_, err := s.exec(ctx, tx, `UPDATE docs SET bytes = bytes - ? + ? WHERE pk = ?`, freed, len(data), doc.PK)
+		_, err = s.exec(ctx, tx, `UPDATE docs SET bytes = bytes - ? + ? WHERE pk = ?`, freed, len(data), doc.PK)
+		return err
+	})
+}
+
+// DeleteUpdate removes one update; its bytes leave the owner's usage. ErrSnapshot when the number is a snapshot's.
+func (s *Store) DeleteUpdate(ctx context.Context, doc *Doc, seq int64) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		var snapshot bool
+		if err := s.row(ctx, tx, `SELECT snapshot <> 0 FROM doc_updates WHERE doc_pk = ? AND seq = ?`, doc.PK, seq).Scan(&snapshot); err != nil {
+			return notFound(err)
+		}
+		if snapshot {
+			return ErrSnapshot
+		}
+		var size int64
+		if err := s.row(ctx, tx, `DELETE FROM doc_updates WHERE doc_pk = ? AND seq = ? RETURNING LENGTH(data)`, doc.PK, seq).Scan(&size); err != nil {
+			return notFound(err)
+		}
+		_, err := s.exec(ctx, tx, `UPDATE docs SET bytes = bytes - ? WHERE pk = ?`, size, doc.PK)
 		return err
 	})
 }
