@@ -268,6 +268,11 @@ CREATE INDEX tokens_parent ON tokens (parent);
 `, `
 -- the PKCE verifier of the request to the OIDC provider
 ALTER TABLE auth_requests ADD COLUMN provider_verifier TEXT NOT NULL DEFAULT '';
+`, `
+-- a snapshot stands for every update up to its number, so it is not deleted as one update
+ALTER TABLE doc_updates ADD COLUMN snapshot INTEGER NOT NULL DEFAULT 0;
+-- before updates could be deleted one by one, a first update after a gap could only be a snapshot
+UPDATE doc_updates SET snapshot = 1 WHERE seq > 1 AND seq = (SELECT MIN(u.seq) FROM doc_updates u WHERE u.doc_pk = doc_updates.doc_pk);
 `}
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -790,6 +795,9 @@ func (s *Store) Usage(ctx context.Context, userID int64) (int64, error) {
 // ErrQuota is returned when the document's owner may not store more.
 var ErrQuota = errors.New("the owner's storage is full")
 
+// ErrSnapshot is returned for deleting a snapshot as if it were one update.
+var ErrSnapshot = errors.New("a snapshot")
+
 // reserve checks, in the transaction that stores them, that the document's owner may store size more bytes; quota 0
 // is no limit. The owner's row stays locked until the transaction ends, so two uploads cannot both take the last room.
 func (s *Store) reserve(ctx context.Context, tx *sql.Tx, doc *Doc, size, quota int64) error {
@@ -910,7 +918,7 @@ func (s *Store) Snapshot(ctx context.Context, doc *Doc, upto int64, data []byte)
 		if n == 0 {
 			return ErrNotFound
 		}
-		if _, err := s.exec(ctx, tx, `INSERT INTO doc_updates (doc_pk, seq, data, created_at) VALUES (?, ?, ?, ?)`, doc.PK, upto, data, now()); err != nil {
+		if _, err := s.exec(ctx, tx, `INSERT INTO doc_updates (doc_pk, seq, data, created_at, snapshot) VALUES (?, ?, ?, ?, 1)`, doc.PK, upto, data, now()); err != nil {
 			return err
 		}
 		_, err = s.exec(ctx, tx, `UPDATE docs SET bytes = bytes - ? + ? WHERE pk = ?`, freed, len(data), doc.PK)
@@ -918,9 +926,16 @@ func (s *Store) Snapshot(ctx context.Context, doc *Doc, upto int64, data []byte)
 	})
 }
 
-// DeleteUpdate removes one update; its bytes leave the owner's usage.
+// DeleteUpdate removes one update; its bytes leave the owner's usage. ErrSnapshot when the number is a snapshot's.
 func (s *Store) DeleteUpdate(ctx context.Context, doc *Doc, seq int64) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
+		var snapshot bool
+		if err := s.row(ctx, tx, `SELECT snapshot <> 0 FROM doc_updates WHERE doc_pk = ? AND seq = ?`, doc.PK, seq).Scan(&snapshot); err != nil {
+			return notFound(err)
+		}
+		if snapshot {
+			return ErrSnapshot
+		}
 		var size int64
 		if err := s.row(ctx, tx, `DELETE FROM doc_updates WHERE doc_pk = ? AND seq = ? RETURNING LENGTH(data)`, doc.PK, seq).Scan(&size); err != nil {
 			return notFound(err)

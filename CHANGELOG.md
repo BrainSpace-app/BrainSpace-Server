@@ -10,6 +10,7 @@
   `MEMBER_MB_PER_DAY` (default 512, or `MAX_UPLOAD_MB` if larger), answered with 429 and `Retry-After`. An owner's own
   writes are not limited.
 - An owner deletes a single update (`DELETE /api/v1/docs/{doc}/updates/{seq}`); its bytes leave the owner's usage.
+  A snapshot is not deleted that way (409).
 - `/api/v1/info` lists `write-limits` for the checked snapshots, the member limits and deleting an update.
 
 ## 0.1.0 (2026-11-21)

@@ -327,7 +327,10 @@ func (s *Server) deleteUpdate(w http.ResponseWriter, r *http.Request, user *stor
 		fail(w, http.StatusBadRequest, "not the number of an update")
 		return
 	}
-	if err := s.store.DeleteUpdate(r.Context(), doc, seq); err != nil {
+	if err := s.store.DeleteUpdate(r.Context(), doc, seq); errors.Is(err, store.ErrSnapshot) {
+		fail(w, http.StatusConflict, "this is a snapshot of every update up to its number, it is not deleted as one update")
+		return
+	} else if err != nil {
 		s.failStore(w, err)
 		return
 	}

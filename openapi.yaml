@@ -232,13 +232,14 @@ paths:
       summary: Delete one update (owner only), e.g. a broken one or one a member should not have sent
       description: |
         Its bytes leave the owner's usage, and the members' apps are told that the document changed. Apps that have
-        applied the update already keep its changes; the server no longer hands it out. The number of a snapshot
-        stands for everything the snapshot replaced, so deleting it deletes all of that. Needs `write-limits`.
+        applied the update already keep its changes; the server no longer hands it out. A snapshot stands for every
+        update up to its number and is not deleted this way. Needs `write-limits`.
       responses:
         "204": { description: Deleted }
         "400": { description: Not the number of an update. }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: The number is a snapshot's. }
   /api/v1/docs/{doc}/snapshot:
     parameters:
       - { $ref: "#/components/parameters/doc" }

@@ -269,6 +269,29 @@ func TestOwnersDeleteAnUpdate(t *testing.T) {
 	}
 }
 
+func TestASnapshotIsNotDeletedAsOneUpdate(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			f.addUser("ada", "password of ada")
+			ada := f.signIn("ada", "password of ada")
+			for _, update := range []string{"one", "two", "three"} {
+				ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte(update))
+			}
+			ada.expect(204, "PUT", "/docs/"+deck+"/snapshot?upto=2", []byte("one+two"))
+
+			status, data, _ := ada.call("DELETE", "/docs/"+deck+"/updates/2", nil)
+			if status != 409 || !strings.Contains(string(data), `"error":"this is a snapshot`) {
+				t.Fatalf("deleting the snapshot: %d %s", status, data)
+			}
+			ada.expect(204, "DELETE", "/docs/"+deck+"/updates/3", nil)
+			if got := ada.updates(deck, 0); len(got) != 1 || got[2] != "one+two" {
+				t.Fatalf("updates: %v", got)
+			}
+		})
+	}
+}
+
 func TestDeletesDuringASnapshotKeepTheUsage(t *testing.T) {
 	for name, database := range databases(t) {
 		t.Run(name, func(t *testing.T) {

@@ -182,7 +182,6 @@ func (s *Server) failStore(w http.ResponseWriter, err error) {
 	}
 }
 
-// readBody reads a body of at most limit bytes; it answers itself when the body is too large.
 // drainedOnRefusal reads the rest of an upload's body before a refusal is sent. Unread, a large body makes the server
 // close the connection while the app still sends, and browsers then report a network error instead of the answer.
 func (s *Server) drainedOnRefusal(next func(http.ResponseWriter, *http.Request, *store.User)) func(http.ResponseWriter, *http.Request, *store.User) {
@@ -206,6 +205,7 @@ func (d *drainingWriter) WriteHeader(status int) {
 
 func (d *drainingWriter) Unwrap() http.ResponseWriter { return d.ResponseWriter }
 
+// readBody reads a body of at most limit bytes; it answers itself when the body is too large.
 func readBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
