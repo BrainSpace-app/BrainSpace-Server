@@ -149,7 +149,7 @@ func (s *Server) browserProvider(ctx context.Context, cookie string) (*oidcProvi
 	if err != nil || idToken == "" {
 		return nil, ""
 	}
-	if p, ok := s.oidc[providerID]; ok && p.endSession != "" {
+	if p, ok := s.oidc[providerID]; ok && p.signOutPage() != "" {
 		return p, idToken
 	}
 	return nil, ""
@@ -365,7 +365,7 @@ func (s *Server) accountLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	http.SetCookie(w, &http.Cookie{Name: accountCookie, Path: "/", MaxAge: -1})
 	if provider != nil && r.PostFormValue("at") == "provider" {
-		end, err := url.Parse(provider.endSession)
+		end, err := url.Parse(provider.signOutPage())
 		if err == nil {
 			query := end.Query()
 			query.Set("id_token_hint", idToken)

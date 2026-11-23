@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
-
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -57,8 +57,20 @@ type Auth struct {
 	} `yaml:"oidc"`
 }
 
+// Client is an app other than BrainSpace's own that signs in to the server, such as a web app: it may send
+// people back only to its registered redirect addresses.
+type Client struct {
+	ID           string   `yaml:"id"`
+	RedirectURIs []string `yaml:"redirect_uris"`
+}
+
+// BuiltInClient is the client id of the BrainSpace apps, which sign in through a port on the same computer or
+// the brainspace: scheme and need no registration.
+const BuiltInClient = "brainspace"
+
 type file struct {
-	Auth Auth `yaml:"auth"`
+	Auth    Auth     `yaml:"auth"`
+	Clients []Client `yaml:"clients"`
 }
 
 // Config is everything the server needs to run.
@@ -83,8 +95,11 @@ type Config struct {
 	RateLimit int
 	// TrustedProxies are the reverse proxies whose X-Forwarded-For names the client's address.
 	TrustedProxies []netip.Prefix
-	Auth           Auth
-	Mail           Mail
+	// CORSOrigins are the web origins, like https://app.example.org, whose pages may call the API.
+	CORSOrigins []string
+	Auth        Auth
+	Mail        Mail
+	Clients     []Client
 }
 
 // Mail is how the server sends mail: links to confirm an address and to set a new password. Without a host it
@@ -139,6 +154,25 @@ func prefixes(list string) ([]netip.Prefix, error) {
 	return out, nil
 }
 
+// origins reads a list of web origins, e.g. "https://app.example.org, capacitor://localhost".
+func origins(list string) ([]string, error) {
+	var out []string
+	for _, item := range strings.FieldsFunc(list, func(r rune) bool { return r == ',' || r == ' ' }) {
+		u, err := url.Parse(item)
+		if err != nil || u.Scheme == "" || u.Host == "" || strings.Contains(u.Host, "*") || strings.TrimSuffix(u.Path, "/") != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+			return nil, fmt.Errorf("CORS_ORIGINS: %q is no origin like https://app.example.org", item)
+		}
+		scheme, host := strings.ToLower(u.Scheme), strings.ToLower(u.Host)
+		if scheme == "https" {
+			host = strings.TrimSuffix(host, ":443")
+		} else if scheme == "http" {
+			host = strings.TrimSuffix(host, ":80")
+		}
+		out = append(out, scheme+"://"+host)
+	}
+	return out, nil
+}
+
 // Load reads the configuration. A missing config file means local accounts without registration.
 func Load() (*Config, error) {
 	c := &Config{
@@ -167,6 +201,9 @@ func Load() (*Config, error) {
 	if c.TrustedProxies, err = prefixes(env("TRUSTED_PROXY", "")); err != nil {
 		return nil, err
 	}
+	if c.CORSOrigins, err = origins(env("CORS_ORIGINS", "")); err != nil {
+		return nil, err
+	}
 	c.Auth.Local.Enabled = true
 	c.Mail = Mail{Host: env("SMTP_HOST", ""), Port: env("SMTP_PORT", ""), User: env("SMTP_USER", ""), Password: os.Getenv("SMTP_PASSWORD"),
 		From: env("SMTP_FROM", ""), TLS: strings.ToLower(env("SMTP_TLS", "starttls"))}
@@ -181,6 +218,7 @@ func Load() (*Config, error) {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 		c.Auth = f.Auth
+		c.Clients = f.Clients
 	case errors.Is(err, os.ErrNotExist) && os.Getenv("CONFIG_FILE") == "":
 		// the defaults
 	default:
@@ -245,6 +283,9 @@ func (c *Config) validate() error {
 			return fmt.Errorf("auth.oidc.providers[%s]: required_claim needs a name and a value", p.ID)
 		}
 	}
+	if err := c.validateClients(); err != nil {
+		return err
+	}
 	if !c.Auth.Local.Enabled && len(c.Auth.OIDC.Providers) == 0 {
 		return errors.New("nobody could sign in: enable auth.local or auth.oidc with at least one provider")
 	}
@@ -256,3 +297,67 @@ func (c *Config) validate() error {
 
 // CreatesUsers tells whether a first sign-in through the provider makes an account.
 func (p OIDCProvider) CreatesUsers() bool { return p.CreateUsers != nil && *p.CreateUsers }
+
+var clientIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+
+func (c *Config) validateClients() error {
+	seen := map[string]bool{BuiltInClient: true}
+	for i, client := range c.Clients {
+		switch {
+		case client.ID == BuiltInClient:
+			return fmt.Errorf("clients[%d]: the id %q is the BrainSpace apps' own", i, client.ID)
+		case seen[client.ID]:
+			return fmt.Errorf("clients[%d]: the id %q is used twice", i, client.ID)
+		case !clientIDPattern.MatchString(client.ID):
+			return fmt.Errorf("clients[%d]: the id %q must be lower-case letters, digits, dots, dashes and underscores", i, client.ID)
+		}
+		seen[client.ID] = true
+		if len(client.RedirectURIs) == 0 {
+			return fmt.Errorf("clients[%s]: redirect_uris must name at least one address", client.ID)
+		}
+		for _, raw := range client.RedirectURIs {
+			if !RegistrableRedirect(raw) {
+				return fmt.Errorf("clients[%s]: %q must be a full https:// address without a fragment (http:// only for localhost)", client.ID, raw)
+			}
+		}
+	}
+	return nil
+}
+
+// RegistrableRedirect tells whether a client may register the address to be sent back to: https, or http on this
+// computer for trying a client out, with no fragment and no user in it.
+func RegistrableRedirect(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.Fragment != "" || u.User != nil || strings.Contains(raw, "#") || !plainHost(u) {
+		return false
+	}
+	switch u.Scheme {
+	case "https":
+		return true
+	case "http":
+		host := u.Hostname()
+		return host == "localhost" || host == "127.0.0.1"
+	}
+	return false
+}
+
+var hostnamePattern = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$`)
+
+// plainHost tells whether the address's host is a plain name or IPv4 address with an optional port: the host goes
+// into the pages' Content-Security-Policy, where other characters could change it, and which has no form for IPv6.
+func plainHost(u *url.URL) bool {
+	host, port := u.Hostname(), u.Port()
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if !addr.Is4() {
+			return false
+		}
+	} else if !hostnamePattern.MatchString(host) {
+		return false
+	}
+	if port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return false
+		}
+	}
+	return true
+}

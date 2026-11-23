@@ -269,6 +269,10 @@ CREATE INDEX tokens_parent ON tokens (parent);
 -- the PKCE verifier of the request to the OIDC provider
 ALTER TABLE auth_requests ADD COLUMN provider_verifier TEXT NOT NULL DEFAULT '';
 `, `
+-- the client a sign-in is for, and the one its tokens were issued to
+ALTER TABLE auth_requests ADD COLUMN client_id TEXT NOT NULL DEFAULT 'brainspace';
+ALTER TABLE tokens ADD COLUMN client_id TEXT NOT NULL DEFAULT 'brainspace';
+`, `
 -- a sign-in to the account page in the browser instead of for an app
 ALTER TABLE auth_requests ADD COLUMN for_account INTEGER NOT NULL DEFAULT 0;
 -- for a browser session through a provider: which one and its identity token, to sign out there too
@@ -356,6 +360,40 @@ func (s *Store) CreateUser(ctx context.Context, name, email, passwordHash string
 	return s.User(ctx, id)
 }
 
+// CreateConfirmedUser adds an account whose address needs no confirming. The address is taken from an account that
+// has it unconfirmed.
+func (s *Store) CreateConfirmedUser(ctx context.Context, name, email, passwordHash string) (*User, error) {
+	var id int64
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		if err := s.releaseEmail(ctx, tx, email); err != nil {
+			return err
+		}
+		return s.row(ctx, tx, `INSERT INTO users (name, email, email_verified, password_hash, created_at) VALUES (?, ?, 1, ?, ?) RETURNING id`,
+			CleanName(name), CleanName(email), passwordHash, now()).Scan(&id)
+	})
+	if err != nil {
+		return nil, userConflict(err)
+	}
+	return s.User(ctx, id)
+}
+
+// CreateUserReplacingUnconfirmed adds an account like CreateUser and, only if that succeeds, deletes the unused
+// account that has the address unconfirmed: whoever opens the link sent to the address confirms theirs.
+func (s *Store) CreateUserReplacingUnconfirmed(ctx context.Context, name, email, passwordHash string) (*User, error) {
+	var id int64
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		if _, err := s.exec(ctx, tx, `DELETE FROM users WHERE lower(email) = ? AND `+unused, CleanName(email)); err != nil {
+			return err
+		}
+		return s.row(ctx, tx, `INSERT INTO users (name, email, password_hash, created_at) VALUES (?, ?, ?, ?) RETURNING id`,
+			CleanName(name), CleanName(email), passwordHash, now()).Scan(&id)
+	})
+	if err != nil {
+		return nil, userConflict(err)
+	}
+	return s.User(ctx, id)
+}
+
 // User finds an account by id.
 func (s *Store) User(ctx context.Context, id int64) (*User, error) {
 	return scanUser(s.row(ctx, s.db, `SELECT `+userColumns+` FROM users WHERE id = ?`, id))
@@ -386,13 +424,45 @@ func (s *Store) UserByLogin(ctx context.Context, login string) (*User, error) {
 }
 
 // SetEmail sets the account's email address and whether it is confirmed; ErrEmailTaken when another account has it.
+// A confirmed address is taken from an account that has it unconfirmed.
 func (s *Store) SetEmail(ctx context.Context, id int64, email string, verified bool) error {
 	v := 0
 	if verified {
 		v = 1
 	}
-	_, err := s.exec(ctx, s.db, `UPDATE users SET email = ?, email_verified = ? WHERE id = ?`, CleanName(email), v, id)
-	return userConflict(err)
+	return userConflict(s.tx(ctx, func(tx *sql.Tx) error {
+		if verified {
+			if err := s.releaseEmail(ctx, tx, email); err != nil {
+				return err
+			}
+		}
+		_, err := s.exec(ctx, tx, `UPDATE users SET email = ?, email_verified = ? WHERE id = ?`, CleanName(email), v, id)
+		return err
+	}))
+}
+
+// releaseEmail takes the address from an account that has it but never confirmed it.
+func (s *Store) releaseEmail(ctx context.Context, db queryer, email string) error {
+	if CleanName(email) == "" {
+		return nil
+	}
+	_, err := s.exec(ctx, db, `UPDATE users SET email = '' WHERE lower(email) = ? AND email_verified = 0`, CleanName(email))
+	return err
+}
+
+// unused is an account made with a password whose address was never confirmed and that holds nothing yet: no keys,
+// no documents, no identity, no sign-in. Accounts made while the server had no mail signed in at once, so they stay.
+const unused = `email <> '' AND email_verified = 0 AND password_hash <> '' AND public_key = '' AND keys = ''
+  AND NOT EXISTS (SELECT 1 FROM doc_members m WHERE m.user_id = users.id)
+  AND NOT EXISTS (SELECT 1 FROM identities i WHERE i.user_id = users.id)
+  AND NOT EXISTS (SELECT 1 FROM tokens t WHERE t.user_id = users.id)`
+
+// DeleteUnconfirmed deletes the unused accounts made before a time whose confirmation links no longer work, so nobody
+// holds a name or an address with an account they never confirmed.
+func (s *Store) DeleteUnconfirmed(ctx context.Context, before time.Time) (int64, error) {
+	return s.exec(ctx, s.db, `DELETE FROM users WHERE created_at < ? AND `+unused+`
+  AND NOT EXISTS (SELECT 1 FROM mail_tokens v WHERE v.user_id = users.id AND v.kind = 'verify' AND v.expires_at >= ?)`,
+		before.UnixMilli(), now())
 }
 
 // AddMailToken stores a link's token by its hash; it replaces the user's earlier ones of the kind.
@@ -438,10 +508,11 @@ func (s *Store) ResetPassword(ctx context.Context, hash, passwordHash string) (*
 		return nil, err
 	}
 	return user, s.tx(ctx, func(tx *sql.Tx) error {
-		for _, query := range []string{`DELETE FROM mail_tokens WHERE user_id = ?`, `DELETE FROM tokens WHERE user_id = ?`} {
-			if _, err := s.exec(ctx, tx, query, user.ID); err != nil {
-				return err
-			}
+		if _, err := s.exec(ctx, tx, `DELETE FROM mail_tokens WHERE user_id = ?`, user.ID); err != nil {
+			return err
+		}
+		if err := s.signOut(ctx, tx, user.ID); err != nil {
+			return err
 		}
 		_, err := s.exec(ctx, tx, `UPDATE users SET password_hash = ?, email_verified = 1 WHERE id = ?`, passwordHash, user.ID)
 		return err
@@ -549,13 +620,59 @@ func (s *Store) SetDisabled(ctx context.Context, id int64, disabled bool) error 
 		v := 0
 		if disabled {
 			v = 1
-			if _, err := s.exec(ctx, tx, `DELETE FROM tokens WHERE user_id = ?`, id); err != nil {
+			if err := s.signOut(ctx, tx, id); err != nil {
 				return err
 			}
 		}
 		_, err := s.exec(ctx, tx, `UPDATE users SET disabled = ? WHERE id = ?`, v, id)
 		return err
 	})
+}
+
+// ErrShared is returned for an account that owns documents shared with others: deleting it would delete them for
+// everyone.
+var ErrShared = errors.New("the account owns documents that are shared with others")
+
+// DeleteUser deletes an account with its documents and returns the keys (Doc.PK) of the documents, whose images
+// the caller removes. ErrShared when one of its documents has other members.
+func (s *Store) DeleteUser(ctx context.Context, id int64) ([]int64, error) {
+	var docs []int64
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		query := `SELECT pk FROM docs WHERE owner_id = ?`
+		if s.postgres {
+			// a share that starts now waits for the delete, instead of adding a member the delete cannot see
+			query += ` FOR UPDATE`
+		}
+		rows, err := tx.QueryContext(ctx, s.q(query), id)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var pk int64
+			if err := rows.Scan(&pk); err != nil {
+				rows.Close()
+				return err
+			}
+			docs = append(docs, pk)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		var shared int
+		if err := s.row(ctx, tx, `SELECT COUNT(*) FROM doc_members m JOIN docs d ON d.pk = m.doc_pk WHERE d.owner_id = ? AND m.user_id <> ?`, id, id).Scan(&shared); err != nil {
+			return err
+		}
+		if shared > 0 {
+			return ErrShared
+		}
+		n, err := s.exec(ctx, tx, `DELETE FROM users WHERE id = ?`, id)
+		if err == nil && n == 0 {
+			return ErrNotFound
+		}
+		return err
+	})
+	return docs, err
 }
 
 // SetKeys stores the user's encrypted key material and the public key others share with.
@@ -569,37 +686,67 @@ func (s *Store) UserByIdentity(ctx context.Context, issuer, subject string) (*Us
 	return scanUser(s.row(ctx, s.db, `SELECT `+userColumns+` FROM users WHERE id = (SELECT user_id FROM identities WHERE issuer = ? AND subject = ?)`, issuer, subject))
 }
 
-// CreateIdentityUser makes an account for an OIDC identity; a taken name gets a number, and an address another
-// account has is left out.
+// CreateIdentityUser makes an account for an OIDC identity; a taken name gets a number. The provider has checked the
+// address, so it is taken from an account that has it unconfirmed, and left out when a confirmed account has it.
 func (s *Store) CreateIdentityUser(ctx context.Context, issuer, subject, name, email string) (*User, error) {
 	base := CleanName(name)
 	if base == "" {
 		base = "user"
 	}
-	var user *User
-	for n := 1; ; n++ {
+	email = CleanName(email)
+	var id int64
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		if err := s.releaseEmail(ctx, tx, email); err != nil {
+			return err
+		}
+		if taken, err := s.exists(ctx, tx, `SELECT 1 FROM users WHERE lower(email) = ? AND email <> ''`, email); err != nil {
+			return err
+		} else if taken {
+			email = ""
+		}
+		candidate, err := s.freeName(ctx, tx, base)
+		if err != nil {
+			return err
+		}
+		verified := 0
+		if email != "" {
+			verified = 1
+		}
+		if err := s.row(ctx, tx, `INSERT INTO users (name, email, email_verified, password_hash, created_at) VALUES (?, ?, ?, '', ?) RETURNING id`,
+			candidate, email, verified, now()).Scan(&id); err != nil {
+			return err
+		}
+		_, err = s.exec(ctx, tx, `INSERT INTO identities (issuer, subject, user_id) VALUES (?, ?, ?)`, issuer, subject, id)
+		return err
+	})
+	if err != nil {
+		return nil, userConflict(err)
+	}
+	return s.User(ctx, id)
+}
+
+// freeName is base, or base with the first number that makes it a name no account has.
+func (s *Store) freeName(ctx context.Context, db queryer, base string) (string, error) {
+	for n := 1; n < 1000; n++ {
 		candidate := base
 		if n > 1 {
 			candidate = base + strconv.Itoa(n)
 		}
-		u, err := s.CreateUser(ctx, candidate, email, "")
-		if errors.Is(err, ErrEmailTaken) && email != "" {
-			email = ""
-			n--
-			continue
+		taken, err := s.exists(ctx, db, `SELECT 1 FROM users WHERE name = ?`, candidate)
+		if err != nil || !taken {
+			return candidate, err
 		}
-		if errors.Is(err, ErrConflict) && n < 1000 {
-
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		user = u
-		break
 	}
-	_, err := s.exec(ctx, s.db, `INSERT INTO identities (issuer, subject, user_id) VALUES (?, ?, ?)`, issuer, subject, user.ID)
-	return user, err
+	return "", ErrConflict
+}
+
+func (s *Store) exists(ctx context.Context, db queryer, query string, args ...any) (bool, error) {
+	var one int
+	err := s.row(ctx, db, query, args...).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // --- signing in ---
@@ -607,6 +754,7 @@ func (s *Store) CreateIdentityUser(ctx context.Context, issuer, subject, name, e
 // AuthRequest is a sign-in in progress.
 type AuthRequest struct {
 	ID          string
+	ClientID    string
 	RedirectURI string
 	Challenge   string
 	State       string
@@ -626,17 +774,17 @@ func (s *Store) CreateAuthRequest(ctx context.Context, r AuthRequest, ttl time.D
 	if r.ForAccount {
 		forAccount = 1
 	}
-	_, err := s.exec(ctx, s.db, `INSERT INTO auth_requests (id, redirect_uri, challenge, state, for_account, expires_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		r.ID, r.RedirectURI, r.Challenge, r.State, forAccount, time.Now().Add(ttl).UnixMilli())
+	_, err := s.exec(ctx, s.db, `INSERT INTO auth_requests (id, client_id, redirect_uri, challenge, state, for_account, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.ClientID, r.RedirectURI, r.Challenge, r.State, forAccount, time.Now().Add(ttl).UnixMilli())
 	return err
 }
 
-const authColumns = `id, redirect_uri, challenge, state, provider, nonce, provider_verifier, COALESCE(user_id, 0), for_account`
+const authColumns = `id, client_id, redirect_uri, challenge, state, provider, nonce, provider_verifier, COALESCE(user_id, 0), for_account`
 
 func scanAuth(row *sql.Row) (*AuthRequest, error) {
 	var r AuthRequest
 	var forAccount int
-	if err := row.Scan(&r.ID, &r.RedirectURI, &r.Challenge, &r.State, &r.Provider, &r.Nonce, &r.ProviderVerifier, &r.UserID, &forAccount); err != nil {
+	if err := row.Scan(&r.ID, &r.ClientID, &r.RedirectURI, &r.Challenge, &r.State, &r.Provider, &r.Nonce, &r.ProviderVerifier, &r.UserID, &forAccount); err != nil {
 		return nil, notFound(err)
 	}
 	r.ForAccount = forAccount != 0
@@ -690,6 +838,7 @@ type NewToken struct {
 // Grant is what tokens are issued for: a sign-in (session) of a user, which ends at SessionEnds however often it is
 // renewed, and the refresh token whose use issued them, if any.
 type Grant struct {
+	ClientID    string
 	UserID      int64
 	Session     string
 	SessionEnds time.Time
@@ -698,51 +847,82 @@ type Grant struct {
 
 // AddTokens stores tokens of a grant by their hashes; none works past the end of the session.
 func (s *Store) AddTokens(ctx context.Context, grant Grant, tokens ...NewToken) error {
-	_, _ = s.exec(ctx, s.db, `DELETE FROM tokens WHERE expires_at < ?`, now())
+	s.dropExpiredTokens(ctx)
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		for _, t := range tokens {
-			expires := time.Now().Add(t.TTL)
-			if expires.After(grant.SessionEnds) {
-				expires = grant.SessionEnds
-			}
-			if _, err := s.exec(ctx, tx, `INSERT INTO tokens (hash, user_id, kind, session, parent, session_ends, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-				t.Hash, grant.UserID, t.Kind, grant.Session, grant.Parent, grant.SessionEnds.UnixMilli(), expires.UnixMilli()); err != nil {
-				return err
-			}
+		if err := s.lockUser(ctx, tx, grant.UserID); err != nil {
+			return err
 		}
-		return nil
+		return s.addTokens(ctx, tx, grant, tokens)
 	})
+}
+
+func (s *Store) dropExpiredTokens(ctx context.Context) {
+	_, _ = s.exec(ctx, s.db, `DELETE FROM tokens WHERE expires_at < ?`, now())
+}
+
+func (s *Store) addTokens(ctx context.Context, db queryer, grant Grant, tokens []NewToken) error {
+	for _, t := range tokens {
+		expires := time.Now().Add(t.TTL)
+		if expires.After(grant.SessionEnds) {
+			expires = grant.SessionEnds
+		}
+		if _, err := s.exec(ctx, db, `INSERT INTO tokens (hash, client_id, user_id, kind, session, parent, session_ends, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			t.Hash, grant.ClientID, grant.UserID, t.Kind, grant.Session, grant.Parent, grant.SessionEnds.UnixMilli(), expires.UnixMilli()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ErrReused is returned for a refresh token that was used before: the session it belongs to has been ended.
 var ErrReused = errors.New("the refresh token was used before")
 
-// UseRefreshToken takes a refresh token and returns the grant to issue the next tokens for. A token works once;
-// within grace after that it works one more time, in place of the tokens its first use issued (whose answer may
-// not have arrived). Any other reuse means someone else has a copy: it ends the session and returns ErrReused.
-// sessionEnds is the end of a session that has none noted yet.
-func (s *Store) UseRefreshToken(ctx context.Context, hash string, grace time.Duration, sessionEnds time.Time) (*Grant, error) {
+// UseRefreshToken takes a refresh token, stores the next tokens in its place and returns the grant they were issued
+// for. A token works once; within grace after that it works one more time, in place of the tokens its first use
+// issued (whose answer may not have arrived). Any other reuse means someone else has a copy: it ends the session
+// and returns ErrReused. sessionEnds is the end of a session that has none noted yet. All of it is one transaction,
+// so tokens issued for a use cannot outlast a reuse that ends the session at the same time. A token issued to
+// another client is not found, and stays as it is.
+func (s *Store) UseRefreshToken(ctx context.Context, clientID, hash string, grace time.Duration, sessionEnds time.Time, tokens ...NewToken) (*Grant, error) {
+	s.dropExpiredTokens(ctx)
 	var grant *Grant
 	reused := ""
 	err := s.tx(ctx, func(tx *sql.Tx) error {
+		grant, reused = nil, ""
 		var userID, usedAt, ends int64
 		var session string
 		var regranted int
-		query := `SELECT user_id, session, used_at, regranted, session_ends FROM tokens WHERE hash = ? AND kind = 'refresh' AND expires_at >= ?`
+		query := `SELECT user_id, session, used_at, regranted, session_ends FROM tokens WHERE hash = ? AND kind = 'refresh' AND client_id = ? AND expires_at >= ?`
 		if s.postgres {
-			// two uses at once: the second waits and sees the first
+			// the account first, as signing out locks it, then the token: two uses at once wait for each other
+			if err := s.row(ctx, tx, `SELECT user_id FROM tokens WHERE hash = ?`, hash).Scan(&userID); err != nil {
+				return notFound(err)
+			}
+			if err := s.lockUser(ctx, tx, userID); err != nil {
+				return err
+			}
 			query += ` FOR UPDATE`
 		}
-		err := s.row(ctx, tx, query, hash, now()).Scan(&userID, &session, &usedAt, &regranted, &ends)
+		err := s.row(ctx, tx, query, hash, clientID, now()).Scan(&userID, &session, &usedAt, &regranted, &ends)
 		if err != nil {
 			return notFound(err)
+		}
+		if s.postgres {
+			// a reuse deletes the whole session: tokens another use of it is adding must be committed by then
+			if _, err := s.exec(ctx, tx, `SELECT pg_advisory_xact_lock(hashtext(?))`, session); err != nil {
+				return err
+			}
+		}
+		var usedChildren int
+		if err := s.row(ctx, tx, `SELECT COUNT(*) FROM tokens WHERE parent = ? AND used_at <> 0`, hash).Scan(&usedChildren); err != nil {
+			return err
 		}
 		switch {
 		case usedAt == 0:
 			if _, err := s.exec(ctx, tx, `UPDATE tokens SET used_at = ? WHERE hash = ?`, now(), hash); err != nil {
 				return err
 			}
-		case regranted == 0 && now()-usedAt <= grace.Milliseconds():
+		case regranted == 0 && usedChildren == 0 && now()-usedAt <= grace.Milliseconds():
 			if _, err := s.exec(ctx, tx, `DELETE FROM tokens WHERE parent = ?`, hash); err != nil {
 				return err
 			}
@@ -754,11 +934,18 @@ func (s *Store) UseRefreshToken(ctx context.Context, hash string, grace time.Dur
 			_, err := s.exec(ctx, tx, `DELETE FROM tokens WHERE session = ?`, session)
 			return err
 		}
-		grant = &Grant{UserID: userID, Session: session, SessionEnds: sessionEnds, Parent: hash}
+		grant = &Grant{ClientID: clientID, UserID: userID, Session: session, SessionEnds: sessionEnds, Parent: hash}
 		if ends != 0 {
 			grant.SessionEnds = time.UnixMilli(ends)
 		}
-		return nil
+		u, err := scanUser(s.row(ctx, tx, `SELECT `+userColumns+` FROM users WHERE id = ?`, userID))
+		if err != nil {
+			return notFound(err)
+		}
+		if u.Disabled {
+			return ErrNotFound
+		}
+		return s.addTokens(ctx, tx, *grant, tokens)
 	})
 	if err != nil {
 		return nil, err
@@ -766,10 +953,17 @@ func (s *Store) UseRefreshToken(ctx context.Context, hash string, grace time.Dur
 	if reused != "" {
 		return nil, ErrReused
 	}
-	if u, err := s.User(ctx, grant.UserID); err != nil || u.Disabled {
-		return nil, ErrNotFound
-	}
 	return grant, nil
+}
+
+// DeleteTokensOfOtherClients signs out every client not in the list, e.g. one removed from the configuration.
+func (s *Store) DeleteTokensOfOtherClients(ctx context.Context, clientIDs []string) (int64, error) {
+	marks := strings.TrimSuffix(strings.Repeat("?, ", len(clientIDs)), ", ")
+	args := make([]any, len(clientIDs))
+	for i, id := range clientIDs {
+		args[i] = id
+	}
+	return s.exec(ctx, s.db, `DELETE FROM tokens WHERE client_id NOT IN (`+marks+`)`, args...)
 }
 
 // TokenUser returns the account and session of a valid token of the kind.
@@ -788,6 +982,52 @@ func (s *Store) TokenUser(ctx context.Context, hash, kind string) (*User, string
 		return nil, "", ErrNotFound
 	}
 	return u, session, nil
+}
+
+// DeleteSessions signs the account out everywhere: it removes its tokens and the codes of finished sign-ins that
+// were not exchanged yet.
+func (s *Store) DeleteSessions(ctx context.Context, userID int64) error {
+	return s.tx(ctx, func(tx *sql.Tx) error { return s.signOut(ctx, tx, userID) })
+}
+
+func (s *Store) signOut(ctx context.Context, tx *sql.Tx, userID int64) error {
+	if err := s.lockUser(ctx, tx, userID); err != nil {
+		return err
+	}
+	for _, query := range []string{`DELETE FROM tokens WHERE user_id = ?`, `DELETE FROM auth_requests WHERE user_id = ?`} {
+		if _, err := s.exec(ctx, tx, query, userID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// lockUser makes issuing tokens and signing out of one account wait for each other on Postgres, where a delete
+// does not see rows another transaction inserts meanwhile. SQLite runs one writing transaction at a time anyway.
+func (s *Store) lockUser(ctx context.Context, tx *sql.Tx, userID int64) error {
+	if !s.postgres {
+		return nil
+	}
+	_, err := s.exec(ctx, tx, `SELECT id FROM users WHERE id = ? FOR NO KEY UPDATE`, userID)
+	return err
+}
+
+// SessionUser returns the account of a sign-in that has a token left that works.
+func (s *Store) SessionUser(ctx context.Context, session string) (*User, error) {
+	var userID int64
+	at := now()
+	err := s.row(ctx, s.db, `SELECT user_id FROM tokens WHERE session = ? AND used_at = 0 AND expires_at >= ? AND (session_ends = 0 OR session_ends >= ?) LIMIT 1`, session, at, at).Scan(&userID)
+	if err != nil {
+		return nil, notFound(err)
+	}
+	u, err := s.User(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if u.Disabled {
+		return nil, ErrNotFound
+	}
+	return u, nil
 }
 
 // AddBrowserSession stores the token of a browser session on the account page, through the provider (empty for a
@@ -907,10 +1147,52 @@ func (s *Store) Usage(ctx context.Context, userID int64) (int64, error) {
 	return n, err
 }
 
-// AddUpdate appends an update and returns its number.
-func (s *Store) AddUpdate(ctx context.Context, doc *Doc, data []byte) (int64, error) {
+// ErrQuota is returned when the document's owner may not store more.
+var ErrQuota = errors.New("the owner's storage is full")
+
+// reserve checks, in the transaction that stores them, that the document's owner may store size more bytes; quota 0
+// is no limit. The owner's row stays locked until the transaction ends, so two uploads cannot both take the last room.
+func (s *Store) reserve(ctx context.Context, tx *sql.Tx, doc *Doc, size, quota int64) error {
+	if quota == 0 {
+		return nil
+	}
+	if err := s.lockOwner(ctx, tx, doc); err != nil {
+		return err
+	}
+	return s.fits(ctx, tx, doc, size, quota)
+}
+
+// lockOwner makes writes to one owner's documents wait for each other on Postgres. NO KEY UPDATE, so sign-ins and
+// other inserts that only refer to the owner's row do not wait.
+func (s *Store) lockOwner(ctx context.Context, tx *sql.Tx, doc *Doc) error {
+	if !s.postgres {
+		return nil
+	}
+	_, err := s.exec(ctx, tx, `SELECT id FROM users WHERE id = ? FOR NO KEY UPDATE`, doc.OwnerID)
+	return err
+}
+
+func (s *Store) fits(ctx context.Context, tx *sql.Tx, doc *Doc, size, quota int64) error {
+	if quota == 0 {
+		return nil
+	}
+	var used int64
+	if err := s.row(ctx, tx, `SELECT COALESCE(SUM(bytes), 0) FROM docs WHERE owner_id = ?`, doc.OwnerID).Scan(&used); err != nil {
+		return err
+	}
+	if used+size > quota {
+		return ErrQuota
+	}
+	return nil
+}
+
+// AddUpdate appends an update and returns its number; ErrQuota when it does not fit into the owner's quota.
+func (s *Store) AddUpdate(ctx context.Context, doc *Doc, data []byte, quota int64) (int64, error) {
 	var seq int64
 	err := s.tx(ctx, func(tx *sql.Tx) error {
+		if err := s.reserve(ctx, tx, doc, int64(len(data)), quota); err != nil {
+			return err
+		}
 		if err := s.row(ctx, tx, `UPDATE docs SET last_seq = last_seq + 1, bytes = bytes + ? WHERE pk = ? RETURNING last_seq`, len(data), doc.PK).Scan(&seq); err != nil {
 			return err
 		}
@@ -992,12 +1274,19 @@ func (s *Store) MediaIDs(ctx context.Context, doc *Doc) (map[string]bool, error)
 	return out, rows.Err()
 }
 
-// AddMedia notes an image that was stored; false when it was there already.
-func (s *Store) AddMedia(ctx context.Context, doc *Doc, id string, size int64) (bool, error) {
+// AddMedia notes an image that was stored; false when it was there already, ErrQuota when it does not fit into the
+// owner's quota.
+func (s *Store) AddMedia(ctx context.Context, doc *Doc, id string, size, quota int64) (bool, error) {
 	added := false
 	err := s.tx(ctx, func(tx *sql.Tx) error {
+		if err := s.lockOwner(ctx, tx, doc); err != nil {
+			return err
+		}
 		var n int
 		if err := s.row(ctx, tx, `SELECT COUNT(*) FROM media WHERE doc_pk = ? AND id = ?`, doc.PK, id).Scan(&n); err != nil || n > 0 {
+			return err
+		}
+		if err := s.fits(ctx, tx, doc, size, quota); err != nil {
 			return err
 		}
 		added = true
@@ -1096,8 +1385,9 @@ func (s *Store) Members(ctx context.Context, doc *Doc) ([]Member, error) {
 
 // Share makes a user a member with a role and gives them their copies of the document's keys. ErrConflict when the
 // user has a document of that id already, e.g. their own copy of the same deck.
-func (s *Store) Share(ctx context.Context, doc *Doc, userID int64, role string, keys []DocKey) error {
-	return s.tx(ctx, func(tx *sql.Tx) error {
+func (s *Store) Share(ctx context.Context, doc *Doc, userID int64, role string, keys []DocKey) (added bool, err error) {
+	err = s.tx(ctx, func(tx *sql.Tx) error {
+		added = false
 		var other int64
 		err := s.row(ctx, tx, `SELECT doc_pk FROM doc_members WHERE user_id = ? AND doc_id = ?`, userID, doc.ID).Scan(&other)
 		switch {
@@ -1105,6 +1395,7 @@ func (s *Store) Share(ctx context.Context, doc *Doc, userID int64, role string, 
 			if _, err := s.exec(ctx, tx, `INSERT INTO doc_members (doc_pk, user_id, doc_id, role) VALUES (?, ?, ?, ?)`, doc.PK, userID, doc.ID, role); err != nil {
 				return err
 			}
+			added = true
 		case err != nil:
 			return err
 		case other != doc.PK:
@@ -1122,6 +1413,7 @@ func (s *Store) Share(ctx context.Context, doc *Doc, userID int64, role string, 
 		}
 		return nil
 	})
+	return added, err
 }
 
 // Unshare removes a member (never the owner) and their copies of the keys.
