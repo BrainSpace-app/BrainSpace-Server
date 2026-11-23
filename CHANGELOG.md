@@ -74,7 +74,7 @@
 - Changing the password through the API (`PUT /api/v1/account/password`) ends pending mailed links, such as one to
   change the address, as the account page does.
 - A refresh at the moment of a password change no longer keeps its new tokens.
-- `GET /api/v1/sessions` lists only the app's sign-ins, not the account page.
+- `GET /api/v1/sessions` names a sign-in on the account page "Account page" instead of leaving it unnamed.
 - A failed image upload no longer removes the file of a parallel upload of the same image.
 
 ## 0.1.0 (2026-11-21)

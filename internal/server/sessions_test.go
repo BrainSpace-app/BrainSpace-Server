@@ -147,15 +147,24 @@ func TestDeviceNames(t *testing.T) {
 	}
 }
 
-func TestTheAccountPageIsNoDevice(t *testing.T) {
+func TestTheAccountPageIsNamedAndCanBeEnded(t *testing.T) {
 	for name, database := range databases(t) {
 		t.Run(name, func(t *testing.T) {
 			f := start(t, database, nil)
 			f.addUser("ada", "correct horse battery")
 			laptop := f.signInOn("Laptop", "ada", "correct horse battery")
 			f.accountWindow("ada", "correct horse battery")
-			if got := laptop.sessions(); len(got) != 1 || got[0].Name != "Laptop" {
+			got := laptop.sessions()
+			names := map[string]string{}
+			for _, x := range got {
+				names[x.Name] = x.ID
+			}
+			if len(got) != 2 || names["Laptop"] == "" || names["Account page"] == "" {
 				t.Fatalf("ada's sessions: %+v", got)
+			}
+			laptop.expect(204, "DELETE", "/sessions/"+names["Account page"], nil)
+			if got := laptop.sessions(); len(got) != 1 || got[0].Name != "Laptop" {
+				t.Fatalf("after ending the account page: %+v", got)
 			}
 		})
 	}

@@ -212,7 +212,7 @@ paths:
         "204": { description: Done }
   /api/v1/sessions:
     get:
-      summary: The account's sign-ins in apps (not on the account page), the most recently used first (feature `sessions`)
+      summary: The account's sign-ins, the most recently used first (feature `sessions`); a sign-in on the account page is named "Account page"
       responses:
         "200":
           description: The sign-ins
