@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The server starts while an OpenID Connect provider cannot be reached, and tries it again later.
+- The server starts while an OpenID Connect provider cannot be reached, and tries it again later. A provider that answers but is set up wrong, such as a mistyped issuer, still stops the start.
 
 ## 0.1.0 (2026-11-21)
 

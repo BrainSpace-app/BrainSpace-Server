@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/BrainSpace-app/BrainSpace-Server/internal/config"
 	"github.com/BrainSpace-app/BrainSpace-Server/internal/store"
+	"github.com/coreos/go-oidc/v3/oidc"
 )
 
 // throughProvider starts a sign-in at the provider in a new window; it returns where the server sent the window
@@ -175,19 +178,47 @@ func TestAProviderThatIsDownDoesNotStopTheServer(t *testing.T) {
 		t.Fatalf("signing in through a provider that is down: %d", res.StatusCode)
 	}
 
-	// once it is back, the next try after oidcRetry looks it up
 	idp.down.Store(false)
 	res, _ = f.throughProvider("idp")
 	res.Body.Close()
 	if res.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("asked again within oidcRetry: %d", res.StatusCode)
 	}
-	retry := oidcRetry
-	oidcRetry = 0
-	t.Cleanup(func() { oidcRetry = retry })
+	provider := f.srv.oidc["idp"]
+	provider.mu.Lock()
+	provider.retry = 0
+	provider.mu.Unlock()
 	res, verifier := f.throughProvider("idp")
 	defer res.Body.Close()
 	if !strings.Contains(string(f.exchange(res, verifier).expect(200, "GET", "/me", nil)), `"name":"grace"`) {
 		t.Fatal("not signed in through the provider once it is back")
+	}
+}
+
+func TestAProviderThatIsSetUpWrongStopsTheStart(t *testing.T) {
+	idp := newIssuer(t)
+	cfg := &config.Config{DataDir: t.TempDir(), PublicURL: "http://localhost"}
+	withProvider(idp, func(p *config.OIDCProvider) { p.Issuer = idp.server.URL + "/realms/typo" })(cfg)
+	st, err := store.Open(context.Background(), "", cfg.DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := New(context.Background(), cfg, st, slog.New(slog.NewTextHandler(io.Discard, nil))); err == nil {
+		t.Fatal("the server started with an issuer that does not exist")
+	}
+}
+
+func TestUnreachable(t *testing.T) {
+	for err, want := range map[error]bool{
+		&url.Error{Op: "Get", URL: "https://idp", Err: errors.New("connection refused")}: true,
+		context.DeadlineExceeded:                                  true,
+		errors.New("503 Service Unavailable: down"):               true,
+		errors.New("404 Not Found: no such realm"):                false,
+		&oidc.IssuerMismatchError{Provided: "a", Discovered: "b"}: false,
+	} {
+		if got := unreachable(err); got != want {
+			t.Errorf("unreachable(%v) = %v", err, got)
+		}
 	}
 }

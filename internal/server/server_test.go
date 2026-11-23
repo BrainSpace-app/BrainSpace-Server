@@ -428,8 +428,7 @@ type issuer struct {
 	nonce string
 	// the PKCE challenge of the last sign-in
 	challenge string
-	// down makes the provider answer 503 to everything
-	down atomic.Bool
+	down      atomic.Bool
 }
 
 func newIssuer(t *testing.T) *issuer {
