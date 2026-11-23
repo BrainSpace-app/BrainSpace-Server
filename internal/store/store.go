@@ -332,7 +332,6 @@ type User struct {
 	Quota *int64
 }
 
-// The roles of an account.
 const (
 	RoleUser  = "user"
 	RoleAdmin = "admin"
@@ -821,6 +820,20 @@ func (s *Store) EnsureDoc(ctx context.Context, userID int64, id string) (*Doc, e
 }
 
 // Usage is how many bytes the user's own documents hold.
+// QuotaAndUsage is the account's own quota (nil for the server's) and what its documents hold, in one query.
+func (s *Store) QuotaAndUsage(ctx context.Context, userID int64) (*int64, int64, error) {
+	var quota sql.NullInt64
+	var used int64
+	err := s.row(ctx, s.db, `SELECT quota_bytes, (SELECT COALESCE(SUM(bytes), 0) FROM docs WHERE owner_id = users.id) FROM users WHERE id = ?`, userID).Scan(&quota, &used)
+	if err != nil {
+		return nil, 0, notFound(err)
+	}
+	if !quota.Valid {
+		return nil, used, nil
+	}
+	return &quota.Int64, used, nil
+}
+
 func (s *Store) Usage(ctx context.Context, userID int64) (int64, error) {
 	var n int64
 	err := s.row(ctx, s.db, `SELECT COALESCE(SUM(bytes), 0) FROM docs WHERE owner_id = ?`, userID).Scan(&n)

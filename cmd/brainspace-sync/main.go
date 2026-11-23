@@ -25,6 +25,7 @@ import (
 	"net/mail"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -163,9 +164,10 @@ func user(ctx context.Context, st *store.Store, args []string) error {
 	if len(args) >= 2 && (args[0] == "admin" || args[0] == "quota") {
 		return roleOrQuota(ctx, st, args)
 	}
-	admin := len(args) >= 2 && args[0] == "add" && args[1] == "--admin"
-	if admin {
-		args = append(args[:1], args[2:]...)
+	admin := false
+	if len(args) >= 1 && args[0] == "add" {
+		admin = slices.Contains(args, "--admin")
+		args = slices.DeleteFunc(args, func(a string) bool { return a == "--admin" })
 	}
 	// the email address, where a command takes one
 	email := ""
@@ -211,7 +213,7 @@ func user(ctx context.Context, st *store.Store, args []string) error {
 		}
 		if admin {
 			if err := st.SetRole(ctx, created.ID, store.RoleAdmin); err != nil {
-				return err
+				return fmt.Errorf("added the account %s, but not as an administrator (%v): run user admin %s", name, err, name)
 			}
 		}
 		fmt.Println("Added the account", name)
@@ -248,26 +250,28 @@ func user(ctx context.Context, st *store.Store, args []string) error {
 
 const usage = "usage: brainspace-sync user add [--admin] <name> [email] | email <name> <email> | passwd|disable|enable <name> | admin <name> [off] | quota <name> <MB|default> | list"
 
-// roleOrQuota is user admin and user quota.
 func roleOrQuota(ctx context.Context, st *store.Store, args []string) error {
-	u, err := st.UserByName(ctx, args[1])
-	if err != nil {
-		return fmt.Errorf("there is no user %s", store.CleanName(args[1]))
-	}
+	var set func(id int64) error
 	switch {
 	case args[0] == "admin" && len(args) == 2:
-		return st.SetRole(ctx, u.ID, store.RoleAdmin)
+		set = func(id int64) error { return st.SetRole(ctx, id, store.RoleAdmin) }
 	case args[0] == "admin" && len(args) == 3 && args[2] == "off":
-		return st.SetRole(ctx, u.ID, store.RoleUser)
+		set = func(id int64) error { return st.SetRole(ctx, id, store.RoleUser) }
 	case args[0] == "quota" && len(args) == 3 && args[2] == "default":
-		return st.SetQuota(ctx, u.ID, nil)
+		set = func(id int64) error { return st.SetQuota(ctx, id, nil) }
 	case args[0] == "quota" && len(args) == 3:
 		mb, err := strconv.ParseInt(args[2], 10, 64)
 		if err != nil || mb < 0 || mb > 1<<40 {
 			return fmt.Errorf("the quota is a number of megabytes (0 for no limit) or default, not %q", args[2])
 		}
 		quota := mb << 20
-		return st.SetQuota(ctx, u.ID, &quota)
+		set = func(id int64) error { return st.SetQuota(ctx, id, &quota) }
+	default:
+		return errors.New(usage)
 	}
-	return errors.New(usage)
+	u, err := st.UserByName(ctx, args[1])
+	if err != nil {
+		return fmt.Errorf("there is no user %s", store.CleanName(args[1]))
+	}
+	return set(u.ID)
 }

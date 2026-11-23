@@ -235,6 +235,7 @@ func (c *Config) validate() error {
 		c.Auth.OIDC.Providers = nil
 	}
 	seen := map[string]bool{}
+	var adminClaims, quotaClaims int
 	for i := range c.Auth.OIDC.Providers {
 		p := &c.Auth.OIDC.Providers[i]
 		if p.ID == "" || strings.ContainsAny(p.ID, "/?# ") || seen[p.ID] {
@@ -268,6 +269,12 @@ func (c *Config) validate() error {
 		if c := p.AdminClaim; c != nil && (c.Name == "" || c.Value == "") {
 			return fmt.Errorf("auth.oidc.providers[%s]: admin_claim needs a name and a value", p.ID)
 		}
+		if p.AdminClaim != nil {
+			adminClaims++
+		}
+		if p.QuotaClaim != "" {
+			quotaClaims++
+		}
 		if p.SessionDays < 0 {
 			return fmt.Errorf("auth.oidc.providers[%s]: session_days must be a number of days", p.ID)
 		}
@@ -282,6 +289,10 @@ func (c *Config) validate() error {
 				return fmt.Errorf("auth.oidc.providers[%s]: prompt may hold login, consent and select_account, not %q", p.ID, value)
 			}
 		}
+	}
+	// an account linked to two of them would get the role or quota of whichever it signed in through last
+	if adminClaims > 1 || quotaClaims > 1 {
+		return errors.New("auth.oidc.providers: only one provider may set admin_claim, and only one quota_claim")
 	}
 	if !c.Auth.Local.Enabled && len(c.Auth.OIDC.Providers) == 0 {
 		return errors.New("nobody could sign in: enable auth.local or auth.oidc with at least one provider")

@@ -130,7 +130,9 @@ administrator, and everyone else who signs in through that provider a user. `quo
 person's quota in megabytes, as a number or a numeric string, 0 for no limit; without the claim, or with a value
 that is no number, the account gets the server's `QUOTA_MB`. Both apply at every sign-in through the provider and
 replace what `user admin` and `user quota` set: with them, the provider decides. Without them, a sign-in leaves the
-role and the quota as they are. Like an allow list, a change at the provider counts from the next sign-in.
+role and the quota as they are. Like an allow list, a change at the provider counts from the next sign-in. Only one
+provider may set `admin_claim` and only one `quota_claim`, so an account linked to several providers gets them from
+one place.
 
 #### Notes on providers
 

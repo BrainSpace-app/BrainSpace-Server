@@ -58,7 +58,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request, user *store.User) {
 		s.failStore(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"name": user.Name, "email": user.Email, "role": user.Role, "usedBytes": used, "quotaBytes": s.quotaOf(user)})
+	writeJSON(w, http.StatusOK, map[string]any{"name": user.Name, "email": user.Email, "role": user.Role, "usedBytes": used, "quotaBytes": s.quotaOf(user.Quota)})
 }
 
 // --- the user's keys ---
@@ -146,31 +146,22 @@ func (s *Server) writable(w http.ResponseWriter, r *http.Request, user *store.Us
 	return doc
 }
 
-// quotaOf is what the account's documents may hold in bytes, 0 for no limit.
-func (s *Server) quotaOf(user *store.User) int64 {
-	if user.Quota != nil {
-		return *user.Quota
+// quotaOf is what an account with its own quota (or nil) may hold in bytes, 0 for no limit.
+func (s *Server) quotaOf(own *int64) int64 {
+	if own != nil {
+		return *own
 	}
 	return s.cfg.QuotaBytes
 }
 
 // room tells whether the document's owner may store size more bytes; it answers itself when not.
 func (s *Server) room(w http.ResponseWriter, r *http.Request, doc *store.Doc, size int64) bool {
-	owner, err := s.store.User(r.Context(), doc.OwnerID)
+	own, used, err := s.store.QuotaAndUsage(r.Context(), doc.OwnerID)
 	if err != nil {
 		s.failStore(w, err)
 		return false
 	}
-	quota := s.quotaOf(owner)
-	if quota == 0 {
-		return true
-	}
-	used, err := s.store.Usage(r.Context(), doc.OwnerID)
-	if err != nil {
-		s.failStore(w, err)
-		return false
-	}
-	if used+size > quota {
+	if quota := s.quotaOf(own); quota != 0 && used+size > quota {
 		fail(w, http.StatusInsufficientStorage, "the storage of this document's owner is full")
 		return false
 	}

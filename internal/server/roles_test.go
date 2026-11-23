@@ -105,8 +105,14 @@ func TestClaimsSetRoleAndQuota(t *testing.T) {
 			if grace, _ = signIn(map[string]any{"groups": []string{"staff"}}); grace.Role != store.RoleUser || grace.Quota != nil {
 				t.Fatalf("grace without the claims: %+v", grace)
 			}
-			if grace, _ = signIn(map[string]any{"quota_mb": "plenty"}); grace.Quota != nil {
-				t.Fatalf("grace with a quota that is no number: %+v", grace)
+			for _, bad := range []any{"plenty", "NaN", "Inf", "-1", -1.0, true} {
+				if grace, _ = signIn(map[string]any{"quota_mb": bad}); grace.Quota != nil {
+					t.Fatalf("grace with the quota %v: %+v", bad, grace)
+				}
+			}
+			// a tiny quota stays a limit; 0 bytes would be none
+			if grace, _ = signIn(map[string]any{"quota_mb": "0.0000001"}); grace.Quota == nil || *grace.Quota != 1 {
+				t.Fatalf("grace with a tiny quota: %+v", grace)
 			}
 		})
 	}

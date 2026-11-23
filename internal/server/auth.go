@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"math"
 	"net/http"
 	"net/mail"
 	"net/url"
@@ -883,10 +884,11 @@ func quotaClaim(claim any) *int64 {
 	default:
 		return nil
 	}
-	if mb < 0 || mb > 1<<40 {
+	if !(mb >= 0 && mb <= 1<<40) {
 		return nil
 	}
-	bytes := int64(mb * (1 << 20))
+	// rounded up, since 0 bytes would mean no limit
+	bytes := int64(math.Ceil(mb * (1 << 20)))
 	return &bytes
 }
 
