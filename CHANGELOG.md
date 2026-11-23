@@ -24,6 +24,8 @@
   a provider) is taken from an account that has it unconfirmed. Open registration without mail logs a warning.
 - `user delete` deletes an account with its decks and images, never one that shares decks with others. It asks for the
   name again first.
+- Sign-ins, wrong passwords, refused sign-ins, new accounts, confirmed addresses, passwords set through a mail, and the
+  start, role changes and end of sharing are logged.
 
 ## 0.1.0 (2026-11-21)
 

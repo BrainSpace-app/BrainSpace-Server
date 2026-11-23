@@ -1237,8 +1237,9 @@ func (s *Store) Members(ctx context.Context, doc *Doc) ([]Member, error) {
 
 // Share makes a user a member with a role and gives them their copies of the document's keys. ErrConflict when the
 // user has a document of that id already, e.g. their own copy of the same deck.
-func (s *Store) Share(ctx context.Context, doc *Doc, userID int64, role string, keys []DocKey) error {
-	return s.tx(ctx, func(tx *sql.Tx) error {
+func (s *Store) Share(ctx context.Context, doc *Doc, userID int64, role string, keys []DocKey) (added bool, err error) {
+	err = s.tx(ctx, func(tx *sql.Tx) error {
+		added = false
 		var other int64
 		err := s.row(ctx, tx, `SELECT doc_pk FROM doc_members WHERE user_id = ? AND doc_id = ?`, userID, doc.ID).Scan(&other)
 		switch {
@@ -1246,6 +1247,7 @@ func (s *Store) Share(ctx context.Context, doc *Doc, userID int64, role string, 
 			if _, err := s.exec(ctx, tx, `INSERT INTO doc_members (doc_pk, user_id, doc_id, role) VALUES (?, ?, ?, ?)`, doc.PK, userID, doc.ID, role); err != nil {
 				return err
 			}
+			added = true
 		case err != nil:
 			return err
 		case other != doc.PK:
@@ -1263,6 +1265,7 @@ func (s *Store) Share(ctx context.Context, doc *Doc, userID int64, role string, 
 		}
 		return nil
 	})
+	return added, err
 }
 
 // Unshare removes a member (never the owner) and their copies of the keys.

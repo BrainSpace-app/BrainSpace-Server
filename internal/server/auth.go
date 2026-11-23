@@ -358,12 +358,13 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 }
 
 // finish sends the window back to the app with a code for the user who signed in.
-func (s *Server) finish(w http.ResponseWriter, r *http.Request, request *store.AuthRequest, user *store.User) {
+func (s *Server) finish(w http.ResponseWriter, r *http.Request, request *store.AuthRequest, user *store.User, with string) {
 	code := randomToken()
 	if err := s.store.CompleteAuthRequest(r.Context(), request.ID, user.ID, hashToken(code), codeTTL); err != nil {
 		s.expired(w)
 		return
 	}
+	s.log.Info("signed in", "user", user.Name, "with", with, "address", s.clientIP(r))
 	back, _ := url.Parse(request.RedirectURI)
 	query := back.Query()
 	query.Set("code", code)
@@ -371,6 +372,14 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, request *store.A
 	back.RawQuery = query.Encode()
 	http.SetCookie(w, &http.Cookie{Name: authCookie, Path: "/", MaxAge: -1})
 	http.Redirect(w, r, back.String(), http.StatusSeeOther)
+}
+
+// loggedLogin keeps what was typed as the name short: people sometimes type their password there.
+func loggedLogin(login string) string {
+	if runes := []rune(login); len(runes) > 64 {
+		return string(runes[:64]) + "…"
+	}
+	return login
 }
 
 // formRequest finds the sign-in a form belongs to: the one of this window (cookie), named by the form too, so
@@ -403,6 +412,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	client := s.clientIP(r)
 	if wait := s.failures.wait(name, client); wait > 0 {
+		s.log.Warn("sign-in refused after wrong passwords", "login", loggedLogin(name), "address", client, "wait", wait.Round(time.Second))
 		again(http.StatusTooManyRequests, fmt.Sprintf("Too many wrong passwords. Try again in %d seconds.", int(wait.Seconds())+1))
 		return
 	}
@@ -414,6 +424,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	if !CheckPassword(hash, r.PostFormValue("password")) || err != nil || user.Disabled || user.PasswordHash == "" {
 		s.failures.add(name, client)
+		s.log.Warn("sign-in failed", "login", loggedLogin(name), "address", client)
 		again(http.StatusUnauthorized, "Wrong email, user name or password.")
 		return
 	}
@@ -424,7 +435,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 			Info: "Confirm your email address first: open the link we sent to " + user.Email + "."})
 		return
 	}
-	s.finish(w, r, request, user)
+	s.finish(w, r, request, user, "password")
 }
 
 // loginPage shows the sign-in page again for the sign-in in progress, e.g. coming back from the account form.
@@ -543,9 +554,10 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		s.failStore(w, err)
 		return
 	}
+	s.log.Info("account created", "user", user.Name, "address", s.clientIP(r))
 	if s.mail == nil {
 		// a server that cannot send mail takes the address as given
-		s.finish(w, r, request, user)
+		s.finish(w, r, request, user, "password")
 		return
 	}
 	// the account may have replaced an unconfirmed one that was mailed a moment ago: the new one gets its link too
@@ -590,10 +602,12 @@ func (s *Server) resendVerification(w http.ResponseWriter, r *http.Request) {
 
 // verify is the link from the confirmation mail. It is usually opened in the browser, not in the app's window.
 func (s *Server) verify(w http.ResponseWriter, r *http.Request) {
-	if _, err := s.store.ConfirmEmail(r.Context(), hashToken(r.URL.Query().Get("token"))); err != nil {
+	user, err := s.store.ConfirmEmail(r.Context(), hashToken(r.URL.Query().Get("token")))
+	if err != nil {
 		s.messageBack(w, r, http.StatusBadRequest, "This link no longer works", "It was used already or is too old. Sign in from BrainSpace; if your address still needs confirming, you can have a new link sent there.")
 		return
 	}
+	s.log.Info("email address confirmed", "user", user.Name)
 	s.messageBack(w, r, http.StatusOK, "Your email address is confirmed", "Go back to BrainSpace and sign in.")
 }
 
@@ -656,7 +670,7 @@ func (s *Server) reset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.failures.forget(user.Name, user.Email)
-
+	s.log.Info("password set through the mailed link; signed out everywhere", "user", user.Name, "address", s.clientIP(r))
 	s.messageBack(w, r, http.StatusOK, "Your password is changed", "Your devices were signed out. Go back to BrainSpace and sign in with the new password. Your sync password is still the same.")
 }
 
@@ -835,6 +849,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	user, err := s.store.UserByIdentity(r.Context(), idToken.Issuer, idToken.Subject)
 	if errors.Is(err, store.ErrNotFound) {
 		if !provider.config.CreatesUsers() {
+			s.log.Warn("OIDC sign-in without an account", "provider", provider.config.ID, "subject", idToken.Subject)
 			s.message(w, http.StatusForbidden, "No account", "You have no account on this server. Ask its administrator.")
 			return
 		}
@@ -846,16 +861,20 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 			name = "user"
 		}
 		user, err = s.store.CreateIdentityUser(r.Context(), idToken.Issuer, idToken.Subject, name, claims.Email)
+		if err == nil {
+			s.log.Info("account created", "user", user.Name, "provider", provider.config.ID, "address", s.clientIP(r))
+		}
 	}
 	if err != nil {
 		s.failStore(w, err)
 		return
 	}
 	if user.Disabled {
+		s.log.Warn("OIDC sign-in to a blocked account", "user", user.Name, "provider", provider.config.ID)
 		s.message(w, http.StatusForbidden, "Account blocked", "This account is blocked. Ask the server's administrator.")
 		return
 	}
-	s.finish(w, r, request, user)
+	s.finish(w, r, request, user, provider.config.ID)
 }
 
 // allowed tells why the provider's allow list refuses someone, or is empty when it lets them in. email is their

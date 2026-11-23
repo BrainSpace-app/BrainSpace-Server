@@ -168,6 +168,13 @@ own account (`POST /api/v1/logout/all`). An event stream the lost device holds o
 An account that owns a deck shared with others is not deleted (`user delete` refuses): its decks would be deleted
 for the others too. The owner ends the sharing first.
 
+## The log
+
+The server logs sign-ins (with the way and the address), wrong passwords and the tries it refuses after them,
+refused sign-ins through a provider, new accounts (registered or made through a provider), confirmed addresses,
+passwords set through a mail, and the start, role changes and end of sharing. What `brainspace-sync` changes from the
+command line is not in the server's log.
+
 ## Backup
 
 Back up the volume `data` (the database file `brainspace-sync.db` and the folder `media/`), and with Postgres the
