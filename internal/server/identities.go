@@ -82,13 +82,13 @@ func (s *Server) listIdentities(w http.ResponseWriter, r *http.Request, user *st
 }
 
 // newLink answers with a link for a link request of the account.
-func (s *Server) newLink(w http.ResponseWriter, r *http.Request, user *store.User, purpose, provider string) {
+func (s *Server) newLink(w http.ResponseWriter, r *http.Request, user *store.User, purpose, provider string, status int) {
 	ticket := randomToken()
 	if err := s.store.CreateLinkRequest(r.Context(), hashToken(ticket), user.ID, purpose, provider, linkTTL); err != nil {
 		s.failStore(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]string{"url": s.cfg.PublicURL + "/link?ticket=" + ticket})
+	writeJSON(w, status, map[string]string{"url": s.cfg.PublicURL + "/link?ticket=" + ticket})
 }
 
 func (s *Server) startLink(w http.ResponseWriter, r *http.Request, user *store.User) {
@@ -97,7 +97,7 @@ func (s *Server) startLink(w http.ResponseWriter, r *http.Request, user *store.U
 		fail(w, http.StatusNotFound, "there is no such provider")
 		return
 	}
-	s.newLink(w, r, user, store.LinkIdentity, provider.config.ID)
+	s.newLink(w, r, user, store.LinkIdentity, provider.config.ID, http.StatusCreated)
 }
 
 func (s *Server) startPasswordLink(w http.ResponseWriter, r *http.Request, user *store.User) {
@@ -107,37 +107,68 @@ func (s *Server) startPasswordLink(w http.ResponseWriter, r *http.Request, user 
 	case user.PasswordHash != "":
 		fail(w, http.StatusConflict, "the account has a password: change it with PUT /api/v1/account/password")
 	default:
-		s.newLink(w, r, user, store.LinkPassword, "")
+		s.newLink(w, r, user, store.LinkPassword, "", http.StatusCreated)
 	}
 }
 
-func (s *Server) unlink(w http.ResponseWriter, r *http.Request, user *store.User) {
-	identities, err := s.store.Identities(r.Context(), user.ID)
+func (s *Server) canSignIn(left []store.Identity, password bool) bool {
+	return (password && s.cfg.Auth.Local.Enabled) || len(s.signInProviders(left)) > 0
+}
+
+// identityOf finds the account's identity with the id the API shows for it.
+func (s *Server) identityOf(ctx context.Context, userID int64, id string) (*store.Identity, []store.Identity, error) {
+	identities, err := s.store.Identities(ctx, userID)
+	if err != nil {
+		return nil, nil, err
+	}
+	for i := range identities {
+		if identityID(identities[i]) == id {
+			left := slices.Delete(slices.Clone(identities), i, i+1)
+			return &identities[i], left, nil
+		}
+	}
+	return nil, nil, store.ErrNotFound
+}
+
+// startUnlink answers with a link: a token taken from a device must not be enough to take a way to sign in away.
+func (s *Server) startUnlink(w http.ResponseWriter, r *http.Request, user *store.User) {
+	_, left, err := s.identityOf(r.Context(), user.ID, r.PathValue("id"))
 	if err != nil {
 		s.failStore(w, err)
 		return
 	}
-	canSignIn := func(left []store.Identity, password bool) bool {
-		return (password && s.cfg.Auth.Local.Enabled) || len(s.signInProviders(left)) > 0
-	}
-	for _, i := range identities {
-		if identityID(i) != r.PathValue("id") {
-			continue
-		}
-		err := s.store.UnlinkIdentity(r.Context(), user.ID, i.Issuer, i.Subject, canSignIn)
-		if errors.Is(err, store.ErrLastSignIn) {
-			fail(w, http.StatusConflict, "this is the account's last way to sign in: add a password or link another provider first")
-			return
-		}
-		if err != nil {
-			s.failStore(w, err)
-			return
-		}
-		s.log.Info("identity unlinked", "user", user.Name, "issuer", i.Issuer)
-		w.WriteHeader(http.StatusNoContent)
+	if !s.canSignIn(left, user.PasswordHash != "") {
+		fail(w, http.StatusConflict, lastSignIn)
 		return
 	}
-	fail(w, http.StatusNotFound, "not found")
+	s.newLink(w, r, user, store.LinkUnlink, r.PathValue("id"), http.StatusAccepted)
+}
+
+const lastSignIn = "this is the account's last way to sign in: add a password or link another provider first"
+
+// unlink removes the identity of a link request whose window has shown to be the account's owner.
+func (s *Server) unlink(w http.ResponseWriter, r *http.Request, request *store.AuthRequest) {
+	s.endLink(w, r, request)
+	user, err := s.store.User(r.Context(), request.LinkUserID)
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	identity, _, err := s.identityOf(r.Context(), user.ID, request.LinkProvider)
+	if err == nil {
+		err = s.store.UnlinkIdentity(r.Context(), user.ID, identity.Issuer, identity.Subject, s.canSignIn)
+	}
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		s.message(w, http.StatusNotFound, "Unlinked already", "This account does not sign in to "+user.Name+" any more. Go back to the app.")
+	case errors.Is(err, store.ErrLastSignIn):
+		s.message(w, http.StatusConflict, "Not possible", "This is the last way to sign in to "+user.Name+". Add a password or link another account first.")
+	case err != nil:
+		s.failStore(w, err)
+	default:
+		s.log.Info("identity unlinked", "user", user.Name, "issuer", identity.Issuer)
+		s.message(w, http.StatusOK, "Unlinked", "It no longer signs in to "+user.Name+". Go back to the app.")
+	}
 }
 
 // link is the page the app opens: it takes the ticket and asks the window to show that it is the account's owner.
@@ -165,7 +196,10 @@ func (s *Server) proofPage(w http.ResponseWriter, r *http.Request, request *stor
 		return
 	}
 	data.Message = "To set a password for " + user.Name + ", first sign in to it here."
-	if request.LinkPurpose == store.LinkIdentity {
+	switch request.LinkPurpose {
+	case store.LinkUnlink:
+		data.Message = "To unlink an account from " + user.Name + ", first sign in to " + user.Name + " here."
+	case store.LinkIdentity:
 		data.Message = "To link a " + s.oidc[request.LinkProvider].config.Name + " account to " + user.Name + ", first sign in to " + user.Name + " here."
 	}
 	s.page(w, status, "linkProve", data)
@@ -240,6 +274,10 @@ func (s *Server) proven(w http.ResponseWriter, r *http.Request, request *store.A
 		return
 	} else if err != nil {
 		s.failStore(w, err)
+		return
+	}
+	if request.LinkPurpose == store.LinkUnlink {
+		s.unlink(w, r, request)
 		return
 	}
 	if request.LinkPurpose == store.LinkIdentity {

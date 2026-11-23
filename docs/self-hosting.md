@@ -135,10 +135,12 @@ provider already linked to it, since a link can be sent to anyone. Then the pers
 that identity signs in to the account from then on. A person with a password account who later uses the company's
 provider links it this way instead of getting a second, empty account. The server never links by email address.
 
-An identity signs in to one account only. The last way to sign in cannot be unlinked; a password counts only while
-`auth.local` is enabled, and an identity only while its provider is configured. An account made through a provider
-gets a first password the same way, through a link (`POST /api/v1/account/password/link`), so a token taken from a
-device cannot add one. Changing a password needs the current one and signs the other devices out. A password lets
+An identity signs in to one account only. Unlinking one goes through a link and the same proof in a browser window
+(`DELETE /api/v1/account/identities/<id>` answers with the link), so a token taken from a device cannot take a way
+to sign in away; sign-ins made through it before stay. The last way to sign in cannot be unlinked; a password
+counts only while `auth.local` is enabled, and an identity only while its provider is configured. An account made
+through a provider gets a first password the same way, through a link (`POST /api/v1/account/password/link`), so a
+token taken from a device cannot add one. Changing a password needs the current one and signs the other devices out. A password lets
 the account sign in without its provider, so `session_days` and the provider's decisions no longer bind it; switch
 `auth.local` off where only the provider should decide.
 

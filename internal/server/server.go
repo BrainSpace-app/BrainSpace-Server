@@ -100,7 +100,7 @@ func (s *Server) Handler() http.Handler {
 	// each one stores a link request, so they count toward the sign-in routes' limit
 	mux.HandleFunc("POST /api/v1/account/identities/{provider}", s.limited(s.authenticated(s.startLink)))
 	mux.HandleFunc("POST /api/v1/account/password/link", s.limited(s.authenticated(s.startPasswordLink)))
-	api("DELETE /api/v1/account/identities/{id}", s.unlink)
+	mux.HandleFunc("DELETE /api/v1/account/identities/{id}", s.limited(s.authenticated(s.startUnlink)))
 	api("PUT /api/v1/account/password", s.setPassword)
 	api("GET /api/v1/keys", s.getKeys)
 	api("PUT /api/v1/keys", s.putKeys)
