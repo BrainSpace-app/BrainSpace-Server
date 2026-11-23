@@ -292,3 +292,34 @@ func TestDeletesDuringASnapshotKeepTheUsage(t *testing.T) {
 		})
 	}
 }
+
+func TestParallelUploadsOfOneImageKeepIt(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			f.addUser("ada", "password of ada")
+			ada := f.signIn("ada", "password of ada")
+			for range 3 {
+				ada.expect(200, "POST", "/docs/"+deck+"/updates", bytes.Repeat([]byte("x"), 1<<20))
+			}
+			ada.expect(200, "POST", "/docs/"+deck+"/updates", bytes.Repeat([]byte("x"), 3<<18))
+			image := fmt.Sprintf("/docs/%s/media/%064x", deck, 1)
+			var wg sync.WaitGroup
+			statuses := make(chan int, 8)
+			for range 8 {
+				wg.Go(func() {
+					status, _, _ := ada.call("PUT", image, bytes.Repeat([]byte("y"), 200<<10))
+					statuses <- status
+				})
+			}
+			wg.Wait()
+			close(statuses)
+			for status := range statuses {
+				if status != 204 {
+					t.Errorf("an upload of the image: %d", status)
+				}
+			}
+			ada.expect(200, "GET", image, nil)
+		})
+	}
+}

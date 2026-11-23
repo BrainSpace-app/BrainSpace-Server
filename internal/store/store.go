@@ -796,10 +796,25 @@ func (s *Store) reserve(ctx context.Context, tx *sql.Tx, doc *Doc, size, quota i
 	if quota == 0 {
 		return nil
 	}
-	if s.postgres {
-		if _, err := s.exec(ctx, tx, `SELECT id FROM users WHERE id = ? FOR UPDATE`, doc.OwnerID); err != nil {
-			return err
-		}
+	if err := s.lockOwner(ctx, tx, doc); err != nil {
+		return err
+	}
+	return s.fits(ctx, tx, doc, size, quota)
+}
+
+// lockOwner makes writes to one owner's documents wait for each other on Postgres. NO KEY UPDATE, so sign-ins and
+// other inserts that only refer to the owner's row do not wait.
+func (s *Store) lockOwner(ctx context.Context, tx *sql.Tx, doc *Doc) error {
+	if !s.postgres {
+		return nil
+	}
+	_, err := s.exec(ctx, tx, `SELECT id FROM users WHERE id = ? FOR NO KEY UPDATE`, doc.OwnerID)
+	return err
+}
+
+func (s *Store) fits(ctx context.Context, tx *sql.Tx, doc *Doc, size, quota int64) error {
+	if quota == 0 {
+		return nil
 	}
 	var used int64
 	if err := s.row(ctx, tx, `SELECT COALESCE(SUM(bytes), 0) FROM docs WHERE owner_id = ?`, doc.OwnerID).Scan(&used); err != nil {
@@ -940,11 +955,14 @@ func (s *Store) MediaIDs(ctx context.Context, doc *Doc) (map[string]bool, error)
 func (s *Store) AddMedia(ctx context.Context, doc *Doc, id string, size, quota int64) (bool, error) {
 	added := false
 	err := s.tx(ctx, func(tx *sql.Tx) error {
+		if err := s.lockOwner(ctx, tx, doc); err != nil {
+			return err
+		}
 		var n int
 		if err := s.row(ctx, tx, `SELECT COUNT(*) FROM media WHERE doc_pk = ? AND id = ?`, doc.PK, id).Scan(&n); err != nil || n > 0 {
 			return err
 		}
-		if err := s.reserve(ctx, tx, doc, size, quota); err != nil {
+		if err := s.fits(ctx, tx, doc, size, quota); err != nil {
 			return err
 		}
 		added = true

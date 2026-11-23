@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- The quota is checked as an upload is stored, so parallel uploads cannot overshoot it.
+- The quota is checked as an upload is stored, so parallel uploads cannot overshoot it. Parallel uploads of one
+  image keep it, also when it fills the storage.
 - A snapshot that carries `X-Seq`, the last update the app had read, is refused (409) when it would replace a later
   update.
 - A member's writes into decks of someone else are limited per owner: `MEMBER_WRITES_PER_MINUTE` (default 120) and
