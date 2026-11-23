@@ -36,6 +36,14 @@ func (s *session) link(path string) string {
 	return out.URL
 }
 
+// unlinkLink asks to unlink an identity as the app does and returns the link for the window.
+func (s *session) unlinkLink(id string) string {
+	s.f.t.Helper()
+	var out struct{ URL string }
+	_ = json.Unmarshal(s.expect(202, "DELETE", "/account/identities/"+id, nil), &out)
+	return out.URL
+}
+
 // openLink opens a link in a new window and returns the window and the page asking for the proof.
 func (f *fixture) openLink(link string) (*http.Client, string) {
 	f.t.Helper()
@@ -102,7 +110,17 @@ func TestLinkingAProviderWithThePassword(t *testing.T) {
 				t.Fatalf("linking an identity another account has: %d", status)
 			}
 
-			ada.expect(204, "DELETE", "/account/identities/"+got.Identities[0].ID, nil)
+			window, page = f.openLink(ada.unlinkLink(got.Identities[0].ID))
+			if !strings.Contains(page, "To unlink an account from ada") {
+				t.Fatalf("the proof page for unlinking:\n%s", page)
+			}
+			if len(ada.identities().Identities) != 1 {
+				t.Fatal("asking to unlink unlinked without the proof")
+			}
+			status, page, _ = post(t, window, f.server.URL+"/link/prove", url.Values{"request": {formValue(page, "request")}, "password": {"correct horse battery"}})
+			if status != 200 || !strings.Contains(page, "Unlinked") {
+				t.Fatalf("unlinking after the password: %d\n%s", status, page)
+			}
 			ada.expect(404, "DELETE", "/account/identities/"+got.Identities[0].ID, nil)
 			res, _ = f.throughProvider("idp")
 			res.Body.Close()
@@ -205,7 +223,10 @@ func TestAFirstPasswordNeedsTheWindowProof(t *testing.T) {
 			other.expect(401, "GET", "/me", nil)
 			grace.expect(200, "GET", "/me", nil)
 
-			grace.expect(204, "DELETE", "/account/identities/"+got.Identities[0].ID, nil)
+			window, _ = f.openLink(grace.unlinkLink(got.Identities[0].ID))
+			if status, page := get(t, window, f.server.URL+"/oidc/idp/start?link=1"); status != 200 || !strings.Contains(page, "Unlinked") {
+				t.Fatalf("unlinking after the proof through the provider: %d\n%s", status, page)
+			}
 			user, _ := f.store.UserByName(context.Background(), "grace")
 			if ids, _ := f.store.Identities(context.Background(), user.ID); len(ids) != 0 {
 				t.Fatalf("identities after unlinking: %+v", ids)

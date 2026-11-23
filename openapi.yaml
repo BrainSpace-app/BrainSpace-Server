@@ -188,11 +188,16 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
   /api/v1/account/identities/{id}:
     delete:
-      summary: Unlink an identity (feature `identities`)
+      summary: Ask for a link that unlinks an identity (feature `identities`)
+      description: |
+        Nothing is unlinked yet: the app opens the link in a browser window, which first shows that it is the
+        account's owner as for linking, and then the identity no longer signs in to the account. So a token taken
+        from a device cannot take a way to sign in away. The link works once, for 10 minutes. Sign-ins made through
+        the identity before stay. Counts toward RATE_LIMIT like the sign-in routes.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
-        "204": { description: Unlinked }
+        "202": { description: The link, content: { application/json: { schema: { type: object, properties: { url: { type: string } } } } } }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { description: "It is the account's last way to sign in: it has no password and no other identity." }
   /api/v1/account/password:

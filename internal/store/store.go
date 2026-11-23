@@ -639,7 +639,8 @@ type AuthRequest struct {
 	UserID    int64
 	// LinkUserID is the account a link request is for; 0 for a sign-in.
 	LinkUserID int64
-	// LinkPurpose is what the link request does: LinkIdentity (with LinkProvider) or LinkPassword.
+	// LinkPurpose is what the link request does: LinkIdentity (LinkProvider is the provider), LinkUnlink
+	// (LinkProvider is the identity's id in the API) or LinkPassword.
 	LinkPurpose, LinkProvider string
 	// LinkProven tells that the person in the window has shown to be the account's owner.
 	LinkProven bool
@@ -648,6 +649,7 @@ type AuthRequest struct {
 // What a link request does.
 const (
 	LinkIdentity = "identity"
+	LinkUnlink   = "unlink"
 	LinkPassword = "password"
 )
 
