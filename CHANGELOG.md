@@ -5,8 +5,8 @@
 - The server starts while an OpenID Connect provider cannot be reached, and tries it again later. A provider that answers but is set up wrong, such as a mistyped issuer, still stops the start.
 - Sign-ins through an OpenID Connect provider can end after its `session_days`, so the provider's decisions apply by
   then. A verified address that changed at the provider is taken over at sign-in. The server asks the provider to
-  let the person pick an account (`prompt`), passes an app's `login_hint` on (feature `login-hint`), and
-  `/api/v1/info` says which providers can be reached (feature `oidc-available`).
+  let the person pick an account (`prompt`), passes an app's `login_hint` on when it is an email address (feature
+  `login-hint`), and `/api/v1/info` says which providers can be reached (feature `oidc-available`).
 
 ## 0.1.0 (2026-11-21)
 

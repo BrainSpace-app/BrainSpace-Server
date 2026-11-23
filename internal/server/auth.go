@@ -351,7 +351,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 // loginHint is the account an app asks to sign in (an email address or a user name), when it is a plausible one.
 func loginHint(hint string) string {
 	hint = strings.TrimSpace(hint)
-	if len(hint) > 254 || !utf8.ValidString(hint) || strings.ContainsFunc(hint, unicode.IsControl) {
+	if utf8.RuneCountInString(hint) > 254 || !utf8.ValidString(hint) || strings.ContainsFunc(hint, unicode.IsControl) {
 		return ""
 	}
 	return hint
@@ -780,7 +780,7 @@ func (s *Server) oidcStart(w http.ResponseWriter, r *http.Request) {
 	if prompt := strings.Join(strings.Fields(provider.config.PromptValue()), " "); prompt != "" {
 		options = append(options, oauth2.SetAuthURLParam("prompt", prompt))
 	}
-	if request.LoginHint != "" {
+	if validEmail(request.LoginHint) {
 		options = append(options, oauth2.SetAuthURLParam("login_hint", request.LoginHint))
 	}
 	http.Redirect(w, r, provider.oauth.AuthCodeURL(request.ID, options...), http.StatusSeeOther)

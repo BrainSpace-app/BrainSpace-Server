@@ -352,3 +352,33 @@ func TestUnreachable(t *testing.T) {
 		}
 	}
 }
+
+func TestAnAccountMadeThroughAProviderGetsNoResetLink(t *testing.T) {
+	idp := newIssuer(t)
+	f := start(t, "", withProvider(idp, nil))
+	box := f.withMail()
+	res, verifier := f.throughProvider("idp")
+	f.exchange(res, verifier)
+	res.Body.Close()
+	if status, _, _ := post(t, browser(), f.server.URL+"/forgot", url.Values{"email": {"grace@example.org"}}); status != 200 {
+		t.Fatalf("forgot: %d", status)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if box.count() != 0 {
+		t.Fatal("a reset link went to an account without a password")
+	}
+}
+
+func TestAUserNameIsNotSentToTheProvider(t *testing.T) {
+	idp := newIssuer(t)
+	f := start(t, "", withProvider(idp, nil))
+	window, _, _ := f.authorizeWith(url.Values{"login_hint": {"grace"}})
+	res, err := window.Get(f.server.URL + "/oidc/idp/start")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if idp.loginHint != "" {
+		t.Fatalf("login_hint sent to the provider: %q", idp.loginHint)
+	}
+}
