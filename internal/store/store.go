@@ -679,7 +679,13 @@ func (s *Store) UseRefreshToken(ctx context.Context, hash string, grace time.Dur
 		var regranted int
 		query := `SELECT user_id, session, used_at, regranted, session_ends FROM tokens WHERE hash = ? AND kind = 'refresh' AND expires_at >= ?`
 		if s.postgres {
-			// two uses at once: the second waits and sees the first
+			// the account first, as signing out locks it, then the token: two uses at once wait for each other
+			if err := s.row(ctx, tx, `SELECT user_id FROM tokens WHERE hash = ?`, hash).Scan(&userID); err != nil {
+				return notFound(err)
+			}
+			if err := s.lockUser(ctx, tx, userID); err != nil {
+				return err
+			}
 			query += ` FOR UPDATE`
 		}
 		err := s.row(ctx, tx, query, hash, now()).Scan(&userID, &session, &usedAt, &regranted, &ends)
