@@ -143,3 +143,59 @@ func TestANewAddressEndsTheLinksToTheOldOne(t *testing.T) {
 		t.Fatalf("a blocked account's address changed: %v", err)
 	}
 }
+
+func TestDeckSizes(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, "", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ada, err := s.CreateUser(ctx, "ada", "", "hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := s.CreateUser(ctx, "bob", "", "hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deck, err := s.EnsureDoc(ctx, ada.ID, "d-11111111-2222-4333-8444-555555555555")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddUpdate(ctx, deck, make([]byte, 100), 0); err != nil {
+		t.Fatal(err)
+	}
+	progress, err := s.EnsureDoc(ctx, ada.ID, "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddUpdate(ctx, progress, make([]byte, 300), 0); err != nil {
+		t.Fatal(err)
+	}
+	// a deck of ada's shared with bob counts for ada only
+	if _, err := s.exec(ctx, s.db, `INSERT INTO doc_members (doc_pk, user_id, doc_id, role) VALUES (?, ?, ?, 'read')`, deck.PK, bob.ID, deck.ID); err != nil {
+		t.Fatal(err)
+	}
+	own, err := s.EnsureDoc(ctx, bob.ID, "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddUpdate(ctx, own, make([]byte, 9999), 0); err != nil {
+		t.Fatal(err)
+	}
+	sizes, err := s.DeckSizes(ctx, ada.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sizes) != 2 || sizes[0].ID != "user" || sizes[0].Bytes != 300 || sizes[1].ID != deck.ID || sizes[1].Bytes != 100 {
+		t.Fatalf("ada's deck sizes: %+v", sizes)
+	}
+	sizes, err = s.DeckSizes(ctx, bob.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sizes) != 1 || sizes[0].ID != "user" || sizes[0].Bytes != 9999 {
+		t.Fatalf("bob's deck sizes: %+v", sizes)
+	}
+}
