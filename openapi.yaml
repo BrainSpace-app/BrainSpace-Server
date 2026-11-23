@@ -171,7 +171,7 @@ paths:
                     id: { type: string }
                     name: { type: string, description: "The device_name the app sent, or empty." }
                     createdAt: { type: [string, "null"], format: date-time, description: null for a sign-in from before the server noted it. }
-                    lastUsedAt: { type: [string, "null"], format: date-time, description: Noted at most every 5 minutes. }
+                    lastUsedAt: { type: [string, "null"], format: date-time, description: Noted at most every 5 minutes, so up to 5 minutes old. }
                     endsAt: { type: string, format: date-time, description: When the sign-in ends however often it is renewed. }
                     current: { type: boolean, description: The sign-in this request comes from. }
   /api/v1/sessions/{id}:

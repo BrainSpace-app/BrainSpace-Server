@@ -278,6 +278,7 @@ CREATE TABLE sessions (
   created_at   BIGINT NOT NULL,
   last_used_at BIGINT NOT NULL
 );
+CREATE INDEX sessions_user ON sessions (user_id);
 `}
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -804,9 +805,9 @@ func (s *Store) DeleteSessionOf(ctx context.Context, userID int64, session strin
 	})
 }
 
-// TouchSession notes that the sign-in was used now, at most once every few minutes.
+// TouchSession notes that the sign-in was used now.
 func (s *Store) TouchSession(ctx context.Context, session string) error {
-	_, err := s.exec(ctx, s.db, `UPDATE sessions SET last_used_at = ? WHERE id = ? AND last_used_at < ?`, now(), session, time.Now().Add(-5*time.Minute).UnixMilli())
+	_, err := s.exec(ctx, s.db, `UPDATE sessions SET last_used_at = ? WHERE id = ?`, now(), session)
 	return err
 }
 
