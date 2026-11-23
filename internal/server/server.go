@@ -485,6 +485,9 @@ func (h *hub) listen(userID int64) (chan event, func()) {
 	return ch, func() {
 		h.mu.Lock()
 		delete(h.listeners[userID], ch)
+		if len(h.listeners[userID]) == 0 {
+			delete(h.listeners, userID)
+		}
 		h.mu.Unlock()
 	}
 }
