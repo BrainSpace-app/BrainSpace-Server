@@ -181,7 +181,7 @@ paths:
         from `/api/v1/events/ticket` in the query and no header, as `EventSource` does. A client that can stream a
         response body (`fetch` with `response.body.getReader()`) needs no ticket: it sends the header and reads the
         stream itself. A ticket counts for the sign-in it was issued to, not for the access token: it works while that
-        sign-in lasts, also when the access token expires in between. The stream ends within half a minute after its
+        sign-in lasts, also when the access token expires in between. The stream ends within a minute after its
         sign-in ends (signing out, a blocked account); a page of another origin needs it in the server's
         `CORS_ORIGINS`.
       security:

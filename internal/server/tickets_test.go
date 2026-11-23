@@ -193,13 +193,16 @@ func TestCORS(t *testing.T) {
 		!strings.Contains(res.Header.Get("Access-Control-Allow-Headers"), "Authorization") || res.Header.Get("Access-Control-Allow-Credentials") != "" {
 		t.Fatalf("preflight of an allowed origin: %d %v", res.StatusCode, res.Header)
 	}
-	for _, other := range []struct{ origin, path string }{{"https://evil.example", "/api/v1/events/ticket"}, {"capacitor://localhost", "/token"}} {
+	if res := preflight("capacitor://localhost", "/token"); res.Header.Get("Access-Control-Allow-Origin") != "capacitor://localhost" {
+		t.Fatalf("preflight of /token: %v", res.Header)
+	}
+	for _, other := range []struct{ origin, path string }{{"https://evil.example", "/api/v1/events/ticket"}, {"capacitor://localhost", "/login"}} {
 		if res := preflight(other.origin, other.path); res.Header.Get("Access-Control-Allow-Origin") != "" {
 			t.Fatalf("preflight of %s to %s: %v", other.origin, other.path, res.Header)
 		}
 	}
 	_, _, headers := ada.call("GET", "/me", nil, "Origin", "capacitor://localhost")
-	if headers.Get("Access-Control-Allow-Origin") != "capacitor://localhost" || !strings.Contains(headers.Get("Vary"), "Origin") {
+	if headers.Get("Access-Control-Allow-Origin") != "capacitor://localhost" || !strings.Contains(headers.Get("Vary"), "Origin") || !strings.Contains(headers.Get("Access-Control-Expose-Headers"), "X-More") {
 		t.Fatalf("an API answer to an allowed origin: %v", headers)
 	}
 }

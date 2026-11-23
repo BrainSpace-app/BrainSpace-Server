@@ -146,10 +146,16 @@ func origins(list string) ([]string, error) {
 	var out []string
 	for _, item := range strings.FieldsFunc(list, func(r rune) bool { return r == ',' || r == ' ' }) {
 		u, err := url.Parse(item)
-		if err != nil || u.Scheme == "" || u.Host == "" || strings.TrimSuffix(u.Path, "/") != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		if err != nil || u.Scheme == "" || u.Host == "" || strings.Contains(u.Host, "*") || strings.TrimSuffix(u.Path, "/") != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
 			return nil, fmt.Errorf("CORS_ORIGINS: %q is no origin like https://app.example.org", item)
 		}
-		out = append(out, strings.ToLower(u.Scheme+"://"+u.Host))
+		scheme, host := strings.ToLower(u.Scheme), strings.ToLower(u.Host)
+		if scheme == "https" {
+			host = strings.TrimSuffix(host, ":443")
+		} else if scheme == "http" {
+			host = strings.TrimSuffix(host, ":80")
+		}
+		out = append(out, scheme+"://"+host)
 	}
 	return out, nil
 }

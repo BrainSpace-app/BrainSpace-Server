@@ -121,7 +121,7 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
-		if origin == "" || !strings.HasPrefix(r.URL.Path, "/api/v1/") {
+		if origin == "" || !(strings.HasPrefix(r.URL.Path, "/api/v1/") || r.URL.Path == "/token") {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -134,11 +134,12 @@ func (s *Server) cors(next http.Handler) http.Handler {
 		h.Set("Access-Control-Allow-Origin", origin)
 		if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
 			h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE")
-			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, If-Match")
 			h.Set("Access-Control-Max-Age", "600")
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+		h.Set("Access-Control-Expose-Headers", "ETag, Retry-After, X-More, X-Role, X-Update-Count")
 		next.ServeHTTP(w, r)
 	})
 }
@@ -287,6 +288,8 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, user *store.User
 	flusher.Flush()
 	ping := time.NewTicker(s.pingEvery)
 	defer ping.Stop()
+	// a refresh stores the new tokens just after it uses the old one, so a single check can find nothing
+	missed := 0
 	for {
 		select {
 		case <-r.Context().Done():
@@ -295,7 +298,11 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, user *store.User
 			_, _ = io.WriteString(w, "event: doc\ndata: "+doc+"\n\n")
 		case <-ping.C:
 			if _, err := s.store.SessionUser(r.Context(), session); errors.Is(err, store.ErrNotFound) {
-				return
+				if missed++; missed == 2 {
+					return
+				}
+			} else {
+				missed = 0
 			}
 			_, _ = io.WriteString(w, ": ping\n\n")
 		}

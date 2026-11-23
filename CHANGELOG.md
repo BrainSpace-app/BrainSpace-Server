@@ -4,8 +4,8 @@
 
 - The event stream opens with a one-time ticket from `POST /api/v1/events/ticket` instead of the Authorization
   header, so `EventSource` in a browser or a web view can use it (feature `events-ticket`).
-- `CORS_ORIGINS` lets web pages of the listed origins call the API.
-- An open event stream ends within half a minute after its sign-in ends, by signing out or a blocked account.
+- `CORS_ORIGINS` lets web pages of the listed origins call `/token` and the API.
+- An open event stream ends within a minute after its sign-in ends, by signing out or a blocked account.
 
 ## 0.1.0 (2026-11-21)
 
