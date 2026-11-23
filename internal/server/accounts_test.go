@@ -4,13 +4,17 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrainSpace-app/BrainSpace-Server/internal/config"
 	"github.com/BrainSpace-app/BrainSpace-Server/internal/store"
+	"github.com/coreos/go-oidc/v3/oidc"
 )
 
 // throughProvider starts a sign-in at the provider in a new window; it returns where the server sent the window
@@ -44,6 +48,9 @@ func TestEmailAddressesAreUnique(t *testing.T) {
 			ctx := context.Background()
 			ada, err := f.store.CreateUser(ctx, "ada", "Ada@Example.org", HashPassword("correct horse battery"))
 			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.store.SetEmail(ctx, ada.ID, "ada@example.org", true); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := f.store.CreateUser(ctx, "other", "ada@example.org", HashPassword("another password")); !errors.Is(err, store.ErrEmailTaken) {
@@ -162,6 +169,148 @@ func TestProviderAllowLists(t *testing.T) {
 	}
 }
 
+func TestAProviderThatIsDownDoesNotStopTheServer(t *testing.T) {
+	idp := newIssuer(t)
+	idp.down.Store(true)
+	f := start(t, "", withProvider(idp, nil))
+	f.addUser("ada", "correct horse battery")
+	f.signIn("ada", "correct horse battery").expect(200, "GET", "/me", nil)
+
+	res, _ := f.throughProvider("idp")
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(body), "cannot be reached") {
+		t.Fatalf("signing in through a provider that is down: %d", res.StatusCode)
+	}
+
+	idp.down.Store(false)
+	res, _ = f.throughProvider("idp")
+	res.Body.Close()
+	if res.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("asked again within oidcRetry: %d", res.StatusCode)
+	}
+	provider := f.srv.oidc["idp"]
+	provider.mu.Lock()
+	provider.retry = 0
+	provider.mu.Unlock()
+	res, verifier := f.throughProvider("idp")
+	defer res.Body.Close()
+	if !strings.Contains(string(f.exchange(res, verifier).expect(200, "GET", "/me", nil)), `"name":"grace"`) {
+		t.Fatal("not signed in through the provider once it is back")
+	}
+}
+
+func TestAProviderThatIsSetUpWrongStopsTheStart(t *testing.T) {
+	idp := newIssuer(t)
+	cfg := &config.Config{DataDir: t.TempDir(), PublicURL: "http://localhost"}
+	withProvider(idp, func(p *config.OIDCProvider) { p.Issuer = idp.server.URL + "/realms/typo" })(cfg)
+	st, err := store.Open(context.Background(), "", cfg.DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := New(context.Background(), cfg, st, slog.New(slog.NewTextHandler(io.Discard, nil))); err == nil {
+		t.Fatal("the server started with an issuer that does not exist")
+	}
+}
+
+func TestUnreachable(t *testing.T) {
+	for err, want := range map[error]bool{
+		&url.Error{Op: "Get", URL: "https://idp", Err: errors.New("connection refused")}: true,
+		context.DeadlineExceeded:                                  true,
+		errors.New("503 Service Unavailable: down"):               true,
+		errors.New("404 Not Found: no such realm"):                false,
+		&oidc.IssuerMismatchError{Provided: "a", Discovered: "b"}: false,
+	} {
+		if got := unreachable(err); got != want {
+			t.Errorf("unreachable(%v) = %v", err, got)
+		}
+	}
+}
+
+// register fills in the form to create an account in a new window and returns the status and the page.
+func (f *fixture) register(name, email, password string) (int, string) {
+	f.t.Helper()
+	window, page, _ := f.authorize()
+	status, body, _ := post(f.t, window, f.server.URL+"/register", url.Values{"request": {formValue(page, "request")}, "username": {name},
+		"email": {email}, "password": {password}, "repeat": {password}})
+	return status, body
+}
+
+func TestUnconfirmedAccountsDoNotHoldAnAddress(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, func(c *config.Config) { c.Auth.Local.Registration = true })
+			box := f.withMail()
+			ctx := context.Background()
+
+			// someone registers with Ada's address; Ada can still register with it, and her link confirms her account
+			if status, _ := f.register("mallory", "ada@example.org", "mallory's password"); status != 200 {
+				t.Fatalf("registering with someone else's address: %d", status)
+			}
+			_, mallorys := box.next(t, 0)
+			// a registration that fails replaces nobody
+			if _, err := f.store.CreateConfirmedUser(ctx, "bob", "bob@example.org", HashPassword("bob's password")); err != nil {
+				t.Fatal(err)
+			}
+			if status, _ := f.register("bob", "ada@example.org", "correct horse battery"); status != 409 {
+				t.Fatalf("registering with a taken name: %d", status)
+			}
+			if _, err := f.store.UserByName(ctx, "mallory"); err != nil {
+				t.Fatalf("the unconfirmed account after a failed registration: %v", err)
+			}
+			if status, page := f.register("ada", "ada@example.org", "correct horse battery"); status != 200 || !strings.Contains(page, "Check your mail") {
+				t.Fatalf("registering with an address an unconfirmed account has: %d", status)
+			}
+			if _, err := f.store.UserByName(ctx, "mallory"); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("the unconfirmed account that had the address: %v", err)
+			}
+			_, adas := box.next(t, 1)
+			if status, _ := get(t, browser(), mallorys); status != 400 {
+				t.Fatalf("the link of the replaced account: %d", status)
+			}
+			if status, _ := get(t, browser(), adas); status != 200 {
+				t.Fatalf("Ada's link: %d", status)
+			}
+			f.signIn("ada@example.org", "correct horse battery").expect(200, "GET", "/me", nil)
+
+			// a confirmed account is never replaced
+			if status, _ := f.register("mallory", "ada@example.org", "mallory's password"); status != 200 {
+				t.Fatalf("registering with a confirmed address: %d", status)
+			}
+			if _, err := f.store.UserByName(ctx, "mallory"); err == nil {
+				t.Fatal("an account was made for a confirmed address")
+			}
+
+			// an account that was never confirmed gives its name back once its link is too old
+			if status, _ := f.register("squatter", "squat@example.org", "squatter's password"); status != 200 {
+				t.Fatalf("registering: %d", status)
+			}
+			if status, _ := f.register("squatter", "owner@example.org", "the owner's password"); status != 409 {
+				t.Fatalf("registering with a name an unconfirmed account has: %d", status)
+			}
+			if _, err := f.store.Exec(ctx, "UPDATE users SET created_at = ? WHERE name = 'squatter'", time.Now().Add(-49*time.Hour).UnixMilli()); err != nil {
+				t.Fatal(err)
+			}
+			// a link that still works, such as one asked for again, keeps the account
+			f.srv.swept = recent{}
+			if status, _ := f.register("squatter", "owner@example.org", "the owner's password"); status != 409 {
+				t.Fatalf("registering with the name of an old account whose link still works: %d", status)
+			}
+			if _, err := f.store.Exec(ctx, "UPDATE mail_tokens SET expires_at = ? WHERE user_id = (SELECT id FROM users WHERE name = 'squatter')", time.Now().Add(-time.Hour).UnixMilli()); err != nil {
+				t.Fatal(err)
+			}
+			f.srv.swept = recent{}
+			if status, _ := f.register("squatter", "owner@example.org", "the owner's password"); status != 200 {
+				t.Fatalf("registering with the name of an old unconfirmed account: %d", status)
+			}
+			if found, err := f.store.UserByName(ctx, "squatter"); err != nil || found.Email != "owner@example.org" {
+				t.Fatalf("the name's account: %+v %v", found, err)
+			}
+		})
+	}
+}
+
 func TestDeletingAnAccountKeepsWhatOthersHave(t *testing.T) {
 	for name, database := range databases(t) {
 		t.Run(name, func(t *testing.T) {
@@ -212,5 +361,51 @@ func TestDeletingAnAccountKeepsWhatOthersHave(t *testing.T) {
 				t.Fatalf("bob's own document: %v", got)
 			}
 		})
+	}
+}
+
+func TestAConfirmedAddressReplacesAnUnconfirmedOne(t *testing.T) {
+	idp := newIssuer(t)
+	f := start(t, "", func(c *config.Config) {
+		withProvider(idp, nil)(c)
+		c.Auth.Local.Registration = true
+	})
+	ctx := context.Background()
+	// without mail an address is taken as given, unconfirmed
+	if status, _ := f.register("mallory", "grace@example.org", "mallory's password"); status != 303 {
+		t.Fatalf("registering without mail: %d", status)
+	}
+	// the provider has checked the address: Grace gets it
+	res, verifier := f.throughProvider("idp")
+	f.exchange(res, verifier)
+	res.Body.Close()
+	grace, err := f.store.UserByName(ctx, "grace")
+	if err != nil || grace.Email != "grace@example.org" {
+		t.Fatalf("grace: %+v %v", grace, err)
+	}
+	mallory, err := f.store.UserByName(ctx, "mallory")
+	if err != nil || mallory.Email != "" {
+		t.Fatalf("the account that had the address unconfirmed: %+v %v", mallory, err)
+	}
+	// the provider's address counts as confirmed: it is not taken from Grace in turn
+	if !grace.EmailVerified {
+		t.Fatal("the address of an account made through a provider is not confirmed")
+	}
+	if err := f.store.SetEmail(ctx, mallory.ID, "grace@example.org", true); !errors.Is(err, store.ErrEmailTaken) {
+		t.Fatalf("taking a provider account's address: %v", err)
+	}
+	// and so does an address an administrator sets, with user add or user email
+	if _, err := f.store.CreateUser(ctx, "eve", "ada@example.org", HashPassword("eve's password")); err != nil {
+		t.Fatal(err)
+	}
+	ada, err := f.store.CreateConfirmedUser(ctx, "ada", "ada@example.org", HashPassword("correct horse battery"))
+	if err != nil || !ada.EmailVerified || ada.Email != "ada@example.org" {
+		t.Fatalf("an administrator adding an account with an address an unconfirmed account has: %+v %v", ada, err)
+	}
+	if _, err := f.store.CreateUser(ctx, "mel", "mel@example.org", HashPassword("mel's password")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.SetEmail(ctx, ada.ID, "mel@example.org", true); err != nil {
+		t.Fatalf("an administrator setting an address an unconfirmed account has: %v", err)
 	}
 }

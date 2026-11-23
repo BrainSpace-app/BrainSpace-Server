@@ -7,6 +7,7 @@
 //	brainspace-sync user passwd <name>       set another password
 //	brainspace-sync user disable <name>      block an account and sign it out everywhere
 //	brainspace-sync user enable <name>
+//	brainspace-sync user signout <name>      sign the account out on every device, without blocking it
 //	brainspace-sync user delete <name>       delete an account and its decks after asking for the name again;
 //	                                         refused while it shares decks
 //	brainspace-sync user list
@@ -94,7 +95,7 @@ func serve(ctx context.Context, cfg *config.Config, st *store.Store) error {
 	if err != nil {
 		return err
 	}
-	httpServer := &http.Server{Addr: cfg.Listen, Handler: srv.Handler(), ReadHeaderTimeout: 15 * time.Second}
+	httpServer := &http.Server{Addr: cfg.Listen, Handler: srv.Handler(), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: 2 * time.Minute}
 	failed := make(chan error, 1)
 	go func() {
 		database := "SQLite"
@@ -166,13 +167,13 @@ func user(ctx context.Context, cfg *config.Config, st *store.Store, args []strin
 		if _, err := mail.ParseAddress(email); err != nil || !strings.Contains(email, "@") {
 			return fmt.Errorf("%q is not an email address", args[2])
 		}
-		if other, err := st.UserByEmail(ctx, email); err == nil && other.Name != store.CleanName(args[1]) {
+		if other, err := st.UserByEmail(ctx, email); err == nil && other.EmailVerified && other.Name != store.CleanName(args[1]) {
 			return fmt.Errorf("the user %s has this email address already", other.Name)
 		}
 		args = args[:2]
 	}
 	if len(args) != 2 || (args[0] == "email" && email == "") {
-		return errors.New("usage: brainspace-sync user add <name> [email] | email <name> <email> | passwd|disable|enable|delete <name> | list")
+		return errors.New("usage: brainspace-sync user add <name> [email] | email <name> <email> | passwd|disable|enable|signout|delete <name> | list")
 	}
 	name := store.CleanName(args[1])
 	switch args[0] {
@@ -187,18 +188,18 @@ func user(ctx context.Context, cfg *config.Config, st *store.Store, args []strin
 		if len(p) < 10 {
 			return errors.New("no account was added: the password needs at least 10 characters")
 		}
-		created, err := st.CreateUser(ctx, name, email, server.HashPassword(p))
-		if err != nil {
+		create := st.CreateUser
+		if email != "" {
+			// an address the administrator gives needs no confirming
+			create = st.CreateConfirmedUser
+		}
+		if _, err := create(ctx, name, email, server.HashPassword(p)); err != nil {
 			if errors.Is(err, store.ErrEmailTaken) {
 				return fmt.Errorf("another account has the address %s", email)
 			}
 			if errors.Is(err, store.ErrConflict) {
 				return fmt.Errorf("the user %s exists already", name)
 			}
-			return err
-		}
-		// an address the administrator gives needs no confirming
-		if err := st.SetEmail(ctx, created.ID, email, email != ""); err != nil {
 			return err
 		}
 		fmt.Println("Added the account", name)
@@ -229,6 +230,12 @@ func user(ctx context.Context, cfg *config.Config, st *store.Store, args []strin
 		return st.SetDisabled(ctx, u.ID, true)
 	case "enable":
 		return st.SetDisabled(ctx, u.ID, false)
+	case "signout":
+		if err := st.DeleteSessions(ctx, u.ID); err != nil {
+			return err
+		}
+		fmt.Println("Signed", name, "out on every device")
+		return nil
 	case "delete":
 		if err := confirmDeletion(os.Stdin, os.Stderr, u.Name); err != nil {
 			return err
