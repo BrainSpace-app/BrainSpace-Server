@@ -75,7 +75,6 @@ type Server struct {
 	placing pathLocks
 }
 
-// pathLocks lets one request at a time work on a path.
 type pathLocks struct {
 	mu    sync.Mutex
 	paths map[string]*pathLock
@@ -86,7 +85,6 @@ type pathLock struct {
 	waiting int
 }
 
-// lock waits for the path and returns its unlock.
 func (p *pathLocks) lock(path string) func() {
 	p.mu.Lock()
 	if p.paths == nil {

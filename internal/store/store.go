@@ -1625,7 +1625,6 @@ func (s *Store) deleteUpdates(ctx context.Context, tx *sql.Tx, doc *Doc, upto in
 	return freed, n, rows.Err()
 }
 
-// UpdatesSize is how many bytes the document's updates up to a number hold.
 func (s *Store) UpdatesSize(ctx context.Context, doc *Doc, upto int64) (int64, error) {
 	var n int64
 	err := s.row(ctx, s.db, `SELECT COALESCE(SUM(LENGTH(data)), 0) FROM doc_updates WHERE doc_pk = ? AND seq <= ?`, doc.PK, upto).Scan(&n)
