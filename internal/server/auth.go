@@ -156,11 +156,11 @@ var pages = template.Must(template.New("pages").Parse(`
 {{end}}
 {{if and .Local .Providers}}<p class="or small">or</p>{{end}}
 {{if .Providers}}<div class="providers">
-  {{range .Providers}}<a class="button" href="/oidc/{{.ID}}/start">Continue with {{.Name}}</a>{{end}}
+  {{range .Providers}}<a class="button" href="/oidc/{{.ID}}/start{{if $.ForAccount}}?account=1{{end}}">Continue with {{.Name}}</a>{{end}}
 </div>{{end}}
 {{if .Local}}{{if or .Registration .Reset}}<p class="row small">
   {{if .Reset}}<a href="/forgot">Forgot your password?</a>{{end}}
-  {{if .Registration}}<a href="/register">Create an account</a>{{end}}
+  {{if and .Registration (not .ForAccount)}}<a href="/register">Create an account</a>{{end}}
 </p>{{end}}{{end}}
 {{template "foot" .}}{{end}}
 
@@ -263,6 +263,13 @@ type pageData struct {
 	// Look is the version of the assets, part of their addresses.
 	Look      string
 	Providers []config.OIDCProvider
+	// for the account page: the form's CSRF token, whether the address is confirmed and the account has a
+	// password, and the provider to sign out at too
+	CSRF                   string
+	Confirmed, HasPassword bool
+	SignOutAt              string
+	// ForAccount tells that the sign-in page is for the account page, not for an app
+	ForAccount bool
 }
 
 func (s *Server) page(w http.ResponseWriter, status int, name string, data pageData) {
@@ -275,7 +282,7 @@ func (s *Server) page(w http.ResponseWriter, status int, name string, data pageD
 	data.Providers = s.cfg.Auth.OIDC.Providers
 	data.Look = look
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; form-action "+s.formAction+"; base-uri 'none'")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; form-action "+s.formTargets()+"; base-uri 'none'")
 	w.WriteHeader(status)
 	if err := pages.ExecuteTemplate(w, name, data); err != nil {
 		s.log.Error("page", "error", err)
@@ -350,7 +357,7 @@ func (s *Server) pending(r *http.Request) (*store.AuthRequest, error) {
 }
 
 func (s *Server) expired(w http.ResponseWriter) {
-	s.message(w, http.StatusBadRequest, "Signing in took too long", "Close this window and start signing in again from the app.")
+	s.message(w, http.StatusBadRequest, "Signing in took too long", "Close this window and start signing in again.")
 }
 
 func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
@@ -375,6 +382,10 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 
 // finish sends the window back to the app with a code for the user who signed in.
 func (s *Server) finish(w http.ResponseWriter, r *http.Request, request *store.AuthRequest, user *store.User, with string) {
+	if request.ForAccount {
+		s.finishAccount(w, r, request, user, "", "")
+		return
+	}
 	code := randomToken()
 	if err := s.store.CompleteAuthRequest(r.Context(), request.ID, user.ID, hashToken(code), codeTTL); err != nil {
 		s.expired(w)
@@ -405,12 +416,35 @@ func (s *Server) formRequest(w http.ResponseWriter, r *http.Request) *store.Auth
 		s.message(w, http.StatusRequestTimeout, "Too slow", "The form took too long to arrive. Go back and send it again.")
 		return nil
 	}
-	request, err := s.pending(r)
-	if err != nil || subtle.ConstantTimeCompare([]byte(request.ID), []byte(r.PostFormValue("request"))) != 1 {
-		s.expired(w)
-		return nil
+	if request := s.windowRequest(r, r.PostFormValue("request")); request != nil {
+		return request
 	}
-	return request
+	s.expired(w)
+	return nil
+}
+
+// windowRequest finds the sign-in of this window whose id is given: the app's (authCookie) or the account page's
+// (accountAuthCookie). A window can have both at once.
+func (s *Server) windowRequest(r *http.Request, id string) *store.AuthRequest {
+	for _, find := range []func(*http.Request) (*store.AuthRequest, error){s.pending, s.pendingAccount} {
+		if request, err := find(r); err == nil && subtle.ConstantTimeCompare([]byte(request.ID), []byte(id)) == 1 {
+			return request
+		}
+	}
+	return nil
+}
+
+// pendingAccount finds the sign-in to the account page in progress in this browser window.
+func (s *Server) pendingAccount(r *http.Request) (*store.AuthRequest, error) {
+	cookie, err := r.Cookie(accountAuthCookie)
+	if err != nil {
+		return nil, store.ErrNotFound
+	}
+	request, err := s.store.AuthRequest(r.Context(), cookie.Value)
+	if err == nil && !request.ForAccount {
+		return nil, store.ErrNotFound
+	}
+	return request, err
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
@@ -424,7 +458,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	name := store.CleanName(r.PostFormValue("username"))
 	again := func(status int, message string) {
-		s.page(w, status, "login", pageData{Title: "Sign in", Request: request.ID, Name: name, Error: message})
+		s.page(w, status, "login", pageData{Title: "Sign in", Request: request.ID, ForAccount: request.ForAccount, Name: name, Error: message})
 	}
 	client := s.clientIP(r)
 	if wait := s.failures.wait(name, client); wait > 0 {
@@ -447,7 +481,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	s.failures.clear(name, client)
 	// an account someone created here themselves counts once its address is confirmed
 	if s.mail != nil && user.Email != "" && !user.EmailVerified {
-		s.page(w, http.StatusForbidden, "login", pageData{Title: "Sign in", Request: request.ID, Name: name, Unverified: true,
+		s.page(w, http.StatusForbidden, "login", pageData{Title: "Sign in", Request: request.ID, ForAccount: request.ForAccount, Name: name, Unverified: true,
 			Info: "Confirm your email address first: open the link we sent to " + user.Email + "."})
 		return
 	}
@@ -458,10 +492,13 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
 	request, err := s.pending(r)
 	if err != nil {
+		request, err = s.pendingAccount(r)
+	}
+	if err != nil {
 		s.expired(w)
 		return
 	}
-	s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID})
+	s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID, ForAccount: request.ForAccount})
 }
 
 func (s *Server) registerPage(w http.ResponseWriter, r *http.Request) {
@@ -470,7 +507,7 @@ func (s *Server) registerPage(w http.ResponseWriter, r *http.Request) {
 		s.expired(w)
 		return
 	}
-	s.page(w, http.StatusOK, "register", pageData{Title: "Create an account", Request: request.ID})
+	s.page(w, http.StatusOK, "register", pageData{Title: "Create an account", Request: request.ID, ForAccount: request.ForAccount})
 }
 
 const (
@@ -532,7 +569,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	}
 	name, email, password := store.CleanName(r.PostFormValue("username")), store.CleanName(r.PostFormValue("email")), r.PostFormValue("password")
 	again := func(status int, message string) {
-		s.page(w, status, "register", pageData{Title: "Create an account", Request: request.ID, Name: name, Email: email, Error: message})
+		s.page(w, status, "register", pageData{Title: "Create an account", Request: request.ID, ForAccount: request.ForAccount, Name: name, Email: email, Error: message})
 	}
 	switch {
 	case !validEmail(email):
@@ -551,7 +588,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	emailTaken := func() {
 		// not told apart from success where mail can be sent: the page must not reveal who has an account
 		if s.mail != nil {
-			s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID, Name: email,
+			s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID, ForAccount: request.ForAccount, Name: email,
 				Info: "Check your mail: we sent a link to " + email + ". Open it, then sign in here."})
 			return
 		}
@@ -579,7 +616,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	// the account may have replaced an unconfirmed one that was mailed a moment ago: the new one gets its link too
 	s.mailed.forget("verify " + user.Email)
 	s.sendVerification(r.Context(), user)
-	s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID, Name: email, Unverified: true,
+	s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID, ForAccount: request.ForAccount, Name: email, Unverified: true,
 		Info: "Check your mail: we sent a link to " + email + ". Open it, then sign in here."})
 }
 
@@ -612,7 +649,7 @@ func (s *Server) resendVerification(w http.ResponseWriter, r *http.Request) {
 	if user, err := s.store.UserByLogin(r.Context(), login); err == nil && !user.EmailVerified && user.PasswordHash != "" {
 		s.sendVerification(r.Context(), user)
 	}
-	s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID, Name: login, Unverified: true,
+	s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID, ForAccount: request.ForAccount, Name: login, Unverified: true,
 		Info: "If the account still needs it, the link is on its way. It can take a minute; look in the spam folder too."})
 }
 
@@ -645,7 +682,9 @@ func (s *Server) forgot(w http.ResponseWriter, r *http.Request) {
 		s.page(w, http.StatusBadRequest, "forgot", pageData{Title: "Forgot your password?", Email: email, Error: "Enter the email address of your account."})
 		return
 	}
-	if user, err := s.store.UserByEmail(r.Context(), email); err == nil && !user.Disabled {
+	// an account that signs in only through a provider gets no password this way: whoever changed its address with a
+	// stolen token would get a lasting sign-in
+	if user, err := s.store.UserByEmail(r.Context(), email); err == nil && !user.Disabled && user.PasswordHash != "" {
 		s.mailTo(r.Context(), user, "reset", resetTTL, "Set a new password for BrainSpace sync",
 			"someone, hopefully you, asked to set a new password for your BrainSpace sync account. This link works for an hour:", "/reset")
 	}
@@ -703,6 +742,8 @@ type oidcProvider struct {
 	verifier *oidc.IDTokenVerifier
 	failedAt time.Time
 	lastErr  error
+	// endSession is the provider's end_session_endpoint, empty when it has none
+	endSession string
 }
 
 const oidcRetry = 30 * time.Second
@@ -739,9 +780,33 @@ func (p *oidcProvider) discover(ctx context.Context) error {
 		RedirectURL: p.publicURL + "/oidc/" + p.config.ID + "/callback",
 	}
 	p.verifier = provider.Verifier(&oidc.Config{ClientID: p.config.ClientID})
+	var logout struct {
+		EndSession string `json:"end_session_endpoint"`
+	}
+	if provider.Claims(&logout) == nil && signOutAddress(logout.EndSession) {
+		p.endSession = logout.EndSession
+	}
 	p.lastErr = nil
 	p.ready.Store(true)
 	return nil
+}
+
+// signOutPage is the provider's end_session_endpoint once the provider has been looked up, else empty.
+func (p *oidcProvider) signOutPage() string {
+	if !p.ready.Load() {
+		return ""
+	}
+	return p.endSession
+}
+
+// signOutAddress tells whether the browser may be sent to a provider's end_session_endpoint with an identity token:
+// https, or http on this computer only.
+func signOutAddress(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return u.Scheme == "https" || (u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost"))
 }
 
 // unreachable tells a provider that is down, which is tried again later, from one that is set up wrong.
@@ -795,7 +860,11 @@ func (s *Server) readyProvider(w http.ResponseWriter, r *http.Request) *oidcProv
 }
 
 func (s *Server) oidcStart(w http.ResponseWriter, r *http.Request) {
-	request, err := s.pending(r)
+	find := s.pending
+	if r.URL.Query().Get("account") == "1" {
+		find = s.pendingAccount
+	}
+	request, err := find(r)
 	if err != nil {
 		s.expired(w)
 		return
@@ -814,8 +883,8 @@ func (s *Server) oidcStart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
-	request, err := s.pending(r)
-	if err != nil || request.Provider != r.PathValue("provider") || subtle.ConstantTimeCompare([]byte(request.ID), []byte(r.URL.Query().Get("state"))) != 1 {
+	request := s.windowRequest(r, r.URL.Query().Get("state"))
+	if request == nil || request.Provider != r.PathValue("provider") {
 		s.expired(w)
 		return
 	}
@@ -825,7 +894,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	refused := func(why string) {
 		s.log.Warn("OIDC sign-in failed", "provider", provider.config.ID, "reason", why)
-		s.message(w, http.StatusUnauthorized, "Signing in did not work", "The sign-in through "+provider.config.Name+" failed. Close this window and try again from the app.")
+		s.message(w, http.StatusUnauthorized, "Signing in did not work", "The sign-in through "+provider.config.Name+" failed. Close this window and try again.")
 	}
 	if problem := r.URL.Query().Get("error"); problem != "" {
 		refused(problem)
@@ -888,6 +957,10 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	if user.Disabled {
 		s.log.Warn("OIDC sign-in to a blocked account", "user", user.Name, "provider", provider.config.ID)
 		s.message(w, http.StatusForbidden, "Account blocked", "This account is blocked. Ask the server's administrator.")
+		return
+	}
+	if request.ForAccount {
+		s.finishAccount(w, r, request, user, provider.config.ID, raw)
 		return
 	}
 	s.finish(w, r, request, user, provider.config.ID)

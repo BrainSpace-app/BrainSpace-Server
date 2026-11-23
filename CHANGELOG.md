@@ -38,6 +38,9 @@
 - Presence for shared decks (feature `presence`): `POST /api/v1/docs/{doc}/presence` passes up to 4 KiB of
   encrypted bytes from a member to the other members' event streams as `event: presence`, without storing them;
   each member may send up to 120 a minute per deck and 600 a minute over all decks.
+- An account page at `/account`: change the user name, the email address (confirmed by mail) and the password, and
+  sign out, at the provider too. The apps can change the name and address too (feature `account`). "Forgot your
+  password?" sends no link to an account without a password.
 
 ## 0.1.0 (2026-11-21)
 

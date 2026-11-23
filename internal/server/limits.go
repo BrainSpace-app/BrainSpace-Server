@@ -76,7 +76,7 @@ func (s *Server) limited(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		setRetryAfter(w, wait)
-		if r.URL.Path == "/token" {
+		if r.URL.Path == "/token" || strings.HasPrefix(r.URL.Path, "/api/") {
 			fail(w, http.StatusTooManyRequests, "too many requests")
 			return
 		}

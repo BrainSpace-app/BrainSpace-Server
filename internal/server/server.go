@@ -32,7 +32,7 @@ const APIVersion = 1
 
 // Features names the optional abilities of this server, which /api/v1/info lists. An app uses one only when the
 // server lists it; openapi.yaml says what each one means.
-var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients", "events-ticket", "presence"}
+var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients", "events-ticket", "presence", "account"}
 
 // Server serves the sign-in pages and the API.
 type Server struct {
@@ -102,6 +102,20 @@ func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Log
 		return nil, err
 	}
 	return s, nil
+}
+
+// formTargets lists where the pages' forms may send the window: formAction, and the sign-out pages of the providers
+// looked up so far, which signing out of the account page goes on to.
+func (s *Server) formTargets() string {
+	targets := strings.Fields(s.formAction)
+	for _, p := range s.oidc {
+		if u, err := url.Parse(p.signOutPage()); err == nil && u.Host != "" {
+			if origin := webOrigin(u); !slices.Contains(targets, origin) {
+				targets = append(targets, origin)
+			}
+		}
+	}
+	return strings.Join(targets, " ")
 }
 
 // formAction lists where the pages' forms may send the window: the server itself, the BrainSpace apps' redirects,
@@ -190,12 +204,22 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /oidc/{provider}/start", s.oidcStart)
 	mux.HandleFunc("GET /oidc/{provider}/callback", s.oidcCallback)
 	mux.HandleFunc("POST /token", s.limited(s.token))
+	mux.HandleFunc("GET /account", s.limited(s.account))
+	mux.HandleFunc("POST /account/name", s.accountName)
+	mux.HandleFunc("POST /account/email", s.limited(s.accountEmail))
+	mux.HandleFunc("POST /account/password", s.limited(s.accountPassword))
+	mux.HandleFunc("POST /account/logout", s.accountLogout)
+	mux.HandleFunc("GET /account/email/confirm", s.limited(s.confirmEmail))
+	mux.HandleFunc("GET /account/signed-out", s.signedOut)
 
 	mux.HandleFunc("GET /api/v1/info", s.info)
 	api := func(pattern string, h func(http.ResponseWriter, *http.Request, *store.User)) {
 		mux.HandleFunc(pattern, s.authenticated(h))
 	}
 	api("GET /api/v1/me", s.me)
+	api("PUT /api/v1/account/name", s.apiName)
+	// it can send a mail, so it counts toward the sign-in routes' limit
+	mux.HandleFunc("PUT /api/v1/account/email", s.limited(s.authenticated(s.apiEmail)))
 	api("POST /api/v1/logout", s.logout)
 	api("POST /api/v1/logout/all", s.logoutAll)
 	api("GET /api/v1/keys", s.getKeys)

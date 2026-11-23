@@ -272,6 +272,14 @@ ALTER TABLE auth_requests ADD COLUMN provider_verifier TEXT NOT NULL DEFAULT '';
 -- the client a sign-in is for, and the one its tokens were issued to
 ALTER TABLE auth_requests ADD COLUMN client_id TEXT NOT NULL DEFAULT 'brainspace';
 ALTER TABLE tokens ADD COLUMN client_id TEXT NOT NULL DEFAULT 'brainspace';
+`, `
+-- a sign-in to the account page in the browser instead of for an app
+ALTER TABLE auth_requests ADD COLUMN for_account INTEGER NOT NULL DEFAULT 0;
+-- for a browser session through a provider: which one and its identity token, to sign out there too
+ALTER TABLE tokens ADD COLUMN provider TEXT NOT NULL DEFAULT '';
+ALTER TABLE tokens ADD COLUMN id_token TEXT NOT NULL DEFAULT '';
+-- the new address a link confirms
+ALTER TABLE mail_tokens ADD COLUMN email TEXT NOT NULL DEFAULT '';
 `}
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -511,6 +519,77 @@ func (s *Store) ResetPassword(ctx context.Context, hash, passwordHash string) (*
 	})
 }
 
+// SetName gives the account another user name; ErrConflict when another account has it.
+func (s *Store) SetName(ctx context.Context, id int64, name string) error {
+	_, err := s.exec(ctx, s.db, `UPDATE users SET name = ? WHERE id = ?`, CleanName(name), id)
+	return userConflict(err)
+}
+
+// AddEmailChange stores the token of a link that gives the account a new address, replacing earlier ones.
+func (s *Store) AddEmailChange(ctx context.Context, hash string, userID int64, email string, ttl time.Duration) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if _, err := s.exec(ctx, tx, `DELETE FROM mail_tokens WHERE (user_id = ? AND kind = 'email') OR expires_at < ?`, userID, now()); err != nil {
+			return err
+		}
+		_, err := s.exec(ctx, tx, `INSERT INTO mail_tokens (hash, user_id, kind, email, expires_at) VALUES (?, ?, 'email', ?, ?)`, hash, userID, CleanName(email), time.Now().Add(ttl).UnixMilli())
+		return err
+	})
+}
+
+// ConfirmEmailChange gives the link's account the address the link was sent to, confirmed; the link works once,
+// and nothing changes when it fails. It returns the account as it was before and the new address; ErrEmailTaken
+// when another account has the address meanwhile.
+func (s *Store) ConfirmEmailChange(ctx context.Context, hash string) (*User, string, error) {
+	var before *User
+	var email string
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		var userID int64
+		if err := s.row(ctx, tx, `SELECT user_id, email FROM mail_tokens WHERE hash = ? AND kind = 'email' AND expires_at >= ?`, hash, now()).Scan(&userID, &email); err != nil {
+			return notFound(err)
+		}
+		u, err := scanUser(s.row(ctx, tx, `SELECT `+userColumns+` FROM users WHERE id = ?`, userID))
+		if err != nil {
+			return err
+		}
+		if u.Disabled {
+			return ErrNotFound
+		}
+		before = u
+		if n, err := s.exec(ctx, tx, `DELETE FROM mail_tokens WHERE hash = ?`, hash); err != nil {
+			return err
+		} else if n == 0 {
+			return ErrNotFound
+		}
+		// links mailed to the old address must not work for the account any more
+		if _, err := s.exec(ctx, tx, `DELETE FROM mail_tokens WHERE user_id = ? AND kind IN ('reset', 'verify')`, userID); err != nil {
+			return err
+		}
+		_, err = s.exec(ctx, tx, `UPDATE users SET email = ?, email_verified = 1 WHERE id = ?`, email, userID)
+		return userConflict(err)
+	})
+	return before, email, err
+}
+
+// CancelEmailChange drops the account's links to a new address.
+func (s *Store) CancelEmailChange(ctx context.Context, userID int64) error {
+	_, err := s.exec(ctx, s.db, `DELETE FROM mail_tokens WHERE user_id = ? AND kind = 'email'`, userID)
+	return err
+}
+
+// ChangePassword sets the account's password and ends all its sign-ins but keep, and the links sent by mail.
+func (s *Store) ChangePassword(ctx context.Context, userID int64, hash, keep string) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if _, err := s.exec(ctx, tx, `UPDATE users SET password_hash = ? WHERE id = ?`, hash, userID); err != nil {
+			return err
+		}
+		if _, err := s.exec(ctx, tx, `DELETE FROM mail_tokens WHERE user_id = ?`, userID); err != nil {
+			return err
+		}
+		_, err := s.exec(ctx, tx, `DELETE FROM tokens WHERE user_id = ? AND session <> ?`, userID, keep)
+		return err
+	})
+}
+
 // Users lists all accounts.
 func (s *Store) Users(ctx context.Context) ([]*User, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+userColumns+` FROM users ORDER BY name`)
@@ -684,23 +763,31 @@ type AuthRequest struct {
 	// ProviderVerifier is the PKCE verifier of the request to the provider.
 	ProviderVerifier string
 	UserID           int64
+	// ForAccount tells that the sign-in is for the account page in the browser, not for an app.
+	ForAccount bool
 }
 
 // CreateAuthRequest remembers what an app asked for when it sent the user to sign in.
 func (s *Store) CreateAuthRequest(ctx context.Context, r AuthRequest, ttl time.Duration) error {
 	_, _ = s.exec(ctx, s.db, `DELETE FROM auth_requests WHERE expires_at < ?`, now())
-	_, err := s.exec(ctx, s.db, `INSERT INTO auth_requests (id, client_id, redirect_uri, challenge, state, expires_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		r.ID, r.ClientID, r.RedirectURI, r.Challenge, r.State, time.Now().Add(ttl).UnixMilli())
+	forAccount := 0
+	if r.ForAccount {
+		forAccount = 1
+	}
+	_, err := s.exec(ctx, s.db, `INSERT INTO auth_requests (id, client_id, redirect_uri, challenge, state, for_account, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.ClientID, r.RedirectURI, r.Challenge, r.State, forAccount, time.Now().Add(ttl).UnixMilli())
 	return err
 }
 
-const authColumns = `id, client_id, redirect_uri, challenge, state, provider, nonce, provider_verifier, COALESCE(user_id, 0)`
+const authColumns = `id, client_id, redirect_uri, challenge, state, provider, nonce, provider_verifier, COALESCE(user_id, 0), for_account`
 
 func scanAuth(row *sql.Row) (*AuthRequest, error) {
 	var r AuthRequest
-	if err := row.Scan(&r.ID, &r.ClientID, &r.RedirectURI, &r.Challenge, &r.State, &r.Provider, &r.Nonce, &r.ProviderVerifier, &r.UserID); err != nil {
+	var forAccount int
+	if err := row.Scan(&r.ID, &r.ClientID, &r.RedirectURI, &r.Challenge, &r.State, &r.Provider, &r.Nonce, &r.ProviderVerifier, &r.UserID, &forAccount); err != nil {
 		return nil, notFound(err)
 	}
+	r.ForAccount = forAccount != 0
 	return &r, nil
 }
 
@@ -941,6 +1028,39 @@ func (s *Store) SessionUser(ctx context.Context, session string) (*User, error) 
 		return nil, ErrNotFound
 	}
 	return u, nil
+}
+
+// AddBrowserSession stores the token of a browser session on the account page, through the provider (empty for a
+// password) with its identity token.
+func (s *Store) AddBrowserSession(ctx context.Context, hash string, userID int64, provider, idToken string, ttl time.Duration) error {
+	_, _ = s.exec(ctx, s.db, `DELETE FROM tokens WHERE expires_at < ?`, now())
+	expires := time.Now().Add(ttl).UnixMilli()
+	_, err := s.exec(ctx, s.db, `INSERT INTO tokens (hash, user_id, kind, session, session_ends, expires_at, provider, id_token) VALUES (?, ?, 'browser', ?, ?, ?, ?, ?)`,
+		hash, userID, hash, expires, expires, provider, idToken)
+	return err
+}
+
+// BrowserSession returns the provider a valid browser session went through and its identity token.
+func (s *Store) BrowserSession(ctx context.Context, hash string) (string, string, error) {
+	var provider, idToken string
+	err := s.row(ctx, s.db, `SELECT provider, id_token FROM tokens WHERE hash = ? AND kind = 'browser' AND expires_at >= ?`, hash, now()).Scan(&provider, &idToken)
+	return provider, idToken, notFound(err)
+}
+
+// EndAuthRequest removes a sign-in request that is done.
+func (s *Store) EndAuthRequest(ctx context.Context, id string) error {
+	_, err := s.exec(ctx, s.db, `DELETE FROM auth_requests WHERE id = ?`, id)
+	return err
+}
+
+// EndBrowserSession removes a browser session and returns the provider it went through and its identity token.
+func (s *Store) EndBrowserSession(ctx context.Context, hash string) (string, string, error) {
+	var provider, idToken string
+	if err := s.row(ctx, s.db, `SELECT provider, id_token FROM tokens WHERE hash = ? AND kind = 'browser'`, hash).Scan(&provider, &idToken); err != nil {
+		return "", "", notFound(err)
+	}
+	_, err := s.exec(ctx, s.db, `DELETE FROM tokens WHERE hash = ?`, hash)
+	return provider, idToken, err
 }
 
 // DeleteSession removes all tokens of a sign-in.

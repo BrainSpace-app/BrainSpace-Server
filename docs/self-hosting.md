@@ -134,7 +134,9 @@ update.
 Set the `SMTP_…` values in `.env` (see [`.env.example`](../.env.example)) and the server can send mail. Then:
 
 - The sign-in page has "Forgot your password?": the server sends a link to the account's address that sets a new
-  password. The link works once, for an hour; setting the password signs the account out on all devices.
+  password. The link works once, for an hour; setting the password signs the account out on all devices. An account
+  that has no password (it signs in only through a provider) gets no link, and a new address ends the links sent
+  to the old one.
 - Someone who creates an account themselves (with `registration: true`) gets a link to confirm their address and can
   sign in after opening it. An address you give with `user add` or `user email` needs no confirming.
 - An account that was never confirmed does not hold its address: someone else who creates an account with it
@@ -153,6 +155,14 @@ The app shows the server's sign-in page in a window of its own. Some providers (
 inside an app window: "Sign in with the browser" in the app does the same in the system's browser.
 
 ## Accounts
+
+Everyone can manage their own account at `<PUBLIC_URL>/account` in a browser, signed in with the same sign-in page
+as the apps: change the user name, the email address (with the current password, confirmed by a link to the new
+address, with a notice to the old one) and the password (which signs out the other devices and cancels links sent
+by mail), and sign out, at the provider too where it supports that. The page keeps its own session in a cookie for 12 hours and checks a CSRF token on every form. To sign out at a
+provider, register `<PUBLIC_URL>/account/signed-out` there as a redirect address after sign-out.
+
+For administrators, on the command line:
 
 ```sh
 docker compose exec server brainspace-sync user list
