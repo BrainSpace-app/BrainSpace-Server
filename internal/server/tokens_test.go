@@ -213,7 +213,7 @@ func TestSigningOutEverywhereEndsRefreshesAndCodes(t *testing.T) {
 			if err := f.store.CreateAuthRequest(ctx, store.AuthRequest{ID: "pending", RedirectURI: "brainspace:/cb"}, time.Minute); err != nil {
 				t.Fatal(err)
 			}
-			if err := f.store.CompleteAuthRequest(ctx, "pending", user.ID, "", "code", time.Minute); err != nil {
+			if err := f.store.CompleteAuthRequest(ctx, "pending", user.ID, "", "", "code", time.Minute); err != nil {
 				t.Fatal(err)
 			}
 			if err := f.store.DeleteSessions(ctx, user.ID); err != nil {

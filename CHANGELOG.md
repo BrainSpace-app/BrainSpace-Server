@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- An OpenID Connect provider can sign someone out on the server at once: register `<PUBLIC_URL>/oidc/<id>/logout` as
+  the client's `backchannel_logout_uri`, and the provider's back-channel logout (feature `backchannel-logout`) ends
+  the sign-ins the token's `sid` names, or with only `sub` every sign-in of that identity. The token is checked
+  against the provider's keys, issuer, audience and the back-channel-logout event; an unknown `sid` or `sub` ends
+  nothing. The endpoint counts toward `RATE_LIMIT`.
 - Stored password hashes whose parameters cost much more than the server's own (more than four times the memory
   times passes), or that are not written exactly in the usual format, are refused.
 - Request bodies have 10 minutes to arrive (more with a `MAX_UPLOAD_MB` above 64) and get `408` after that, and idle
