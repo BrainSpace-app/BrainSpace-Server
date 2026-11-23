@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- A refresh token used several times at once can no longer leave working tokens in a session its reuse ended.
+- A refresh token used several times at once can no longer leave working tokens in a session its reuse ended, and
+  a retry of a refresh token whose new token was already used ends the sign-in.
+- A database error during a refresh answers 500, so the app tries again instead of signing out.
 
 ## 0.1.0 (2026-11-21)
 

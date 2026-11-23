@@ -795,7 +795,6 @@ func (s *Server) sessionEnds() time.Time {
 	return time.Now().Add(s.cfg.SessionLifetime)
 }
 
-// newTokens makes an access and a refresh token, and what of them is stored.
 func newTokens() (tokenResponse, []store.NewToken) {
 	response := tokenResponse{AccessToken: randomToken(), RefreshToken: randomToken(), TokenType: "Bearer"}
 	return response, []store.NewToken{
@@ -804,7 +803,6 @@ func newTokens() (tokenResponse, []store.NewToken) {
 	}
 }
 
-// issued answers with tokens that were stored for the grant.
 func issued(w http.ResponseWriter, response tokenResponse, grant store.Grant) {
 	response.ExpiresIn = int(min(accessTTL, time.Until(grant.SessionEnds)).Seconds())
 	writeJSON(w, http.StatusOK, response)
@@ -844,11 +842,16 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 		// a refresh token works once: the app gets a new one with the new access token
 		response, tokens := newTokens()
 		grant, err := s.store.UseRefreshToken(r.Context(), hashToken(r.PostFormValue("refresh_token")), refreshGrace, s.sessionEnds(), tokens...)
-		if errors.Is(err, store.ErrReused) {
+		switch {
+		case errors.Is(err, store.ErrReused):
 			s.log.Warn("a used refresh token came again: its sign-in was ended")
-		}
-		if err != nil {
 			oauthError(w, "invalid_grant")
+			return
+		case errors.Is(err, store.ErrNotFound):
+			oauthError(w, "invalid_grant")
+			return
+		case err != nil:
+			s.failStore(w, err)
 			return
 		}
 		issued(w, response, *grant)
