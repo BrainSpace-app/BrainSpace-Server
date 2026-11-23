@@ -833,48 +833,72 @@ type Update struct {
 	Data []byte
 }
 
-// Updates returns the document's updates after a number, up to about maxBytes, and how many it has in all.
-func (s *Store) Updates(ctx context.Context, doc *Doc, after int64, maxBytes int) ([]Update, int, error) {
+// Updates returns the document's updates after a number, up to about maxBytes, how many it has in all, and whether
+// more follow the ones returned.
+func (s *Store) Updates(ctx context.Context, doc *Doc, after int64, maxBytes int) ([]Update, int, bool, error) {
 	rows, err := s.db.QueryContext(ctx, s.q(`SELECT seq, data FROM doc_updates WHERE doc_pk = ? AND seq > ? ORDER BY seq`), doc.PK, after)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
 	}
 	var out []Update
-	size := 0
-	for rows.Next() && (size < maxBytes || len(out) == 0) {
+	size, more := 0, false
+	for rows.Next() {
+		if size >= maxBytes && len(out) > 0 {
+			more = true
+			break
+		}
 		var u Update
 		if err := rows.Scan(&u.Seq, &u.Data); err != nil {
 			rows.Close()
-			return nil, 0, err
+			return nil, 0, false, err
 		}
 		size += len(u.Data)
 		out = append(out, u)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
 	}
 	var count int
 	err = s.row(ctx, s.db, `SELECT COUNT(*) FROM doc_updates WHERE doc_pk = ?`, doc.PK).Scan(&count)
-	return out, count, err
+	return out, count, more, err
+}
+
+// deleteUpdates deletes the updates up to a number and tells how many bytes and updates it deleted. The sizes come
+// from the deleted rows themselves: an update deleted meanwhile by another transaction is not counted twice.
+func (s *Store) deleteUpdates(ctx context.Context, tx *sql.Tx, doc *Doc, upto int64) (int64, int, error) {
+	rows, err := tx.QueryContext(ctx, s.q(`DELETE FROM doc_updates WHERE doc_pk = ? AND seq <= ? RETURNING LENGTH(data)`), doc.PK, upto)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer rows.Close()
+	var freed int64
+	n := 0
+	for rows.Next() {
+		var size int64
+		if err := rows.Scan(&size); err != nil {
+			return 0, 0, err
+		}
+		freed += size
+		n++
+	}
+	return freed, n, rows.Err()
 }
 
 // Snapshot replaces the updates up to a number by one that holds them all.
 func (s *Store) Snapshot(ctx context.Context, doc *Doc, upto int64, data []byte) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		var freed int64
-		if err := s.row(ctx, tx, `SELECT COALESCE(SUM(LENGTH(data)), 0) FROM doc_updates WHERE doc_pk = ? AND seq <= ?`, doc.PK, upto).Scan(&freed); err != nil {
+		freed, n, err := s.deleteUpdates(ctx, tx, doc, upto)
+		if err != nil {
 			return err
 		}
-		if n, err := s.exec(ctx, tx, `DELETE FROM doc_updates WHERE doc_pk = ? AND seq <= ?`, doc.PK, upto); err != nil {
-			return err
-		} else if n == 0 {
+		if n == 0 {
 			return ErrNotFound
 		}
 		if _, err := s.exec(ctx, tx, `INSERT INTO doc_updates (doc_pk, seq, data, created_at) VALUES (?, ?, ?, ?)`, doc.PK, upto, data, now()); err != nil {
 			return err
 		}
-		_, err := s.exec(ctx, tx, `UPDATE docs SET bytes = bytes - ? + ? WHERE pk = ?`, freed, len(data), doc.PK)
+		_, err = s.exec(ctx, tx, `UPDATE docs SET bytes = bytes - ? + ? WHERE pk = ?`, freed, len(data), doc.PK)
 		return err
 	})
 }

@@ -199,19 +199,15 @@ func (s *Server) getUpdates(w http.ResponseWriter, r *http.Request, user *store.
 		return
 	}
 	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
-	updates, count, err := s.store.Updates(r.Context(), doc, after, 32<<20)
+	updates, count, more, err := s.store.Updates(r.Context(), doc, after, 32<<20)
 	if err != nil {
 		s.failStore(w, err)
 		return
 	}
-	last := after
-	if n := len(updates); n > 0 {
-		last = updates[n-1].Seq
-	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("X-Update-Count", strconv.Itoa(count))
 	w.Header().Set("X-Role", doc.Role)
-	if last < doc.LastSeq {
+	if more {
 		w.Header().Set("X-More", "1")
 	}
 	var head [12]byte
@@ -225,12 +221,12 @@ func (s *Server) getUpdates(w http.ResponseWriter, r *http.Request, user *store.
 
 func (s *Server) postUpdate(w http.ResponseWriter, r *http.Request, user *store.User) {
 	doc := s.writable(w, r, user, true)
-	if doc == nil || !s.mayWrite(w, doc, user) {
+	if doc == nil {
 		return
 	}
 	allowance := s.allowance(doc, user)
 	defer allowance.release()
-	if !allowance.takeUpTo(w, min(r.ContentLength, s.cfg.MaxUploadBytes)) {
+	if !allowance.takeWrite(w) || !allowance.takeUpTo(w, min(r.ContentLength, s.cfg.MaxUploadBytes)) {
 		return
 	}
 	data, ok := readBody(w, r, s.cfg.MaxUploadBytes)
@@ -264,16 +260,20 @@ func (s *Server) putSnapshot(w http.ResponseWriter, r *http.Request, user *store
 		fail(w, http.StatusForbidden, "only the owner of a document replaces its updates by a snapshot")
 		return
 	}
-	data, ok := readBody(w, r, s.cfg.MaxUploadBytes)
-	if !ok {
-		return
-	}
 	upto, err := strconv.ParseInt(r.URL.Query().Get("upto"), 10, 64)
-	if err != nil || upto < 1 || upto > doc.LastSeq || len(data) == 0 {
+	if err != nil || upto < 1 || upto > doc.LastSeq {
 		fail(w, http.StatusBadRequest, "upto must be the number of an update the snapshot includes")
 		return
 	}
 	if !coversWhatWasRead(w, r, doc, upto) {
+		return
+	}
+	data, ok := readBody(w, r, s.cfg.MaxUploadBytes)
+	if !ok {
+		return
+	}
+	if len(data) == 0 {
+		fail(w, http.StatusBadRequest, "empty")
 		return
 	}
 	if err := s.store.Snapshot(r.Context(), doc, upto, data); err != nil {
@@ -394,7 +394,7 @@ func (s *Server) putMedia(w http.ResponseWriter, r *http.Request, user *store.Us
 		return
 	}
 	doc := s.writable(w, r, user, true)
-	if doc == nil || !s.mayWrite(w, doc, user) {
+	if doc == nil {
 		return
 	}
 	if have, err := s.store.MediaIDs(r.Context(), doc); err != nil {
@@ -414,7 +414,7 @@ func (s *Server) putMedia(w http.ResponseWriter, r *http.Request, user *store.Us
 	}
 	allowance := s.allowance(doc, user)
 	defer allowance.release()
-	if !allowance.takeUpTo(w, r.ContentLength) {
+	if !allowance.takeWrite(w) || !allowance.takeUpTo(w, r.ContentLength) {
 		return
 	}
 	path := s.mediaPath(doc, id)

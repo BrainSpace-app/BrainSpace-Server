@@ -135,6 +135,7 @@ func TestSnapshotsReplaceOnlyWhatTheAppRead(t *testing.T) {
 			snapshot := "/docs/" + deck + "/snapshot?upto=3"
 
 			ada.expect(409, "PUT", snapshot, []byte("one+two"), "X-Seq", "2")
+			ada.expect(409, "PUT", snapshot, bytes.Repeat([]byte("x"), 1<<20+1), "X-Seq", "2")
 			if got := ada.updates(deck, 0); len(got) != 3 || got[3] != "three" {
 				t.Fatalf("after the refused snapshot: %v", got)
 			}
@@ -183,6 +184,11 @@ func TestMembersWriteOnlySoOften(t *testing.T) {
 			image := strings.Repeat("ab", 32)
 			eve.expect(200, "POST", "/docs/"+deck+"/updates", []byte("two"))
 			eve.expect(204, "PUT", "/docs/"+deck+"/media/"+image, []byte("image"))
+			// what stores nothing does not count
+			for range 3 {
+				eve.expect(204, "PUT", "/docs/"+deck+"/media/"+image, []byte("image"))
+				eve.expect(413, "POST", "/docs/"+deck+"/updates", bytes.Repeat([]byte("x"), 1<<20+1))
+			}
 			eve.expect(200, "POST", "/docs/"+deck+"/updates", []byte("three"))
 			expectTooMany(t, eve, "POST", "/docs/"+deck+"/updates", []byte("four"))
 			expectTooMany(t, eve, "PUT", "/docs/"+deck+"/media/"+strings.Repeat("cd", 32), []byte("image"))
@@ -249,6 +255,39 @@ func TestOwnersDeleteAnUpdate(t *testing.T) {
 			}
 			if got := used(); got != "8" {
 				t.Fatalf("used after: %s", got)
+			}
+
+			ada.expect(204, "DELETE", "/docs/"+deck+"/updates/3", nil)
+			if status, data, header := eve.call("GET", "/docs/"+deck+"/updates?after=1", nil); status != 200 || len(data) != 0 || header.Get("X-More") != "" {
+				t.Fatalf("after deleting the last update: %d %q X-More %q", status, data, header.Get("X-More"))
+			}
+		})
+	}
+}
+
+func TestDeletesDuringASnapshotKeepTheUsage(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			f.addUser("ada", "password of ada")
+			ada := f.signIn("ada", "password of ada")
+			for i := range 20 {
+				ada.expect(200, "POST", "/docs/"+deck+"/updates", bytes.Repeat([]byte("x"), 1000+i))
+			}
+			var wg sync.WaitGroup
+			for seq := 1; seq <= 19; seq++ {
+				wg.Go(func() { ada.call("DELETE", fmt.Sprintf("/docs/%s/updates/%d", deck, seq), nil) })
+			}
+			wg.Go(func() { ada.call("PUT", "/docs/"+deck+"/snapshot?upto=19", []byte("snapshot")) })
+			wg.Wait()
+			stored := 0
+			for _, update := range ada.updates(deck, 0) {
+				stored += len(update)
+			}
+			var me struct{ UsedBytes int }
+			_ = json.Unmarshal(ada.expect(200, "GET", "/me", nil), &me)
+			if me.UsedBytes != stored {
+				t.Fatalf("usage %d, the updates hold %d", me.UsedBytes, stored)
 			}
 		})
 	}

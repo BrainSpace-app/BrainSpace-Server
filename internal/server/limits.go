@@ -91,39 +91,42 @@ func memberKey(doc *store.Doc, user *store.User) string {
 	return strconv.FormatInt(doc.OwnerID, 10) + " " + strconv.FormatInt(user.ID, 10)
 }
 
-// mayWrite counts one write of a member; it answers 429 itself when they wrote too often.
-func (s *Server) mayWrite(w http.ResponseWriter, doc *store.Doc, user *store.User) bool {
-	key := memberKey(doc, user)
-	if key == "" || s.memberWrites == nil {
-		return true
-	}
-	ok, wait := s.memberWrites.allow(key)
-	if !ok {
-		tooMany(w, wait, "too many changes to documents of this owner, try again later")
-	}
-	return ok
-}
-
-// allowance is what one upload takes of a member's bytes for the day; release gives it back unless it was kept.
+// allowance is what one upload takes of a member's limits: a write, and its bytes for the day. release gives them
+// back unless the upload was kept.
 type allowance struct {
-	limiter *limiter
-	key     string
-	taken   int64
-	kept    bool
+	writes, bytes *limiter
+	key           string
+	wrote         bool
+	taken         int64
+	kept          bool
 }
 
 func (s *Server) allowance(doc *store.Doc, user *store.User) *allowance {
-	return &allowance{limiter: s.memberBytes, key: memberKey(doc, user)}
+	return &allowance{writes: s.memberWrites, bytes: s.memberBytes, key: memberKey(doc, user)}
+}
+
+// takeWrite counts the upload as one write; it answers 429 itself when the member wrote too often.
+func (a *allowance) takeWrite(w http.ResponseWriter) bool {
+	if a.writes == nil || a.key == "" {
+		return true
+	}
+	ok, wait := a.writes.allow(a.key)
+	if !ok {
+		tooMany(w, wait, "too many changes to documents of this owner, try again later")
+		return false
+	}
+	a.wrote = true
+	return true
 }
 
 // takeUpTo takes what the upload needs beyond what it took already, so that it holds size; it answers 429 itself
 // when the member has not that much left.
 func (a *allowance) takeUpTo(w http.ResponseWriter, size int64) bool {
 	more := size - a.taken
-	if a.limiter == nil || a.key == "" || more <= 0 {
+	if a.bytes == nil || a.key == "" || more <= 0 {
 		return true
 	}
-	ok, wait := a.limiter.take(a.key, float64(more))
+	ok, wait := a.bytes.take(a.key, float64(more))
 	if !ok {
 		tooMany(w, wait, "too much uploaded to documents of this owner today, try again later")
 		return false
@@ -135,8 +138,14 @@ func (a *allowance) takeUpTo(w http.ResponseWriter, size int64) bool {
 func (a *allowance) keep() { a.kept = true }
 
 func (a *allowance) release() {
-	if !a.kept && a.taken > 0 {
-		a.limiter.giveBack(a.key, float64(a.taken))
+	if a.kept {
+		return
+	}
+	if a.wrote {
+		a.writes.giveBack(a.key, 1)
+	}
+	if a.taken > 0 {
+		a.bytes.giveBack(a.key, float64(a.taken))
 	}
 }
 
