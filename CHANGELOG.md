@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Presence for shared decks (feature `presence`): `POST /api/v1/docs/{doc}/presence` passes up to 4 KiB of
+  encrypted bytes from a member to the other members' event streams as `event: presence`, without storing them;
+  each member may send up to 120 a minute per deck.
+
 ## 0.1.0 (2026-11-21)
 
 The first release of the sync server on its own, split out of the BrainSpace app repository.

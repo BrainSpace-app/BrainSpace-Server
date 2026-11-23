@@ -142,6 +142,10 @@ period for a lost answer) signs that device out, since someone else may have a c
 (`/authorize`, `/login`, `/register`, `/forgot`, `/reset`, `/token`). After five wrong passwords for a name, further
 tries for that name from the same address wait, up to five minutes; the name still signs in from anywhere else.
 
+Presence (who else has a shared deck open, encrypted like everything else) is passed on to the other members and
+never stored. Each member may send up to 120 a minute per deck; this limit is fixed and does not depend on
+`RATE_LIMIT`.
+
 ## Backup
 
 Back up the volume `data` (the database file `brainspace-sync.db` and the folder `media/`), and with Postgres the

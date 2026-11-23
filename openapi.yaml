@@ -118,8 +118,9 @@ paths:
                       it does not know. `share`: documents with several members, their keys and roles (`/keys`,
                       `/members`). `events`: `/api/v1/events` tells about new updates as they come. `snapshot-owner`:
                       only a document's owner writes its snapshot. `oidc-pkce`: sign-in through OpenID Connect
-                      providers uses PKCE.
-                    examples: [[share, events, snapshot-owner, oidc-pkce]]
+                      providers uses PKCE. `presence`: `/api/v1/docs/{doc}/presence` passes a member's presence on to the
+                      other members' event streams.
+                    examples: [[share, events, snapshot-owner, oidc-pkce, presence]]
                   maxUploadBytes: { type: integer }
                   auth:
                     type: object
@@ -176,7 +177,14 @@ paths:
     get:
       summary: Be told when a document changes (server-sent events)
       responses:
-        "200": { description: "A stream: `event: doc` with the document's id as data whenever a document of the user got an update, a member or a key.", content: { text/event-stream: {} } }
+        "200":
+          description: |
+            A stream of events; an app ignores kinds it does not know.
+            `event: doc` with the document's id as data whenever a document of the user got an update, a member or a key.
+            `event: presence` (feature `presence`) when another member sent presence for a document of the user; the
+            data is JSON on one line, `{"doc":"<id>","from":"<user name>","data":"<the bytes, base64>"}`. Presence
+            that would fill more than half of a slow stream's buffer is dropped.
+          content: { text/event-stream: {} }
   /api/v1/docs:
     get:
       summary: The user's documents, their own and those shared with them
@@ -226,6 +234,24 @@ paths:
       responses:
         "204": { description: Replaced; the snapshot has the number `upto`. }
         "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/docs/{doc}/presence:
+    parameters:
+      - { $ref: "#/components/parameters/doc" }
+    post:
+      summary: Tell the document's other members' apps about the caller, e.g. where they are (feature `presence`)
+      description: |
+        The body is up to 4 KiB of bytes, encrypted by the app; the server does not store them. It passes them on as
+        `event: presence` to the event streams of the document's other members, not to the caller's own devices. Any
+        member may send presence, readers too, up to 120 a minute (two a second) per document.
+      requestBody: { content: { application/octet-stream: {} } }
+      responses:
+        "204": { description: Passed on to the streams that are open now. }
+        "400": { description: The body is empty. }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413": { description: Larger than 4 KiB. }
+        "429":
+          description: Too many from this member for this document; `Retry-After` tells the seconds to wait.
+          headers: { Retry-After: { schema: { type: integer } } }
   /api/v1/docs/{doc}/media/query:
     parameters:
       - { $ref: "#/components/parameters/doc" }
