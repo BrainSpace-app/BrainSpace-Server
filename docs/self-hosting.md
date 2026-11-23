@@ -150,7 +150,8 @@ adding or removing a member), so the API cannot be used to list the names that h
 
 Apps that know invitations offer a deck to someone instead of sharing it at once: the other person sees the
 invitation in their app and gets the deck's changes and keys only after accepting. Anyone can block a user, who then
-cannot find, invite or share with them. Older apps share at once. With `INVITATIONS=required` in `.env`, every new
+cannot find, invite or share with them; decks they already share stay shared until one of them leaves or removes the
+other. Invitations from an account you block with `user disable` disappear and cannot be accepted. Older apps share at once. With `INVITATIONS=required` in `.env`, every new
 share becomes an invitation, also from older apps; set it once everyone uses an app that can accept invitations.
 
 ## Backup

@@ -69,6 +69,15 @@ func (l *limiter) allow(address string) (bool, time.Duration) {
 	return true, 0
 }
 
+// giveBack returns a token taken for a request that did not count.
+func (l *limiter) giveBack(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if b, ok := l.buckets[key]; ok {
+		b.tokens = min(l.burst, b.tokens+1)
+	}
+}
+
 // limited answers 429 to an address that sends too many requests to the sign-in routes.
 func (s *Server) limited(next http.HandlerFunc) http.HandlerFunc {
 	if s.limiter == nil {

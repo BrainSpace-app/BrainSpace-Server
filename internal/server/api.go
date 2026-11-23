@@ -111,7 +111,7 @@ func (s *Server) shareable(w http.ResponseWriter, r *http.Request, caller *store
 		noSuchUser(w)
 		return nil
 	}
-	blocked, err := s.store.Blocks(r.Context(), other.ID, caller.ID)
+	blocked, err := s.store.Blocks(r.Context(), other.ID, caller)
 	if err != nil {
 		s.failStore(w, err)
 		return nil
@@ -513,10 +513,12 @@ func (s *Server) getMembers(w http.ResponseWriter, r *http.Request, user *store.
 		s.failStore(w, err)
 		return
 	}
-	invited, err := s.store.Invited(r.Context(), doc)
-	if err != nil {
-		s.failStore(w, err)
-		return
+	invited := []store.Member{}
+	if doc.Role == "owner" {
+		if invited, err = s.store.Invited(r.Context(), doc); err != nil {
+			s.failStore(w, err)
+			return
+		}
 	}
 	type entry struct {
 		Name  string `json:"name"`
@@ -627,15 +629,31 @@ func (s *Server) deleteMember(w http.ResponseWriter, r *http.Request, user *stor
 }
 
 func (s *Server) invite(w http.ResponseWriter, r *http.Request, user *store.User, doc *store.Doc, other *store.User, role string, keys []store.DocKey) {
-	if s.invites != nil {
-		if ok, wait := s.invites.allow(strconv.FormatInt(user.ID, 10)); !ok {
+	again, err := s.store.IsInvited(r.Context(), doc, other.ID)
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	limiterKey := strconv.FormatInt(user.ID, 10)
+	counted := s.invites != nil && !again
+	if counted {
+		if ok, wait := s.invites.allow(limiterKey); !ok {
 			w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
 			fail(w, http.StatusTooManyRequests, "too many invitations; try again later")
 			return
 		}
 	}
-	if err := s.store.Invite(r.Context(), doc, other.ID, role, keys); err != nil {
+	invited, err := s.store.Invite(r.Context(), doc, other.ID, role, keys)
+	if counted && (err != nil || !invited) {
+		s.invites.giveBack(limiterKey)
+	}
+	if err != nil {
 		s.failStore(w, err)
+		return
+	}
+	if !invited {
+		s.hub.tell([]int64{other.ID}, doc.ID)
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	s.hub.invited(other.ID)
@@ -707,6 +725,7 @@ func (s *Server) declineInvitation(w http.ResponseWriter, r *http.Request, user 
 		return
 	}
 	s.hub.invited(user.ID)
+	s.hub.tell([]int64{i.OwnerID}, i.DocID)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -719,36 +738,34 @@ func (s *Server) listBlocked(w http.ResponseWriter, r *http.Request, user *store
 	writeJSON(w, http.StatusOK, names)
 }
 
-// block keeps a user from finding, inviting or sharing with the caller. Blocking a name without an account answers
-// the same, so it does not tell which names have one.
+// block keeps a user from finding, inviting or sharing with the caller. A name without an account is blocked the
+// same way, for whoever takes it, so neither the answer nor the list tells which names have one.
 func (s *Server) block(w http.ResponseWriter, r *http.Request, user *store.User) {
-	other, err := s.store.UserByName(r.Context(), r.PathValue("name"))
-	if errors.Is(err, store.ErrNotFound) {
-		w.WriteHeader(http.StatusNoContent)
+	name := store.CleanName(r.PathValue("name"))
+	if !ValidName(name) {
+		fail(w, http.StatusBadRequest, "not a user name")
 		return
 	}
+	if name == user.Name {
+		fail(w, http.StatusBadRequest, "you cannot block yourself")
+		return
+	}
+	dropped, err := s.store.Block(r.Context(), user.ID, name)
 	if err != nil {
 		s.failStore(w, err)
 		return
 	}
-	if other.ID == user.ID {
-		fail(w, http.StatusBadRequest, "you cannot block yourself")
-		return
+	if len(dropped) > 0 {
+		s.hub.invited(user.ID)
 	}
-	if err := s.store.Block(r.Context(), user.ID, other.ID); err != nil {
-		s.failStore(w, err)
-		return
+	for _, i := range dropped {
+		s.hub.tell([]int64{i.OwnerID}, i.DocID)
 	}
-	s.hub.invited(user.ID)
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) unblock(w http.ResponseWriter, r *http.Request, user *store.User) {
-	other, err := s.store.UserByName(r.Context(), r.PathValue("name"))
-	if err == nil {
-		err = s.store.Unblock(r.Context(), user.ID, other.ID)
-	}
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
+	if err := s.store.Unblock(r.Context(), user.ID, r.PathValue("name")); err != nil {
 		s.failStore(w, err)
 		return
 	}

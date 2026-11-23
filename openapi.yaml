@@ -279,7 +279,7 @@ paths:
     get:
       summary: Who has the document
       responses:
-        "200": { description: "The owner first, then members, then people invited who have not answered.", content: { application/json: { schema: { type: array, items: { type: object, properties: { name: { type: string }, role: { $ref: "#/components/schemas/Role" }, state: { enum: [member, invited], description: With `collab`. } } } } } } }
+        "200": { description: "The owner first, then members, and for the owner the people invited who have not answered.", content: { application/json: { schema: { type: array, items: { type: object, properties: { name: { type: string }, role: { $ref: "#/components/schemas/Role" }, state: { enum: [member, invited], description: With `collab`. } } } } } } }
   /api/v1/docs/{doc}/members/{name}:
     parameters:
       - { $ref: "#/components/parameters/doc" }
@@ -291,6 +291,7 @@ paths:
         `/api/v1/invitations` and get neither its updates nor its keys until they accept. Without it the user becomes a
         member at once, as apps without `collab` expect, unless the server is set up with `INVITATIONS=required`:
         then every new member is invited. For a member, the request changes the role and adds keys either way.
+        Changing the role of a pending invitation does not count against `INVITE_LIMIT`.
       parameters:
         - { name: invite, in: query, required: false, schema: { enum: ["1"] } }
       requestBody:
@@ -352,7 +353,7 @@ paths:
         "404": { description: There is no such invitation }
   /api/v1/users/me/blocked:
     get:
-      summary: The names the caller blocked (feature `collab`)
+      summary: The names the caller blocked (feature `collab`), accounts by their name now
       responses:
         "200": { description: The names, content: { application/json: { schema: { type: array, items: { type: string } } } } }
   /api/v1/users/me/blocked/{name}:
@@ -362,11 +363,13 @@ paths:
       summary: Block a user
       description: |
         The blocked user gets the same 404 for the caller as for a name without an account: they cannot look up the
-        caller's key, invite them or share with them. Their open invitations to the caller are removed. Blocking a
-        name without an account answers 204 as well, so the answer does not tell which names have one.
+        caller's key, invite them or share with them. Their open invitations to the caller are removed. Decks the two
+        share already stay shared, and the owner can still give the other new keys; leaving or removing ends them.
+        A name without an account is blocked too, for whoever takes it later, and listed like any other, so neither
+        the answer nor the list tells which names have an account.
       responses:
         "204": { description: Blocked }
-        "400": { description: The caller named themselves }
+        "400": { description: The caller named themselves, or the name is not a user name }
         "429": { $ref: "#/components/responses/TooManyLookups" }
     delete:
       summary: Lift a block

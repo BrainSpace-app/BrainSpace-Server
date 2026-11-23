@@ -182,11 +182,16 @@ func TestBlocking(t *testing.T) {
 
 			bob.expect(204, "PUT", "/users/me/blocked/nobody", nil)
 			bob.expect(400, "PUT", "/users/me/blocked/bob", nil)
-			if got := string(bob.expect(200, "GET", "/users/me/blocked", nil)); strings.TrimSpace(got) != `["ada"]` {
+			bob.expect(400, "PUT", "/users/me/blocked/not%20a%20name", nil)
+			// a name without an account is listed like one with, so the list tells nothing either
+			if got := string(bob.expect(200, "GET", "/users/me/blocked", nil)); strings.TrimSpace(got) != `["ada","nobody"]` {
 				t.Fatalf("bob's blocks: %s", got)
 			}
 			bob.expect(204, "DELETE", "/users/me/blocked/ada", nil)
 			bob.expect(204, "DELETE", "/users/me/blocked/nobody", nil)
+			if got := string(bob.expect(200, "GET", "/users/me/blocked", nil)); strings.TrimSpace(got) != `[]` {
+				t.Fatalf("bob's blocks after lifting them: %s", got)
+			}
 			ada.expect(200, "GET", "/users/bob/key", nil)
 			ada.expect(202, "PUT", "/docs/"+deck+"/members/bob?invite=1", shareBody("read", keyID))
 		})
@@ -197,6 +202,7 @@ func TestInvitationLimit(t *testing.T) {
 	p := collaborators(t, "", func(c *config.Config) { c.InviteLimit = 2 })
 	p.ada.expect(202, "PUT", "/docs/"+deck+"/members/bob?invite=1", shareBody("read", keyID))
 	p.ada.expect(202, "PUT", "/docs/"+deck+"/members/carol?invite=1", shareBody("read", keyID))
+	p.ada.expect(202, "PUT", "/docs/"+deck+"/members/carol?invite=1", shareBody("write", keyID))
 	status, _, headers := p.ada.call("PUT", "/docs/"+deck+"/members/dave?invite=1", shareBody("read", keyID))
 	if status != 429 || headers.Get("Retry-After") == "" {
 		t.Fatalf("one invitation too many: %d %v", status, headers)
@@ -260,5 +266,85 @@ func TestInviteeIsTold(t *testing.T) {
 	p.bob.expect(204, "POST", "/invitations/ada/"+deck+"/accept", nil)
 	if n, _ := res.Body.Read(buffer); !strings.HasPrefix(string(buffer[:n]), "event: doc\ndata: "+deck+"\n\n") {
 		t.Fatalf("event after accepting: %q", buffer[:n])
+	}
+}
+
+func TestABlockLeavesWhatIsShared(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			p := collaborators(t, database, nil)
+			p.ada.expect(204, "PUT", "/docs/"+deck+"/members/bob", shareBody("read", keyID))
+			p.bob.expect(204, "PUT", "/users/me/blocked/ada", nil)
+			p.ada.expect(200, "GET", "/users/bob/key", nil)
+			p.ada.expect(204, "PUT", "/docs/"+deck+"/members/bob", shareBody("write", keyID))
+			p.bob.expect(204, "DELETE", "/docs/"+deck+"/members/bob", nil)
+			p.ada.expect(404, "GET", "/users/bob/key", nil)
+		})
+	}
+}
+
+func TestInvitationsOfABlockedAccountAreGone(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			p := collaborators(t, database, nil)
+			p.ada.expect(202, "PUT", "/docs/"+deck+"/members/bob?invite=1", shareBody("read", keyID))
+			ada, _ := p.f.store.UserByName(context.Background(), "ada")
+			if err := p.f.store.SetDisabled(context.Background(), ada.ID, true); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(p.bob.expect(200, "GET", "/invitations", nil)); strings.TrimSpace(got) != "[]" {
+				t.Fatalf("invitations of a blocked account: %s", got)
+			}
+			p.bob.expect(404, "POST", "/invitations/ada/"+deck+"/accept", nil)
+		})
+	}
+}
+
+func TestInvitingSomeoneWhoBecameAMember(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			p := collaborators(t, database, nil)
+			p.ada.expect(204, "PUT", "/docs/"+deck+"/members/bob", shareBody("read", keyID))
+			ctx := context.Background()
+			ada, _ := p.f.store.UserByName(ctx, "ada")
+			bob, _ := p.f.store.UserByName(ctx, "bob")
+			doc, _ := p.f.store.Doc(ctx, ada.ID, deck)
+			invited, err := p.f.store.Invite(ctx, doc, bob.ID, "write", nil)
+			if err != nil || invited {
+				t.Fatalf("inviting a member: %v %v", invited, err)
+			}
+			if got := string(p.ada.expect(200, "GET", "/docs/"+deck+"/members", nil)); strings.Count(got, `"bob"`) != 1 || !strings.Contains(got, `{"name":"bob","role":"write","state":"member"}`) {
+				t.Fatalf("members: %s", got)
+			}
+		})
+	}
+}
+
+func TestOnlyTheOwnerSeesWhoIsInvited(t *testing.T) {
+	p := collaborators(t, "", nil)
+	p.ada.expect(204, "PUT", "/docs/"+deck+"/members/bob", shareBody("read", keyID))
+	p.ada.expect(202, "PUT", "/docs/"+deck+"/members/carol?invite=1", shareBody("read", keyID))
+	if got := string(p.bob.expect(200, "GET", "/docs/"+deck+"/members", nil)); strings.Contains(got, "carol") {
+		t.Fatalf("a member sees who is invited: %s", got)
+	}
+}
+
+func TestTheOwnerIsToldOfADecline(t *testing.T) {
+	p := collaborators(t, "", nil)
+	p.ada.expect(202, "PUT", "/docs/"+deck+"/members/bob?invite=1", shareBody("read", keyID))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", p.f.server.URL+"/api/v1/events", nil)
+	req.Header.Set("Authorization", "Bearer "+p.ada.access)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	buffer := make([]byte, 256)
+	_, _ = res.Body.Read(buffer)
+	p.bob.expect(204, "POST", "/invitations/ada/"+deck+"/decline", nil)
+	if n, _ := res.Body.Read(buffer); string(buffer[:n]) != "event: doc\ndata: "+deck+"\n\n" {
+		t.Fatalf("the owner's event: %q", buffer[:n])
 	}
 }
