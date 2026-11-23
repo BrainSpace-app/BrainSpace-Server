@@ -122,8 +122,8 @@ paths:
                       it does not know. `share`: documents with several members, their keys and roles (`/keys`,
                       `/members`). `events`: `/api/v1/events` tells about new updates as they come. `snapshot-owner`:
                       only a document's owner writes its snapshot. `oidc-pkce`: sign-in through OpenID Connect
-                      providers uses PKCE.
-                    examples: [[share, events, snapshot-owner, oidc-pkce]]
+                      providers uses PKCE. `logout-all`: `/api/v1/logout/all` signs the account out everywhere.
+                    examples: [[share, events, snapshot-owner, oidc-pkce, logout-all]]
                   maxUploadBytes: { type: integer }
                   auth:
                     type: object
@@ -150,6 +150,11 @@ paths:
   /api/v1/logout:
     post:
       summary: End this sign-in; its tokens stop working
+      responses:
+        "204": { description: Done }
+  /api/v1/logout/all:
+    post:
+      summary: "End every sign-in of the account, this one too, e.g. after a device was lost (feature `logout-all`)"
       responses:
         "204": { description: Done }
   /api/v1/keys:

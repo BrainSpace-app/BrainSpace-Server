@@ -430,10 +430,11 @@ func (s *Store) ResetPassword(ctx context.Context, hash, passwordHash string) (*
 		return nil, err
 	}
 	return user, s.tx(ctx, func(tx *sql.Tx) error {
-		for _, query := range []string{`DELETE FROM mail_tokens WHERE user_id = ?`, `DELETE FROM tokens WHERE user_id = ?`} {
-			if _, err := s.exec(ctx, tx, query, user.ID); err != nil {
-				return err
-			}
+		if _, err := s.exec(ctx, tx, `DELETE FROM mail_tokens WHERE user_id = ?`, user.ID); err != nil {
+			return err
+		}
+		if err := s.signOut(ctx, tx, user.ID); err != nil {
+			return err
 		}
 		_, err := s.exec(ctx, tx, `UPDATE users SET password_hash = ?, email_verified = 1 WHERE id = ?`, passwordHash, user.ID)
 		return err
@@ -470,7 +471,7 @@ func (s *Store) SetDisabled(ctx context.Context, id int64, disabled bool) error 
 		v := 0
 		if disabled {
 			v = 1
-			if _, err := s.exec(ctx, tx, `DELETE FROM tokens WHERE user_id = ?`, id); err != nil {
+			if err := s.signOut(ctx, tx, id); err != nil {
 				return err
 			}
 		}
@@ -612,7 +613,12 @@ type Grant struct {
 // AddTokens stores tokens of a grant by their hashes; none works past the end of the session.
 func (s *Store) AddTokens(ctx context.Context, grant Grant, tokens ...NewToken) error {
 	s.dropExpiredTokens(ctx)
-	return s.tx(ctx, func(tx *sql.Tx) error { return s.addTokens(ctx, tx, grant, tokens) })
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if err := s.lockUser(ctx, tx, grant.UserID); err != nil {
+			return err
+		}
+		return s.addTokens(ctx, tx, grant, tokens)
+	})
 }
 
 func (s *Store) dropExpiredTokens(ctx context.Context) {
@@ -652,7 +658,13 @@ func (s *Store) UseRefreshToken(ctx context.Context, hash string, grace time.Dur
 		var regranted int
 		query := `SELECT user_id, session, used_at, regranted, session_ends FROM tokens WHERE hash = ? AND kind = 'refresh' AND expires_at >= ?`
 		if s.postgres {
-			// two uses at once: the second waits and sees the first
+			// the account first, as signing out locks it, then the token: two uses at once wait for each other
+			if err := s.row(ctx, tx, `SELECT user_id FROM tokens WHERE hash = ?`, hash).Scan(&userID); err != nil {
+				return notFound(err)
+			}
+			if err := s.lockUser(ctx, tx, userID); err != nil {
+				return err
+			}
 			query += ` FOR UPDATE`
 		}
 		err := s.row(ctx, tx, query, hash, now()).Scan(&userID, &session, &usedAt, &regranted, &ends)
@@ -724,6 +736,41 @@ func (s *Store) TokenUser(ctx context.Context, hash, kind string) (*User, string
 		return nil, "", ErrNotFound
 	}
 	return u, session, nil
+}
+
+// DeleteSessions signs the account out everywhere: it removes its tokens and the codes of finished sign-ins that
+// were not exchanged yet.
+func (s *Store) DeleteSessions(ctx context.Context, userID int64) error {
+	return s.tx(ctx, func(tx *sql.Tx) error { return s.signOut(ctx, tx, userID) })
+}
+
+func (s *Store) signOut(ctx context.Context, tx *sql.Tx, userID int64) error {
+	if err := s.lockUser(ctx, tx, userID); err != nil {
+		return err
+	}
+	for _, query := range []string{`DELETE FROM tokens WHERE user_id = ?`, `DELETE FROM auth_requests WHERE user_id = ?`} {
+		if _, err := s.exec(ctx, tx, query, userID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// lockUser makes issuing tokens and signing out of one account wait for each other on Postgres, where a delete
+// does not see rows another transaction inserts meanwhile. SQLite runs one writing transaction at a time anyway.
+func (s *Store) lockUser(ctx context.Context, tx *sql.Tx, userID int64) error {
+	if !s.postgres {
+		return nil
+	}
+	_, err := s.exec(ctx, tx, `SELECT id FROM users WHERE id = ? FOR NO KEY UPDATE`, userID)
+	return err
+}
+
+// SessionActive tells whether the sign-in still has tokens.
+func (s *Store) SessionActive(ctx context.Context, session string) (bool, error) {
+	var n int
+	err := s.row(ctx, s.db, `SELECT COUNT(*) FROM tokens WHERE session = ?`, session).Scan(&n)
+	return n > 0, err
 }
 
 // DeleteSession removes all tokens of a sign-in.

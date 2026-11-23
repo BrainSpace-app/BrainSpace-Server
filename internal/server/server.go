@@ -30,7 +30,7 @@ const APIVersion = 1
 
 // Features names the optional abilities of this server, which /api/v1/info lists. An app uses one only when the
 // server lists it; openapi.yaml says what each one means.
-var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce"}
+var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all"}
 
 // Server serves the sign-in pages and the API.
 type Server struct {
@@ -106,6 +106,7 @@ func (s *Server) Handler() http.Handler {
 	}
 	api("GET /api/v1/me", s.me)
 	api("POST /api/v1/logout", s.logout)
+	api("POST /api/v1/logout/all", s.logoutAll)
 	api("GET /api/v1/keys", s.getKeys)
 	api("PUT /api/v1/keys", s.putKeys)
 	api("GET /api/v1/users/{name}/key", s.userKey)
@@ -254,6 +255,13 @@ func (s *Server) authenticated(next func(http.ResponseWriter, *http.Request, *st
 
 type sessionKey struct{}
 
+// sessionActive tells whether the request's sign-in was not ended since the request began.
+func (s *Server) sessionActive(r *http.Request) bool {
+	session, _ := r.Context().Value(sessionKey{}).(string)
+	active, err := s.store.SessionActive(r.Context(), session)
+	return err != nil || active
+}
+
 // --- telling apps that a document changed ---
 
 type hub struct {
@@ -292,6 +300,9 @@ func (h *hub) tell(userIDs []int64, docID string) {
 	}
 }
 
+// eventPing is how often an events stream is kept alive, and checked to still belong to a sign-in.
+var eventPing = 25 * time.Second
+
 func (s *Server) events(w http.ResponseWriter, r *http.Request, user *store.User) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -304,7 +315,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, user *store.User
 	defer stop()
 	_, _ = io.WriteString(w, ": connected\n\n")
 	flusher.Flush()
-	ping := time.NewTicker(25 * time.Second)
+	ping := time.NewTicker(eventPing)
 	defer ping.Stop()
 	for {
 		select {
@@ -313,6 +324,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, user *store.User
 		case doc := <-ch:
 			_, _ = io.WriteString(w, "event: doc\ndata: "+doc+"\n\n")
 		case <-ping.C:
+			if !s.sessionActive(r) {
+				return
+			}
 			_, _ = io.WriteString(w, ": ping\n\n")
 		}
 		flusher.Flush()

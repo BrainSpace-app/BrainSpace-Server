@@ -9,6 +9,9 @@
 - A refresh token used several times at once can no longer leave working tokens in a session its reuse ended, and
   a retry of a refresh token whose new token was already used ends the sign-in.
 - A database error during a refresh answers 500, so the app tries again instead of signing out.
+- `POST /api/v1/logout/all` (feature `logout-all`) and `user signout` sign an account out everywhere. A refresh
+  under way at that moment gets no new tokens, sign-ins not yet exchanged for tokens are dropped, and open event
+  streams of an ended sign-in close within 25 seconds (also after `user disable` and a password reset).
 
 ## 0.1.0 (2026-11-21)
 

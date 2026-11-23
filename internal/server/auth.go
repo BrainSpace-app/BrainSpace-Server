@@ -885,3 +885,13 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request, _ *store.User) {
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// logoutAll signs the account out on every device, this one too: for a device that was lost.
+func (s *Server) logoutAll(w http.ResponseWriter, r *http.Request, user *store.User) {
+	if err := s.store.DeleteSessions(r.Context(), user.ID); err != nil {
+		s.failStore(w, err)
+		return
+	}
+	s.log.Info("signed out everywhere", "user", user.Name)
+	w.WriteHeader(http.StatusNoContent)
+}

@@ -123,6 +123,7 @@ docker compose exec server brainspace-sync user email <name> <email>   # the add
 docker compose exec server brainspace-sync user passwd <name>
 docker compose exec server brainspace-sync user disable <name>    # blocks the account and signs it out everywhere
 docker compose exec server brainspace-sync user enable <name>
+docker compose exec server brainspace-sync user signout <name>    # signs the account out on every device, e.g. after a lost phone
 ```
 
 The account's password is not the sync password. A new account password, set by you or through the link in a mail,
@@ -145,6 +146,11 @@ tries for that name from the same address wait, up to five minutes; the name sti
 Requests have 10 minutes to send their body, and longer when `MAX_UPLOAD_MB` is raised above 64 (10 minutes per
 64 MB), so an upload of that size gets through a slow connection; a body that takes longer gets `408`. Idle
 connections close after 2 minutes.
+
+## Lost devices
+
+`user signout <name>` signs an account out on every device without blocking it, and an app can do the same for its
+own account (`POST /api/v1/logout/all`). An event stream the lost device holds open closes within 25 seconds.
 
 ## Backup
 
