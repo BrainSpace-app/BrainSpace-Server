@@ -73,7 +73,8 @@
   once no longer overwrite each other's keys (412). `GET /api/v1/keys` sends the `ETag` that `If-Match` needs.
 - Changing the password through the API (`PUT /api/v1/account/password`) ends pending mailed links, such as one to
   change the address, as the account page does.
-- A refresh at the moment of a password change no longer keeps its new tokens.
+- A refresh at the moment of a password change no longer keeps its new tokens, and a sign-in whose code was not
+  exchanged yet ends with the change.
 - `GET /api/v1/sessions` names a sign-in on the account page "Account page" instead of leaving it unnamed.
 - A failed image upload no longer removes the file of a parallel upload of the same image.
 

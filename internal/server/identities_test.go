@@ -309,3 +309,28 @@ func TestChangingThePasswordThroughTheAPIEndsAPendingEmailChange(t *testing.T) {
 		})
 	}
 }
+
+func TestChangingThePasswordEndsASignInNotYetExchanged(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			f.addUser("ada", "correct horse battery")
+			ada := f.signIn("ada", "correct horse battery")
+			window, page, verifier := f.authorize()
+			res, err := window.PostForm(f.server.URL+"/login", url.Values{"request": {formValue(page, "request")}, "username": {"ada"}, "password": {"correct horse battery"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			location, err := res.Location()
+			if err != nil {
+				t.Fatalf("not sent back to the app: %d", res.StatusCode)
+			}
+			ada.expect(204, "PUT", "/account/password", []byte(`{"current":"correct horse battery","password":"a long new password"}`))
+			form := url.Values{"grant_type": {"authorization_code"}, "code": {location.Query().Get("code")}, "code_verifier": {verifier}, "redirect_uri": {redirectURI}}
+			if _, status := f.tokens(form); status != 400 {
+				t.Fatalf("exchanging a code from before the password changed: %d", status)
+			}
+		})
+	}
+}

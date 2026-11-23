@@ -660,7 +660,8 @@ func (s *Store) CancelEmailChange(ctx context.Context, userID int64) error {
 	return err
 }
 
-// ChangePassword sets the account's password and ends all its sign-ins but keep, and the links sent by mail.
+// ChangePassword sets the account's password and ends all its sign-ins but keep, codes not yet exchanged, and the
+// links sent by mail.
 func (s *Store) ChangePassword(ctx context.Context, userID int64, hash, keep string) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		if err := s.lockUser(ctx, tx, userID); err != nil {
@@ -670,6 +671,9 @@ func (s *Store) ChangePassword(ctx context.Context, userID int64, hash, keep str
 			return err
 		}
 		if _, err := s.exec(ctx, tx, `DELETE FROM mail_tokens WHERE user_id = ?`, userID); err != nil {
+			return err
+		}
+		if _, err := s.exec(ctx, tx, `DELETE FROM auth_requests WHERE user_id = ?`, userID); err != nil {
 			return err
 		}
 		_, err := s.exec(ctx, tx, `DELETE FROM tokens WHERE user_id = ? AND session <> ?`, userID, keep)
