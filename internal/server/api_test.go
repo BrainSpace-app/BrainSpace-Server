@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strconv"
@@ -217,6 +218,37 @@ func TestMembersUploadOnlySoMuch(t *testing.T) {
 			ada.expect(200, "POST", "/docs/"+deck+"/updates", megabyte)
 			if left, _ := filepath.Glob(filepath.Join(f.cfg.DataDir, "media", "*", "*")); len(left) != 1 {
 				t.Fatalf("files: %v", left)
+			}
+		})
+	}
+}
+
+func TestOwnersDeleteAnUpdate(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			ada, eve := sharedDeck(f)
+			eve.expect(200, "POST", "/docs/"+deck+"/updates", []byte("eve's large update"))
+			ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("three"))
+			used := func() string {
+				var me struct{ UsedBytes int64 }
+				_ = json.Unmarshal(ada.expect(200, "GET", "/me", nil), &me)
+				return strconv.FormatInt(me.UsedBytes, 10)
+			}
+			if got := used(); got != "26" {
+				t.Fatalf("used before: %s", got)
+			}
+
+			eve.expect(403, "DELETE", "/docs/"+deck+"/updates/2", nil)
+			ada.expect(404, "DELETE", "/docs/"+deck+"/updates/9", nil)
+			ada.expect(400, "DELETE", "/docs/"+deck+"/updates/two", nil)
+			ada.expect(204, "DELETE", "/docs/"+deck+"/updates/2", nil)
+			ada.expect(404, "DELETE", "/docs/"+deck+"/updates/2", nil)
+			if got := eve.updates(deck, 0); len(got) != 2 || got[1] != "one" || got[3] != "three" {
+				t.Fatalf("updates after the delete: %v", got)
+			}
+			if got := used(); got != "8" {
+				t.Fatalf("used after: %s", got)
 			}
 		})
 	}

@@ -879,6 +879,18 @@ func (s *Store) Snapshot(ctx context.Context, doc *Doc, upto int64, data []byte)
 	})
 }
 
+// DeleteUpdate removes one update; its bytes leave the owner's usage.
+func (s *Store) DeleteUpdate(ctx context.Context, doc *Doc, seq int64) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		var size int64
+		if err := s.row(ctx, tx, `DELETE FROM doc_updates WHERE doc_pk = ? AND seq = ? RETURNING LENGTH(data)`, doc.PK, seq).Scan(&size); err != nil {
+			return notFound(err)
+		}
+		_, err := s.exec(ctx, tx, `UPDATE docs SET bytes = bytes - ? WHERE pk = ?`, size, doc.PK)
+		return err
+	})
+}
+
 // --- images ---
 
 // MediaIDs lists the document's images.

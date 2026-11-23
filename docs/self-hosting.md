@@ -146,7 +146,8 @@ A member who may write to a deck someone else shared with them fills that owner'
 limited, per owner, across all of that owner's decks: `MEMBER_WRITES_PER_MINUTE` (default 120, 0 for none) updates
 and images per minute, and `MEMBER_MB_PER_DAY` (default 512, 0 for none, else at least `MAX_UPLOAD_MB`) megabytes
 per day. Both refill evenly over time, and an upload that is refused does not count. The app waits and tries again
-(answer 429 with `Retry-After`). An owner's own writes are never limited.
+(answer 429 with `Retry-After`). An owner's own writes are never limited; an owner can delete an update a member
+sent (`DELETE /api/v1/docs/{doc}/updates/{seq}`), which frees its bytes.
 
 ## Backup
 

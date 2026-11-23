@@ -222,6 +222,20 @@ paths:
         "413": { description: Larger than the server allows for one upload. }
         "429": { $ref: "#/components/responses/TooManyWrites" }
         "507": { description: The storage of the document's owner is full. }
+  /api/v1/docs/{doc}/updates/{seq}:
+    parameters:
+      - { $ref: "#/components/parameters/doc" }
+      - { name: seq, in: path, required: true, schema: { type: integer, minimum: 1 } }
+    delete:
+      summary: Delete one update (owner only), e.g. a broken one or one a member should not have sent
+      description: |
+        Its bytes leave the owner's usage, and the members' apps are told that the document changed. Apps that have
+        applied the update already keep its changes; the server no longer hands it out. Needs `write-limits`.
+      responses:
+        "204": { description: Deleted }
+        "400": { description: Not the number of an update. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /api/v1/docs/{doc}/snapshot:
     parameters:
       - { $ref: "#/components/parameters/doc" }

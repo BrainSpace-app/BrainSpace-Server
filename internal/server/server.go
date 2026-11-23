@@ -107,6 +107,7 @@ func (s *Server) Handler() http.Handler {
 	api("GET /api/v1/docs", s.listDocs)
 	api("GET /api/v1/docs/{doc}/updates", s.getUpdates)
 	api("POST /api/v1/docs/{doc}/updates", s.postUpdate)
+	api("DELETE /api/v1/docs/{doc}/updates/{seq}", s.deleteUpdate)
 	api("PUT /api/v1/docs/{doc}/snapshot", s.putSnapshot)
 	api("POST /api/v1/docs/{doc}/media/query", s.queryMedia)
 	api("GET /api/v1/docs/{doc}/media/{id}", s.getMedia)

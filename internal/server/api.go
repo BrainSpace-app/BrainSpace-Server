@@ -302,6 +302,29 @@ func coversWhatWasRead(w http.ResponseWriter, r *http.Request, doc *store.Doc, u
 	return true
 }
 
+// deleteUpdate removes one update, e.g. a broken one or one a member should not have sent. Only the owner may.
+func (s *Server) deleteUpdate(w http.ResponseWriter, r *http.Request, user *store.User) {
+	doc := s.doc(w, r, user, false)
+	if doc == nil {
+		return
+	}
+	if doc.Role != "owner" {
+		fail(w, http.StatusForbidden, "only the owner of a document deletes its updates")
+		return
+	}
+	seq, err := strconv.ParseInt(r.PathValue("seq"), 10, 64)
+	if err != nil || seq < 1 {
+		fail(w, http.StatusBadRequest, "not the number of an update")
+		return
+	}
+	if err := s.store.DeleteUpdate(r.Context(), doc, seq); err != nil {
+		s.failStore(w, err)
+		return
+	}
+	s.changed(r, doc)
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // --- images ---
 
 func (s *Server) mediaPath(doc *store.Doc, id string) string {

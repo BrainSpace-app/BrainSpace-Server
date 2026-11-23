@@ -7,6 +7,7 @@
   update.
 - A member's writes into decks of someone else are limited per owner: `MEMBER_WRITES_PER_MINUTE` (default 120) and
   `MEMBER_MB_PER_DAY` (default 512), answered with 429 and `Retry-After`. An owner's own writes are not limited.
+- An owner deletes a single update (`DELETE /api/v1/docs/{doc}/updates/{seq}`); its bytes leave the owner's usage.
 
 ## 0.1.0 (2026-11-21)
 
