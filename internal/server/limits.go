@@ -73,13 +73,17 @@ func (s *Server) limited(next http.HandlerFunc) http.HandlerFunc {
 			next(w, r)
 			return
 		}
-		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+		setRetryAfter(w, wait)
 		if r.URL.Path == "/token" {
 			fail(w, http.StatusTooManyRequests, "too many requests")
 			return
 		}
 		s.message(w, http.StatusTooManyRequests, "Too many attempts", "Wait a minute, then try again.")
 	}
+}
+
+func setRetryAfter(w http.ResponseWriter, wait time.Duration) {
+	w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
 }
 
 // clientIP is the address a request came from: the connection's, or, from a trusted proxy, the last address in
