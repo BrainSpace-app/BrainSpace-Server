@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- The quota is checked as an upload is stored, so parallel uploads cannot overshoot it.
+- The quota is checked as an upload is stored, so parallel uploads cannot overshoot it. Parallel uploads of one
+  image keep it, also when it fills the storage.
 
 ## 0.1.0 (2026-11-21)
 

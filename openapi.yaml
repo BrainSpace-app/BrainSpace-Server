@@ -249,6 +249,7 @@ paths:
       responses:
         "204": { description: Stored }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "507": { description: The storage of the document's owner is full. }
   /api/v1/docs/{doc}/keys:
     parameters:
       - { $ref: "#/components/parameters/doc" }
