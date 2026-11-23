@@ -99,6 +99,7 @@ paths:
         "200": { description: Tokens, content: { application/json: { schema: { $ref: "#/components/schemas/Tokens" } } } }
         "400": { description: "`invalid_grant`: the code or refresh token is wrong, used or too old. `invalid_client`: the client_id is not the app's." }
         "429": { description: Too many requests from this address; `Retry-After` says when to try again. }
+        "500": { description: "The server could not store the tokens, e.g. a database error. A refresh token is not used up and the sign-in stays: try again later. A code is used up: sign in again." }
   /api/v1/info:
     get:
       summary: What the server is and how one signs in

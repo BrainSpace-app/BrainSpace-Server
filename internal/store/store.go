@@ -611,33 +611,42 @@ type Grant struct {
 
 // AddTokens stores tokens of a grant by their hashes; none works past the end of the session.
 func (s *Store) AddTokens(ctx context.Context, grant Grant, tokens ...NewToken) error {
+	s.dropExpiredTokens(ctx)
+	return s.tx(ctx, func(tx *sql.Tx) error { return s.addTokens(ctx, tx, grant, tokens) })
+}
+
+func (s *Store) dropExpiredTokens(ctx context.Context) {
 	_, _ = s.exec(ctx, s.db, `DELETE FROM tokens WHERE expires_at < ?`, now())
-	return s.tx(ctx, func(tx *sql.Tx) error {
-		for _, t := range tokens {
-			expires := time.Now().Add(t.TTL)
-			if expires.After(grant.SessionEnds) {
-				expires = grant.SessionEnds
-			}
-			if _, err := s.exec(ctx, tx, `INSERT INTO tokens (hash, user_id, kind, session, parent, session_ends, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-				t.Hash, grant.UserID, t.Kind, grant.Session, grant.Parent, grant.SessionEnds.UnixMilli(), expires.UnixMilli()); err != nil {
-				return err
-			}
+}
+
+func (s *Store) addTokens(ctx context.Context, db queryer, grant Grant, tokens []NewToken) error {
+	for _, t := range tokens {
+		expires := time.Now().Add(t.TTL)
+		if expires.After(grant.SessionEnds) {
+			expires = grant.SessionEnds
 		}
-		return nil
-	})
+		if _, err := s.exec(ctx, db, `INSERT INTO tokens (hash, user_id, kind, session, parent, session_ends, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			t.Hash, grant.UserID, t.Kind, grant.Session, grant.Parent, grant.SessionEnds.UnixMilli(), expires.UnixMilli()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ErrReused is returned for a refresh token that was used before: the session it belongs to has been ended.
 var ErrReused = errors.New("the refresh token was used before")
 
-// UseRefreshToken takes a refresh token and returns the grant to issue the next tokens for. A token works once;
-// within grace after that it works one more time, in place of the tokens its first use issued (whose answer may
-// not have arrived). Any other reuse means someone else has a copy: it ends the session and returns ErrReused.
-// sessionEnds is the end of a session that has none noted yet.
-func (s *Store) UseRefreshToken(ctx context.Context, hash string, grace time.Duration, sessionEnds time.Time) (*Grant, error) {
+// UseRefreshToken takes a refresh token, stores the next tokens in its place and returns the grant they were issued
+// for. A token works once; within grace after that it works one more time, in place of the tokens its first use
+// issued (whose answer may not have arrived). Any other reuse means someone else has a copy: it ends the session
+// and returns ErrReused. sessionEnds is the end of a session that has none noted yet. All of it is one transaction,
+// so tokens issued for a use cannot outlast a reuse that ends the session at the same time.
+func (s *Store) UseRefreshToken(ctx context.Context, hash string, grace time.Duration, sessionEnds time.Time, tokens ...NewToken) (*Grant, error) {
+	s.dropExpiredTokens(ctx)
 	var grant *Grant
 	reused := ""
 	err := s.tx(ctx, func(tx *sql.Tx) error {
+		grant, reused = nil, ""
 		var userID, usedAt, ends int64
 		var session string
 		var regranted int
@@ -650,12 +659,22 @@ func (s *Store) UseRefreshToken(ctx context.Context, hash string, grace time.Dur
 		if err != nil {
 			return notFound(err)
 		}
+		if s.postgres {
+			// a reuse deletes the whole session: tokens another use of it is adding must be committed by then
+			if _, err := s.exec(ctx, tx, `SELECT pg_advisory_xact_lock(hashtext(?))`, session); err != nil {
+				return err
+			}
+		}
+		var usedChildren int
+		if err := s.row(ctx, tx, `SELECT COUNT(*) FROM tokens WHERE parent = ? AND used_at <> 0`, hash).Scan(&usedChildren); err != nil {
+			return err
+		}
 		switch {
 		case usedAt == 0:
 			if _, err := s.exec(ctx, tx, `UPDATE tokens SET used_at = ? WHERE hash = ?`, now(), hash); err != nil {
 				return err
 			}
-		case regranted == 0 && now()-usedAt <= grace.Milliseconds():
+		case regranted == 0 && usedChildren == 0 && now()-usedAt <= grace.Milliseconds():
 			if _, err := s.exec(ctx, tx, `DELETE FROM tokens WHERE parent = ?`, hash); err != nil {
 				return err
 			}
@@ -671,16 +690,20 @@ func (s *Store) UseRefreshToken(ctx context.Context, hash string, grace time.Dur
 		if ends != 0 {
 			grant.SessionEnds = time.UnixMilli(ends)
 		}
-		return nil
+		u, err := scanUser(s.row(ctx, tx, `SELECT `+userColumns+` FROM users WHERE id = ?`, userID))
+		if err != nil {
+			return notFound(err)
+		}
+		if u.Disabled {
+			return ErrNotFound
+		}
+		return s.addTokens(ctx, tx, *grant, tokens)
 	})
 	if err != nil {
 		return nil, err
 	}
 	if reused != "" {
 		return nil, ErrReused
-	}
-	if u, err := s.User(ctx, grant.UserID); err != nil || u.Disabled {
-		return nil, ErrNotFound
 	}
 	return grant, nil
 }
