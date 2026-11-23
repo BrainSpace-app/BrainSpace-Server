@@ -13,10 +13,11 @@ import (
 // sessionID names a sign-in in the API; the id in tokens.session itself stays on the server.
 func sessionID(session string) string { return hashToken("session\n" + session)[:22] }
 
-// deviceName is the name an app gives its device at /token, when it is a plausible one. Control and format
-// characters (bidi overrides, zero-width spaces) could make a name look like another one, so they make it unusable.
+// deviceName is the name an app gives its device at /token, when it is a plausible one. Bidi controls and invisible
+// spaces could make a name look like another one, so they make it unusable. Other format characters stay: Persian
+// needs the zero-width non-joiner, and emoji sequences the joiner.
 func deviceName(name string) string {
-	if !utf8.ValidString(name) || strings.ContainsFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) {
+	if !utf8.ValidString(name) || strings.ContainsFunc(name, misleading) {
 		return ""
 	}
 	name = strings.TrimSpace(name)
@@ -24,6 +25,16 @@ func deviceName(name string) string {
 		name = strings.TrimSpace(string([]rune(name)[:64]))
 	}
 	return name
+}
+
+func misleading(r rune) bool {
+	switch {
+	case unicode.IsControl(r), unicode.Is(unicode.Bidi_Control, r):
+		return true
+	case r == '\u200b', r == '\u2060', r == '\ufeff':
+		return true
+	}
+	return false
 }
 
 func (s *Server) listSessions(w http.ResponseWriter, r *http.Request, user *store.User) {

@@ -138,7 +138,8 @@ func TestARenewalDoesNotBringAnEndedSessionBack(t *testing.T) {
 }
 
 func TestDeviceNames(t *testing.T) {
-	for given, want := range map[string]string{"  Laptop  ": "Laptop", "a\x00b": "", "\xff": "", "\u202epotpal": "", "a\u200bb": "",
+	for given, want := range map[string]string{"  Laptop  ": "Laptop", "a\x00b": "", "\xff": "", "\u202epotpal": "", "a\u200bb": "", "\u2066x": "",
+		"گوشی\u200cمن": "گوشی\u200cمن", "Ada's 👨\u200d👩\u200d👧 iPad": "Ada's 👨\u200d👩\u200d👧 iPad",
 		strings.Repeat("ä", 70): strings.Repeat("ä", 64), strings.Repeat("ä", 63) + " ab": strings.Repeat("ä", 63)} {
 		if got := deviceName(given); got != want {
 			t.Errorf("deviceName(%q) = %q", given, got)
