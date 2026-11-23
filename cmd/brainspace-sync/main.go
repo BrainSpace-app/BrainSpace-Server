@@ -146,8 +146,12 @@ func user(ctx context.Context, st *store.Store, args []string) error {
 			if u.Role == store.RoleAdmin {
 				state += "  (admin)"
 			}
-			if u.Quota != nil {
-				state += fmt.Sprintf("  (quota %d MB)", *u.Quota>>20)
+			switch {
+			case u.Quota == nil:
+			case *u.Quota == 0:
+				state += "  (no quota)"
+			default:
+				state += fmt.Sprintf("  (quota %d MB)", (*u.Quota+1<<20-1)>>20)
 			}
 			if u.Disabled {
 				state += "  (blocked)"
