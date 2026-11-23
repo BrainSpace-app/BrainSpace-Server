@@ -81,9 +81,9 @@ func TestInfoTellsNoVersion(t *testing.T) {
 
 func TestABodyThatComesTooSlowlyIsCut(t *testing.T) {
 	f := start(t, "", nil)
+	f.srv.bodyTimeout = time.Second
 	f.addUser("ada", "password of ada")
 	ada := f.signIn("ada", "password of ada")
-	f.srv.bodyTimeout = 200 * time.Millisecond
 
 	conn, err := net.Dial("tcp", strings.TrimPrefix(f.server.URL, "http://"))
 	if err != nil {
@@ -97,10 +97,9 @@ func TestABodyThatComesTooSlowlyIsCut(t *testing.T) {
 		t.Fatalf("no answer to a body that stopped coming: %v", err)
 	}
 	res.Body.Close()
-	if res.StatusCode != http.StatusBadRequest {
+	if res.StatusCode != http.StatusRequestTimeout {
 		t.Fatalf("a body that stopped coming: %d", res.StatusCode)
 	}
-	// the events stream, which sends no body, stays open past that time
 	req, _ := http.NewRequest("GET", f.server.URL+"/api/v1/events", nil)
 	req.Header.Set("Authorization", "Bearer "+ada.access)
 	stream, err := http.DefaultClient.Do(req)
@@ -108,7 +107,7 @@ func TestABodyThatComesTooSlowlyIsCut(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer stream.Body.Close()
-	time.Sleep(400 * time.Millisecond)
+	time.Sleep(2 * time.Second)
 	ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("change"))
 	events := bufio.NewReader(stream.Body)
 	line, err := events.ReadString('\n')
@@ -117,5 +116,14 @@ func TestABodyThatComesTooSlowlyIsCut(t *testing.T) {
 	}
 	if err != nil {
 		t.Fatalf("the events stream after the body timeout: %v", err)
+	}
+}
+
+func TestTheBodyTimeFollowsTheUploadLimit(t *testing.T) {
+	if got := bodyTimeoutFor(64 << 20); got != 10*time.Minute {
+		t.Fatalf("for the default limit: %v", got)
+	}
+	if got := bodyTimeoutFor(512 << 20); got != 80*time.Minute {
+		t.Fatalf("for 512 MB: %v", got)
 	}
 }

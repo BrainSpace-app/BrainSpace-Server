@@ -142,8 +142,9 @@ period for a lost answer) signs that device out, since someone else may have a c
 (`/authorize`, `/login`, `/register`, `/forgot`, `/reset`, `/token`). After five wrong passwords for a name, further
 tries for that name from the same address wait, up to five minutes; the name still signs in from anywhere else.
 
-Requests have 10 minutes to send their body, an upload of up to `MAX_UPLOAD_MB`; idle connections close after 2
-minutes.
+Requests have 10 minutes to send their body, and longer when `MAX_UPLOAD_MB` is raised above 64 (10 minutes per
+64 MB), so an upload of that size gets through a slow connection; a body that takes longer gets `408`. Idle
+connections close after 2 minutes.
 
 ## Backup
 

@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Request bodies have 10 minutes to arrive, and idle connections close after 2 minutes.
+- Request bodies have 10 minutes to arrive (more with a `MAX_UPLOAD_MB` above 64) and get `408` after that, and idle
+  connections close after 2 minutes.
 
 ## 0.1.0 (2026-11-21)
 
