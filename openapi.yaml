@@ -80,9 +80,9 @@ paths:
       summary: The sign-in page
       security: []
       parameters:
-        - { name: client_id, in: query, required: true, description: "`brainspace` for the BrainSpace apps, or a client registered in the server's config.yaml (`clients`).", schema: { type: string } }
+        - { name: client_id, in: query, required: true, description: "`brainspace` for the BrainSpace apps, `web` for the web app the server itself serves at /app/ (feature `web`), or a client registered in the server's config.yaml (`clients`).", schema: { type: string } }
         - { name: response_type, in: query, required: true, schema: { const: code } }
-        - { name: redirect_uri, in: query, required: true, description: "For `brainspace`: an address on the user's computer (http://127.0.0.1:<port>/…, http://localhost:<port>/…) or brainspace://…. For a registered client: one of its redirect_uris, exactly.", schema: { type: string } }
+        - { name: redirect_uri, in: query, required: true, description: "For `brainspace`: an address on the user's computer (http://127.0.0.1:<port>/…, http://localhost:<port>/…) or brainspace://…. For `web`: `<PUBLIC_URL>/app/callback`, exactly. For a registered client: one of its redirect_uris, exactly.", schema: { type: string } }
         - { name: state, in: query, required: true, schema: { type: string } }
         - { name: code_challenge, in: query, required: true, description: "BASE64URL(SHA-256(code_verifier))", schema: { type: string } }
         - { name: code_challenge_method, in: query, required: true, schema: { const: S256 } }
@@ -90,10 +90,63 @@ paths:
       responses:
         "200": { description: "The page: a form for email address (or user name) and password and a button per OpenID Connect provider, as far as the server's configuration enables them, with links to create an account and to reset a forgotten password where the server offers that. After signing in the browser is redirected to `redirect_uri?code=…&state=…`." }
         "400": { description: The request is not valid, e.g. a redirect to another computer. }
+  /app/:
+    get:
+      summary: The web app the server serves (feature `web`)
+      security: []
+      description: |
+        The built web app from `WEB_APP_DIR`, at `/app/`. Every answer carries the web app's own
+        Content-Security-Policy: no inline script (a build may add its own hashes), `connect-src 'self'`,
+        `worker-src 'self'`, and forms may be sent only to the registered redirect `<PUBLIC_URL>/app/callback`.
+        The shell, the service worker and the manifest are sent `no-cache` so an update is picked up; other files
+        may sit in a cache for a few minutes. A path that names no file gets `index.html` when the request accepts
+        HTML, so the app's client-side routes work; directories are never listed.
+      responses:
+        "200": { description: A file of the web app. }
+        "404": { description: There is no such file, and the request accepts no HTML. }
+  /app/callback:
+    post:
+      summary: Complete the web app's sign-in (feature `web`)
+      security: []
+      description: |
+        After signing in at `/authorize` with `client_id=web` and `redirect_uri=<PUBLIC_URL>/app/callback`, the
+        browser lands on GET `<PUBLIC_URL>/app/callback?code=…` (served as the app's page), and the app's callback
+        page posts the code and its PKCE verifier here. The refresh token is set as an `HttpOnly`, `Secure`,
+        `SameSite=Strict` cookie named `bs_web_refresh`, scoped to path `/token` — script in the page cannot read
+        it — and the answer's body carries only the access token, for the app to keep in memory. Renewing at
+        `/token` with `client_id=web` likewise takes the refresh token only from that cookie and answers with the
+        next one in the cookie, never in the body.
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [code, code_verifier]
+              properties:
+                code: { type: string, description: The code the browser was sent back with. }
+                code_verifier: { type: string }
+      responses:
+        "200":
+          description: The access token; the `Set-Cookie` header carries the refresh token in the cookie.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  access_token: { type: string }
+                  refresh_token: { type: string, description: "Always empty for the web app's client: the refresh token travels only in the cookie." }
+                  token_type: { type: string, const: Bearer }
+                  expires_in: { type: integer }
+        "400": { description: "`invalid_grant`: the code or verifier is wrong, used or too old, or was issued to another client." }
+        "429": { description: Too many requests from this address; `Retry-After` says when to try again. }
   /token:
     post:
       summary: Exchange a code or a refresh token for tokens
       security: []
+      description: |
+        For the web app's client `web` (feature `web`), a refresh token is taken only from the `bs_web_refresh`
+        cookie (sent to `/token` only, because of its path), never from the body, and the answer sets the next
+        refresh token in that cookie instead of returning it in the body.
       requestBody:
         content:
           application/x-www-form-urlencoded:
@@ -153,8 +206,12 @@ paths:
                       `login-hint`: `/authorize` takes `login_hint`. `oidc-available`: each provider in `auth.oidc` has
                       `available`; without the feature, treat every provider as available.
                       `identities`: `/api/v1/account/identities`, `/api/v1/account/password` and its `/link`. `roles`:
-                      `/api/v1/me` has `role`, and `quotaBytes` is the account's own quota.
-                    examples: [[share, events, snapshot-owner, oidc-pkce, logout-all, clients, events-ticket, presence, account, sessions, collab, write-limits, login-hint, oidc-available, identities, roles]]
+                      `/api/v1/me` has `role`, and `quotaBytes` is the account's own quota. `web`: the server serves a
+                      built web app at `/app/` (WEB_APP_DIR); it signs in as the client `web` with the redirect
+                      `<PUBLIC_URL>/app/callback` (POST `/app/callback` completes it), its refresh token is kept in an
+                      HttpOnly, Secure, SameSite=Strict cookie scoped to `/token`, and its event stream opens with an
+                      `events-ticket` ticket.
+                    examples: [[share, events, snapshot-owner, oidc-pkce, logout-all, clients, events-ticket, presence, account, sessions, collab, write-limits, login-hint, oidc-available, identities, roles, web]]
                   maxUploadBytes: { type: integer }
                   auth:
                     type: object
