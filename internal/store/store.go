@@ -1985,7 +1985,11 @@ func (s *Store) transferOwner(ctx context.Context, tx *sql.Tx, i *Invitation, us
 			return err
 		}
 	}
-	_, err = s.exec(ctx, tx, `UPDATE doc_members SET role = 'write' WHERE doc_pk = ? AND role = 'owner' AND user_id <> ?`, i.DocPK, userID)
+	if _, err := s.exec(ctx, tx, `UPDATE doc_members SET role = 'write' WHERE doc_pk = ? AND role = 'owner' AND user_id <> ?`, i.DocPK, userID); err != nil {
+		return err
+	}
+	// the deck has a new owner now: no other offer to take it over stays open
+	_, err = s.exec(ctx, tx, `DELETE FROM doc_invitations WHERE doc_pk = ? AND role = 'owner' AND user_id <> ?`, i.DocPK, userID)
 	return err
 }
 

@@ -818,6 +818,7 @@ func (s *Server) deleteMember(w http.ResponseWriter, r *http.Request, user *stor
 	}
 	s.log.Info("sharing ended", "doc", doc.ID, "owner", doc.Owner, "member", other.Name, "by", user.Name)
 	s.hub.tell([]int64{other.ID}, doc.ID)
+	s.hub.invited(other.ID) // an open offer to take the deck over may have ended with it
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -892,6 +893,16 @@ func (s *Server) acceptInvitation(w http.ResponseWriter, r *http.Request, user *
 	if i == nil {
 		return
 	}
+	// who else was offered the deck, to tell them when the offer is taken back by a transfer
+	var alsoOffered []store.Member
+	if i.Role == "owner" {
+		offered, err := s.store.Invited(r.Context(), &store.Doc{PK: i.DocPK})
+		if err != nil {
+			s.failStore(w, err)
+			return
+		}
+		alsoOffered = offered
+	}
 	if err := s.store.Accept(r.Context(), i, user.ID, s.cfg.QuotaBytes); err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			fail(w, http.StatusConflict, "you have a deck of your own with the same origin")
@@ -909,6 +920,11 @@ func (s *Server) acceptInvitation(w http.ResponseWriter, r *http.Request, user *
 	}
 	if i.Role == "owner" {
 		s.log.Info("ownership transferred", "doc", i.DocID, "from", i.Owner, "to", user.Name)
+		for _, m := range alsoOffered {
+			if m.UserID != user.ID {
+				s.hub.invited(m.UserID)
+			}
+		}
 	}
 	s.hub.invited(user.ID)
 	w.WriteHeader(http.StatusNoContent)

@@ -588,7 +588,8 @@ paths:
         (`POST /api/v1/invitations/{owner}/{doc}/accept`): the document's bytes then count toward their storage, and
         the caller becomes a member with `write`. Until they accept, nothing changes. Once the caller is not the
         owner anymore, their account can be deleted while the deck stays shared. Offering again replaces the open
-        offer; sharing with the member again or ending sharing with them takes it back.
+        offer; sharing with the member again or ending sharing with them takes it back, and accepting one offer
+        takes the other open offers back.
       requestBody:
         content:
           application/json:

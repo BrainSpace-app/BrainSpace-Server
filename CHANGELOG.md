@@ -5,8 +5,8 @@
 - `POST /api/v1/docs/{doc}/owner` (feature `transfer-ownership`) offers a deck to a member with `write`; when they
   accept the invitation, they become its owner, the old owner a member with `write`, and the deck's bytes count toward
   the new owner's storage (refused with 507 when that is full). Until then nothing changes; sharing with the member
-  again or ending the sharing takes the offer back. An account that is not the owner anymore can be deleted while
-  its decks stay shared.
+  again or ending the sharing takes the offer back, and accepting one offer takes the other open offers back. An
+  account that is not the owner anymore can be deleted while its decks stay shared.
 - Stored password hashes whose parameters cost much more than the server's own (more than four times the memory
   times passes), or that are not written exactly in the usual format, are refused.
 - Request bodies have 10 minutes to arrive (more with a `MAX_UPLOAD_MB` above 64) and get `408` after that, and idle

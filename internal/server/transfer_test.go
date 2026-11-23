@@ -176,6 +176,31 @@ func TestSharingAgainCancelsATransfer(t *testing.T) {
 	}
 }
 
+func TestOnlyOneTransferOfferStaysOpen(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			p := collaborators(t, database, nil)
+			ada, bob, carol := p.ada, p.bob, p.carol
+			ctx := context.Background()
+
+			ada.expect(204, "PUT", "/docs/"+deck+"/members/bob", shareBody("write", keyID))
+			ada.expect(204, "PUT", "/docs/"+deck+"/members/carol", shareBody("write", keyID))
+			ada.expect(202, "POST", "/docs/"+deck+"/owner", []byte(`{"name":"bob"}`))
+			ada.expect(202, "POST", "/docs/"+deck+"/owner", []byte(`{"name":"carol"}`))
+
+			bob.expect(204, "POST", "/invitations/ada/"+deck+"/accept", nil)
+			if got := string(carol.expect(200, "GET", "/invitations", nil)); strings.TrimSpace(got) != "[]" {
+				t.Fatalf("carol's invitations after the transfer: %s", got)
+			}
+			carol.expect(404, "POST", "/invitations/ada/"+deck+"/accept", nil)
+			bobUser, _ := p.f.store.UserByName(ctx, "bob")
+			if owner, _ := ownerOf(t, p, deck); owner != bobUser.ID {
+				t.Fatalf("owner after both offers: %d", owner)
+			}
+		})
+	}
+}
+
 func TestATransferThatDoesNotFitIntoTheNewOwnersStorage(t *testing.T) {
 	for name, database := range databases(t) {
 		t.Run(name, func(t *testing.T) {
