@@ -415,7 +415,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	name := store.CleanName(r.PostFormValue("username"))
 	again := func(status int, message string) {
-		s.page(w, status, "login", pageData{Title: "Sign in", Request: request.ID, Name: name, Error: message})
+		s.page(w, status, "login", pageData{Title: "Sign in", Request: request.ID, ForAccount: request.ForAccount, Name: name, Error: message})
 	}
 	client := s.clientIP(r)
 	if wait := s.failures.wait(name, client); wait > 0 {
@@ -436,7 +436,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	s.failures.clear(name, client)
 	// an account someone created here themselves counts once its address is confirmed
 	if s.mail != nil && user.Email != "" && !user.EmailVerified {
-		s.page(w, http.StatusForbidden, "login", pageData{Title: "Sign in", Request: request.ID, Name: name, Unverified: true,
+		s.page(w, http.StatusForbidden, "login", pageData{Title: "Sign in", Request: request.ID, ForAccount: request.ForAccount, Name: name, Unverified: true,
 			Info: "Confirm your email address first: open the link we sent to " + user.Email + "."})
 		return
 	}
@@ -462,7 +462,7 @@ func (s *Server) registerPage(w http.ResponseWriter, r *http.Request) {
 		s.expired(w)
 		return
 	}
-	s.page(w, http.StatusOK, "register", pageData{Title: "Create an account", Request: request.ID})
+	s.page(w, http.StatusOK, "register", pageData{Title: "Create an account", Request: request.ID, ForAccount: request.ForAccount})
 }
 
 const (
@@ -524,7 +524,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	}
 	name, email, password := store.CleanName(r.PostFormValue("username")), store.CleanName(r.PostFormValue("email")), r.PostFormValue("password")
 	again := func(status int, message string) {
-		s.page(w, status, "register", pageData{Title: "Create an account", Request: request.ID, Name: name, Email: email, Error: message})
+		s.page(w, status, "register", pageData{Title: "Create an account", Request: request.ID, ForAccount: request.ForAccount, Name: name, Email: email, Error: message})
 	}
 	switch {
 	case !validEmail(email):
@@ -543,7 +543,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	emailTaken := func() {
 		// not told apart from success where mail can be sent: the page must not reveal who has an account
 		if s.mail != nil {
-			s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID, Name: email,
+			s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID, ForAccount: request.ForAccount, Name: email,
 				Info: "Check your mail: we sent a link to " + email + ". Open it, then sign in here."})
 			return
 		}
@@ -572,7 +572,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.sendVerification(r.Context(), user)
-	s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID, Name: email, Unverified: true,
+	s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID, ForAccount: request.ForAccount, Name: email, Unverified: true,
 		Info: "Check your mail: we sent a link to " + email + ". Open it, then sign in here."})
 }
 
@@ -586,7 +586,7 @@ func (s *Server) resendVerification(w http.ResponseWriter, r *http.Request) {
 	if user, err := s.store.UserByLogin(r.Context(), login); err == nil && !user.EmailVerified && user.PasswordHash != "" {
 		s.sendVerification(r.Context(), user)
 	}
-	s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID, Name: login, Unverified: true,
+	s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID, ForAccount: request.ForAccount, Name: login, Unverified: true,
 		Info: "If the account still needs it, the link is on its way. It can take a minute; look in the spam folder too."})
 }
 
@@ -617,7 +617,9 @@ func (s *Server) forgot(w http.ResponseWriter, r *http.Request) {
 		s.page(w, http.StatusBadRequest, "forgot", pageData{Title: "Forgot your password?", Email: email, Error: "Enter the email address of your account."})
 		return
 	}
-	if user, err := s.store.UserByEmail(r.Context(), email); err == nil && !user.Disabled {
+	// an account that signs in only through a provider gets no password this way: whoever changed its address with a
+	// stolen token would get a lasting sign-in
+	if user, err := s.store.UserByEmail(r.Context(), email); err == nil && !user.Disabled && user.PasswordHash != "" {
 		s.mailTo(r.Context(), user, "reset", resetTTL, "Set a new password for BrainSpace sync",
 			"someone, hopefully you, asked to set a new password for your BrainSpace sync account. This link works for an hour:", "/reset")
 	}

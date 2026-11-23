@@ -480,11 +480,18 @@ func (s *Store) ConfirmEmailChange(ctx context.Context, hash string) (*User, str
 		if err != nil {
 			return err
 		}
+		if u.Disabled {
+			return ErrNotFound
+		}
 		before = u
 		if n, err := s.exec(ctx, tx, `DELETE FROM mail_tokens WHERE hash = ?`, hash); err != nil {
 			return err
 		} else if n == 0 {
 			return ErrNotFound
+		}
+		// links mailed to the old address must not work for the account any more
+		if _, err := s.exec(ctx, tx, `DELETE FROM mail_tokens WHERE user_id = ? AND kind IN ('reset', 'verify')`, userID); err != nil {
+			return err
 		}
 		_, err = s.exec(ctx, tx, `UPDATE users SET email = ?, email_verified = 1 WHERE id = ?`, email, userID)
 		return userConflict(err)
@@ -498,8 +505,7 @@ func (s *Store) CancelEmailChange(ctx context.Context, userID int64) error {
 	return err
 }
 
-// ChangePassword sets the account's password and ends all its other sign-ins and links sent by mail, but the
-// sign-in keep.
+// ChangePassword sets the account's password and ends all its sign-ins but keep, and the links sent by mail.
 func (s *Store) ChangePassword(ctx context.Context, userID int64, hash, keep string) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		if _, err := s.exec(ctx, tx, `UPDATE users SET password_hash = ? WHERE id = ?`, hash, userID); err != nil {

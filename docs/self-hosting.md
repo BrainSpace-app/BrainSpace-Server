@@ -103,7 +103,9 @@ auth:
 Set the `SMTP_…` values in `.env` (see [`.env.example`](../.env.example)) and the server can send mail. Then:
 
 - The sign-in page has "Forgot your password?": the server sends a link to the account's address that sets a new
-  password. The link works once, for an hour; setting the password signs the account out on all devices.
+  password. The link works once, for an hour; setting the password signs the account out on all devices. An account
+  that has no password (it signs in only through a provider) gets no link, and a new address ends the links sent
+  to the old one.
 - Someone who creates an account themselves (with `registration: true`) gets a link to confirm their address and can
   sign in after opening it. An address you give with `user add` or `user email` needs no confirming.
 - The pages say the same whether or not an address has an account, and send at most one mail a minute to an address.
