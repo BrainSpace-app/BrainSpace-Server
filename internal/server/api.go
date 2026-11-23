@@ -71,6 +71,7 @@ func (s *Server) getKeys(w http.ResponseWriter, _ *http.Request, user *store.Use
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("ETag", keysETag(user.Keys))
 	_, _ = w.Write([]byte(user.Keys))
 }
 
@@ -89,7 +90,7 @@ func (s *Server) putKeys(w http.ResponseWriter, r *http.Request, user *store.Use
 	}
 	// the first keys can be set freely; replacing them needs If-Match, so two devices setting up at once do not
 	// overwrite each other's vault
-	if user.Keys != "" && r.Header.Get("If-Match") != `"`+hashToken(user.Keys)+`"` {
+	if user.Keys != "" && r.Header.Get("If-Match") != keysETag(user.Keys) {
 		fail(w, http.StatusPreconditionFailed, "the keys were changed meanwhile")
 		return
 	}
@@ -102,8 +103,12 @@ func (s *Server) putKeys(w http.ResponseWriter, r *http.Request, user *store.Use
 		s.failStore(w, err)
 		return
 	}
-	w.Header().Set("ETag", `"`+hashToken(string(data))+`"`)
+	w.Header().Set("ETag", keysETag(string(data)))
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func keysETag(keys string) string {
+	return `"` + hashToken(keys) + `"`
 }
 
 // noSuchUser is the answer for a user who does not exist, is blocked, has no key yet or blocked the caller, the same

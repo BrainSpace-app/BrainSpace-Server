@@ -662,8 +662,12 @@ func TestKeysAndSharing(t *testing.T) {
 			ada.expect(400, "PUT", "/keys", []byte(`{"vault":"x"}`))
 			_, _, header := ada.call("PUT", "/keys", []byte(`{"publicKey":"ada-public","vault":"wrapped"}`))
 			etag := header.Get("ETag")
-			if got := string(ada.expect(200, "GET", "/keys", nil)); !strings.Contains(got, `"vault":"wrapped"`) {
-				t.Fatalf("keys: %s", got)
+			status, got, header := ada.call("GET", "/keys", nil)
+			if status != 200 || !strings.Contains(string(got), `"vault":"wrapped"`) {
+				t.Fatalf("keys: %d %s", status, got)
+			}
+			if header.Get("ETag") != etag {
+				t.Fatalf("the keys' ETag: %q, the PUT's: %q", header.Get("ETag"), etag)
 			}
 			ada.expect(412, "PUT", "/keys", []byte(`{"publicKey":"other"}`))
 			ada.expect(204, "PUT", "/keys", []byte(`{"publicKey":"ada-public","vault":"rewrapped"}`), "If-Match", etag)
