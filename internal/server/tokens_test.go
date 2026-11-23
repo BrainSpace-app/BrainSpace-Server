@@ -2,11 +2,13 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"testing"
 	"time"
 
 	"github.com/BrainSpace-app/BrainSpace-Server/internal/config"
+	"github.com/BrainSpace-app/BrainSpace-Server/internal/store"
 )
 
 func TestTokensOnlyForTheApp(t *testing.T) {
@@ -94,6 +96,38 @@ func TestASessionEndsAfterItsLifetime(t *testing.T) {
 				t.Fatalf("refreshing an ended sign-in: %d", status)
 			}
 			short.expect(401, "GET", "/me", nil)
+		})
+	}
+}
+
+func TestSigningOutEverywhereWinsOverARefreshUnderWay(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			f := start(t, database, nil)
+			f.addUser("ada", "correct horse battery")
+			ada := f.signIn("ada", "correct horse battery")
+			user, _ := f.store.UserByName(ctx, "ada")
+
+			grant, err := f.store.UseRefreshToken(ctx, hashToken(ada.refresh), refreshGrace, time.Now().Add(time.Hour))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.store.CreateAuthRequest(ctx, store.AuthRequest{ID: "pending", RedirectURI: "brainspace:/cb"}, time.Minute); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.store.CompleteAuthRequest(ctx, "pending", user.ID, "code", time.Minute); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.store.DeleteSessions(ctx, user.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.store.AddTokens(ctx, *grant, store.NewToken{Hash: "late", Kind: "access", TTL: time.Hour}); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("tokens after signing out: %v", err)
+			}
+			if _, err := f.store.TakeAuthCode(ctx, "code"); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("a code after signing out: %v", err)
+			}
 		})
 	}
 }

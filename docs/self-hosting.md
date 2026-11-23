@@ -146,7 +146,7 @@ tries for that name from the same address wait, up to five minutes; the name sti
 ## Lost devices
 
 `user signout <name>` signs an account out on every device without blocking it, and an app can do the same for its
-own account (`POST /api/v1/logout/all`).
+own account (`POST /api/v1/logout/all`). An event stream the lost device holds open closes within 25 seconds.
 
 ## Backup
 

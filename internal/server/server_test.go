@@ -327,11 +327,14 @@ func TestSignInWithPassword(t *testing.T) {
 			ada.expect(401, "GET", "/me", nil)
 			(&session{f: f, access: fresh.AccessToken}).expect(401, "GET", "/me", nil)
 
-			// signing out everywhere ends every sign-in of the account
+			// signing out everywhere ends every sign-in of the account, and only of that account
+			f.addUser("carol", "a third password")
+			carol := f.signIn("carol", "a third password")
 			phone, laptop := f.signIn("ada", "correct horse battery"), f.signIn("ada", "correct horse battery")
 			laptop.expect(204, "POST", "/logout/all", nil)
 			phone.expect(401, "GET", "/me", nil)
 			laptop.expect(401, "GET", "/me", nil)
+			carol.expect(200, "GET", "/me", nil)
 			if _, status := f.refresh(phone.refresh); status != 400 {
 				t.Fatalf("refreshing after signing out everywhere: %d", status)
 			}
@@ -741,6 +744,29 @@ func TestEvents(t *testing.T) {
 	n, _ = res.Body.Read(buffer)
 	if got := string(buffer[:n]); got != "event: doc\ndata: "+deck+"\n\n" {
 		t.Fatalf("event: %q", got)
+	}
+}
+
+func TestEventsEndWithTheSignIn(t *testing.T) {
+	ping := eventPing
+	eventPing = 20 * time.Millisecond
+	t.Cleanup(func() { eventPing = ping })
+	f := start(t, "", nil)
+	f.addUser("ada", "correct horse battery")
+	ada := f.signIn("ada", "correct horse battery")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", f.server.URL+"/api/v1/events", nil)
+	req.Header.Set("Authorization", "Bearer "+ada.access)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	other := f.signIn("ada", "correct horse battery")
+	other.expect(204, "POST", "/logout/all", nil)
+	if _, err := io.ReadAll(res.Body); err != nil {
+		t.Fatalf("the stream did not end: %v", err)
 	}
 }
 
