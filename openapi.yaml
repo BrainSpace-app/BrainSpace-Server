@@ -289,7 +289,7 @@ paths:
   /api/v1/account/password:
     put:
       summary: Change the account's password (feature `identities`)
-      description: The account's other sign-ins end. An account without a password gets one through `/api/v1/account/password/link`.
+      description: The account's other sign-ins end, and so do the links mailed to it (reset, confirmation, address change). An account without a password gets one through `/api/v1/account/password/link`.
       requestBody:
         content:
           application/json:

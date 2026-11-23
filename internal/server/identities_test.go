@@ -287,3 +287,25 @@ func TestChangingThePasswordEndsResetLinks(t *testing.T) {
 		})
 	}
 }
+
+func TestChangingThePasswordThroughTheAPIEndsAPendingEmailChange(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			box := f.withMail()
+			f.addUser("ada", "correct horse battery")
+			user, _ := f.store.UserByName(t.Context(), "ada")
+			_ = f.store.SetEmail(t.Context(), user.ID, "ada@example.org", true)
+			ada := f.signIn("ada", "correct horse battery")
+			ada.expect(200, "PUT", "/account/email", []byte(`{"email":"ada@new.example.org","current":"correct horse battery"}`))
+			_, pending := box.next(t, 0)
+			ada.expect(204, "PUT", "/account/password", []byte(`{"current":"correct horse battery","password":"a long new password"}`))
+			if status, _ := get(t, browser(), pending); status != 400 {
+				t.Fatalf("the link of a change from before the password changed: %d", status)
+			}
+			if u, _ := f.store.UserByName(t.Context(), "ada"); u.Email != "ada@example.org" {
+				t.Fatalf("the address: %s", u.Email)
+			}
+		})
+	}
+}

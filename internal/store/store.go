@@ -1309,12 +1309,6 @@ func (s *Store) TouchSession(ctx context.Context, session string) error {
 	return err
 }
 
-// DeleteOtherSessions signs the account out everywhere but in the sign-in keep.
-func (s *Store) DeleteOtherSessions(ctx context.Context, userID int64, keep string) error {
-	_, err := s.exec(ctx, s.db, `DELETE FROM tokens WHERE user_id = ? AND session <> ?`, userID, keep)
-	return err
-}
-
 // DeleteSessions signs the account out everywhere: it removes its tokens and the codes of finished sign-ins that
 // were not exchanged yet.
 func (s *Store) DeleteSessions(ctx context.Context, userID int64) error {
