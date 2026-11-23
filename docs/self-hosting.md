@@ -142,13 +142,13 @@ period for a lost answer) signs that device out, since someone else may have a c
 (`/authorize`, `/login`, `/register`, `/forgot`, `/reset`, `/token`). After five wrong passwords for a name, further
 tries for that name from the same address wait, up to five minutes; the name still signs in from anywhere else.
 
-A member who may write to a deck someone else shared with them fills that owner's quota, so their writes are
-limited, per owner, across all of that owner's decks: `MEMBER_WRITES_PER_MINUTE` (default 120, 0 for none) updates
-and images per minute, and `MEMBER_MB_PER_DAY` (default 512, 0 for none, else at least `MAX_UPLOAD_MB`) megabytes
-per day. Both refill evenly over time, and an upload that stores nothing (refused, or an image that is there
-already) does not count. The answer is 429 with `Retry-After`; an app from before the feature `write-limits` shows it
-as a failed sync and goes on where it stopped at its next sync. An owner's own writes are never limited; an owner can delete an update a member
-sent (`DELETE /api/v1/docs/{doc}/updates/{seq}`), which frees its bytes.
+A member who may write to a deck someone else shared with them fills that owner's quota, so their writes are limited,
+per owner, across all of that owner's decks: `MEMBER_WRITES_PER_MINUTE` (default 120, 0 for none) updates and images per
+minute, and `MEMBER_MB_PER_DAY` (default 512 or `MAX_UPLOAD_MB` if that is larger, 0 for none, else at least
+`MAX_UPLOAD_MB`) megabytes per day. Both refill evenly over time, and an upload that stores nothing (refused, or an
+image that is there already) does not count. The answer is 429 with `Retry-After`; an app from before the feature
+`write-limits` shows it as a failed sync and goes on where it stopped at its next sync. An owner's own writes are never
+limited; an owner can delete an update a member sent (`DELETE /api/v1/docs/{doc}/updates/{seq}`), which frees its bytes.
 
 ## Backup
 

@@ -136,4 +136,8 @@ func TestMemberLimits(t *testing.T) {
 	if err != nil || c.MemberWritesPerMinute != 10 || c.MemberBytesPerDay != 64<<20 {
 		t.Fatalf("member limits: %+v %v", c, err)
 	}
+	c, err = load(t, "", map[string]string{"MAX_UPLOAD_MB": "1024"})
+	if err != nil || c.MemberBytesPerDay != 1024<<20 {
+		t.Fatalf("the default with large uploads: %+v %v", c, err)
+	}
 }

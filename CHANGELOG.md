@@ -7,7 +7,8 @@
 - A snapshot that carries `X-Seq`, the last update the app had read, is refused (409) when it would replace a later
   update.
 - A member's writes into decks of someone else are limited per owner: `MEMBER_WRITES_PER_MINUTE` (default 120) and
-  `MEMBER_MB_PER_DAY` (default 512), answered with 429 and `Retry-After`. An owner's own writes are not limited.
+  `MEMBER_MB_PER_DAY` (default 512, or `MAX_UPLOAD_MB` if larger), answered with 429 and `Retry-After`. An owner's own
+  writes are not limited.
 - An owner deletes a single update (`DELETE /api/v1/docs/{doc}/updates/{seq}`); its bytes leave the owner's usage.
 - `/api/v1/info` lists `write-limits` for the checked snapshots, the member limits and deleting an update.
 

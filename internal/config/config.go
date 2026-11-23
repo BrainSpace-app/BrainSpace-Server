@@ -172,7 +172,7 @@ func Load() (*Config, error) {
 	if c.MemberWritesPerMinute, err = strconv.Atoi(env("MEMBER_WRITES_PER_MINUTE", "120")); err != nil || c.MemberWritesPerMinute < 0 {
 		return nil, fmt.Errorf("MEMBER_WRITES_PER_MINUTE must be a number of writes per minute, not %q", os.Getenv("MEMBER_WRITES_PER_MINUTE"))
 	}
-	if c.MemberBytesPerDay, err = envBytes("MEMBER_MB_PER_DAY", 512<<20); err != nil {
+	if c.MemberBytesPerDay, err = envBytes("MEMBER_MB_PER_DAY", max(512<<20, c.MaxUploadBytes)); err != nil {
 		return nil, err
 	}
 	if c.TrustedProxies, err = prefixes(env("TRUSTED_PROXY", "")); err != nil {
