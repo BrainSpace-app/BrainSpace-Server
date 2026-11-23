@@ -32,7 +32,11 @@ docker compose -f docker-compose.yml -f docker-compose.postgres.yml up -d
 
 Accounts and documents then go to Postgres (volume `db`); images stay in `data`. The server waits for Postgres to be
 ready. Use the same two `-f` options for every later `docker compose` command. SQLite is enough for a household, a
-study group or a school; Postgres is for those who run it anyway or want several server instances.
+study group or a school; Postgres is for those who run it anyway.
+
+Run one instance of the server, with either database. It keeps a few things in memory that several instances
+behind a load balancer would not share: who is told about changes (`/api/v1/events`), the rate limits, the count
+of wrong passwords and the pause between mails to one address.
 
 ## HTTPS
 
@@ -48,6 +52,14 @@ sync.example.org {
 ```
 
 (`flush_interval -1` passes the server's change notifications on at once; with nginx use `proxy_buffering off`.)
+A client that opens the notifications with a ticket has it in the address, so it can appear in the proxy's access
+log; a ticket works once and for a minute only. Tickets and notifications live in the server's memory: run one
+server process per database.
+
+A web page served from another address than the server (a web app of your own, a web view) may call `/token` and the
+API only when its origin is in `CORS_ORIGINS` in `.env`, for example `CORS_ORIGINS=https://app.example.org`. List
+exact origins; `*` is refused. The origins of registered clients' `redirect_uris` (below) need no entry, and
+neither does the desktop app, which sends its requests from its own process.
 Behind a proxy, set `TRUSTED_PROXY` in `.env` to its address (for example `TRUSTED_PROXY=172.16.0.0/12` for a proxy
 in another container, or `127.0.0.1` on the same host without Docker), so the server limits sign-ins per client and
 not for all of them at once. Without it, the server ignores `X-Forwarded-For`. Or
@@ -82,6 +94,10 @@ auth:
         create_users: true                        # default false: only people who have an account here already
         allowed_domains: [example.org]            # optional: only verified addresses in these domains
         required_claim: { name: groups, value: brainspace }   # optional: only with this claim value
+        session_days: 7                           # optional: sign in at the provider again after 7 days
+        prompt: select_account                    # the default; "" sends none
+        admin_claim: { name: groups, value: brainspace-admins }   # optional: who is an administrator
+        quota_claim: brainspace_quota_mb                          # optional: each person's quota in MB
 ```
 
 - `auth.local.enabled: false` removes the password form; `auth.oidc.enabled: false` removes all providers. At least
@@ -97,34 +113,147 @@ auth:
   `preferred_username` (or the email's first part); a taken name gets a number. It keeps the email address only when
   the provider says it is verified and no other account has it. An account is tied to the provider's issuer and
   subject, never to an email address.
+- On every later sign-in, an address the provider has verified replaces the account's address when it changed
+  there, unless another account has it. The user name stays: others share decks with it. An address set with
+  `user email` is replaced the same way at the account's next sign-in through the provider.
+- A provider that leaves out `email_verified`, or sends it as false, gives no address: a new account gets none, an
+  existing one keeps the address it has, and `allowed_domains` refuses the sign-in.
+
+#### When the provider removes someone
+
+The provider decides at sign-in. A device that is signed in renews its tokens with this server, not with the
+provider, so a person removed at the provider (or who lost the group in `required_claim`) keeps their devices
+signed in until the sign-in ends: after `session_days` of that provider, or `SESSION_MAX_DAYS` when that comes
+first. Then the device has to sign in at the provider again, which refuses them. To lock someone out at once, run
+`user disable <name>` as well. `session_days` counts for sign-ins made after it is set: one made before keeps the
+end it got then.
+
+#### Signing in to the right account
+
+The server asks the provider to let the person pick the account (`prompt: select_account`), so someone with a
+private and a work account there is not signed in with the last one silently. An app that renews or adds a
+particular account sends `login_hint` to `/authorize`: the sign-in page shows it filled in, and the provider gets it
+too when it is an email address. Set `prompt` to `login` to have the provider ask for the password every time, or to `""` to send nothing.
+`none` is refused: it would fail for everyone not signed in at the provider already. A provider without an account
+chooser may handle `select_account` like `login`; if people have to type their password there on every sign-in,
+set `prompt: ""`.
+
+#### Linking a provider to an account
+
+An account is tied to a provider's identity only when it was made through the provider, or when the person links
+it: signed in, the app asks for a link (`POST /api/v1/account/identities/<provider>`) and opens it in a browser
+window. The window first shows that it is the account's owner, with the account's password or a sign-in through a
+provider already linked to it, since a link can be sent to anyone. Then the person signs in at the new provider, and
+that identity signs in to the account from then on. A person with a password account who later uses the company's
+provider links it this way instead of getting a second, empty account. The server never links by email address.
+
+An identity signs in to one account only. Unlinking one goes through a link and the same proof in a browser window
+(`DELETE /api/v1/account/identities/<id>` answers with the link), so a token taken from a device cannot take a way
+to sign in away; sign-ins made through it before stay. The last way to sign in cannot be unlinked; a password
+counts only while `auth.local` is enabled, and an identity only while its provider is configured. An account made
+through a provider gets a first password the same way, through a link (`POST /api/v1/account/password/link`), so a
+token taken from a device cannot add one. Changing a password needs the current one and signs the other devices out. A password lets
+the account sign in without its provider, so `session_days` and the provider's decisions no longer bind it; switch
+`auth.local` off where only the provider should decide.
+
+#### Roles and quotas from the provider
+
+`admin_claim` makes everyone whose identity token has the claim with the value (or a list holding it) an
+administrator, and everyone else who signs in through that provider a user. `quota_claim` names a claim holding the
+person's quota in megabytes, as a number or a numeric string, 0 for no limit; without the claim, or with a value
+that is no number, the account gets the server's `QUOTA_MB`. Both apply at every sign-in through the provider, and
+when an account links an identity there, and replace what `user admin` and `user quota` set: with them, the provider decides. Without them, a sign-in leaves the
+role and the quota as they are. When the role cannot be taken away, the sign-in fails. Like an allow list, a change at the provider counts from the next sign-in. Only one
+provider may set `admin_claim` and only one `quota_claim`, so an account linked to several providers gets them from
+one place.
+
+#### Notes on providers
+
+Not tested with each provider; from their documentation. Register a confidential client with the redirect address
+`<PUBLIC_URL>/oidc/<id>/callback`, and the scopes `openid email profile`.
+
+- **Keycloak**: `issuer: https://<host>/realms/<realm>`. Groups need a "Group Membership" mapper on the client
+  (claim name `groups`, "Full group path" off) for `required_claim`.
+- **Authentik**: `issuer: https://<host>/application/o/<application slug>/`. The `groups` claim comes with the
+  `profile` scope.
+- **Authelia**: `issuer: https://<host>`. Set `require_pkce: true` and `pkce_challenge_method: S256` on the client;
+  groups come with the `groups` scope (add it to `scopes`).
+- **Entra ID**: `issuer: https://login.microsoftonline.com/<tenant id>/v2.0`. Entra does not send `email_verified`
+  in every tenant: without it, accounts get no address, so use `required_claim` (e.g. a group's object id in `groups`)
+  instead of `allowed_domains`.
+- **Google**: `issuer: https://accounts.google.com`. Google refuses to sign in inside an app window: "Sign in with
+  the browser" in the app works. Anyone has a Google account, so with `create_users: true` set `allowed_domains`.
+
+### Other clients
+
+The BrainSpace apps sign in as the client `brainspace`, which may send the window back only to a port on the same
+computer or to the mobile app (`brainspace:`). Another app, such as a web app, needs an entry in `config.yaml`:
+
+```yaml
+clients:
+  - id: web
+    redirect_uris: [https://sync.example.org/app/callback]
+```
+
+It may then sign in with `client_id: web` and be sent back to one of its `redirect_uris`, exactly. Codes and refresh
+tokens belong to the client they were issued to: another client cannot use them. Clients have no secret, so they
+sign in with PKCE like the apps. A redirect is `https://`, or `http://` to `localhost` or `127.0.0.1`; its host is a
+name or an IPv4 address. A web page on the origin of one of the `redirect_uris` may call `/token` and the API
+from the browser (CORS); the sign-in pages stay closed to other origins. Removing a client from `config.yaml` signs
+it out everywhere at the next start, so every instance on one database needs the same `clients`, also during an
+update.
 
 ### Mail: confirming addresses and forgotten passwords
 
 Set the `SMTP_…` values in `.env` (see [`.env.example`](../.env.example)) and the server can send mail. Then:
 
 - The sign-in page has "Forgot your password?": the server sends a link to the account's address that sets a new
-  password. The link works once, for an hour; setting the password signs the account out on all devices.
+  password. The link works once, for an hour; setting the password signs the account out on all devices. An account
+  that has no password (it signs in only through a provider) gets no link, and a new address ends the links sent
+  to the old one.
 - Someone who creates an account themselves (with `registration: true`) gets a link to confirm their address and can
   sign in after opening it. An address you give with `user add` or `user email` needs no confirming.
+- An account that was never confirmed does not hold its address: someone else who creates an account with it
+  replaces it, and whoever opens the newest link the address gets owns the account (the mail names it). Once its link
+  no longer works (48 hours, longer when a new link was asked for), such an account is deleted the next time someone
+  registers, and its name is free again. Only accounts that hold nothing yet and never signed in are deleted or
+  replaced.
 - The pages say the same whether or not an address has an account, and send at most one mail a minute to an address.
 
 Without SMTP the server sends nothing: you set forgotten passwords with `user passwd`, and addresses are taken as
-given. With open registration, set up mail.
+given, unconfirmed. With open registration, set up mail: without it anyone can create an account with someone else's
+address, and the server says so in its log when it starts. An address that is confirmed later (by `user add`,
+`user email`, or an OpenID Connect provider that has checked it) is taken from an account that has it unconfirmed.
 
 The app shows the server's sign-in page in a window of its own. Some providers (Google, for one) refuse to work
 inside an app window: "Sign in with the browser" in the app does the same in the system's browser.
 
 ## Accounts
 
+Everyone can manage their own account at `<PUBLIC_URL>/account` in a browser, signed in with the same sign-in page
+as the apps: change the user name, the email address (with the current password, confirmed by a link to the new
+address, with a notice to the old one) and the password (which signs out the other devices and cancels links sent
+by mail), and sign out, at the provider too where it supports that. The page keeps its own session in a cookie for 12 hours and checks a CSRF token on every form. To sign out at a
+provider, register `<PUBLIC_URL>/account/signed-out` there as a redirect address after sign-out.
+
+For administrators, on the command line:
+
 ```sh
 docker compose exec server brainspace-sync user list
-docker compose exec server brainspace-sync user add <name> [email]
+docker compose exec server brainspace-sync user add [--admin] <name> [email]
 docker compose exec server brainspace-sync user email <name> <email>   # the address to sign in and reset the password with
 docker compose exec server brainspace-sync user passwd <name>
 docker compose exec server brainspace-sync user disable <name>    # blocks the account and signs it out everywhere
 docker compose exec server brainspace-sync user enable <name>
 docker compose exec server brainspace-sync user signout <name>    # signs the account out on every device, e.g. after a lost phone
+docker compose exec server brainspace-sync user delete <name>     # asks for the name again, then deletes the account and its decks; refused while it shares decks
+docker compose exec server brainspace-sync user admin <name> [off]   # make the account an administrator, or a user again
+docker compose exec server brainspace-sync user quota <name> <MB>    # this account's quota, 0 for no limit
+docker compose exec server brainspace-sync user quota <name> default # back to QUOTA_MB
 ```
+
+An account is a user or an administrator. The role is stored and shown in `user list` and `/api/v1/me`; it does
+not give any rights yet. Administration on the web, which will use it, is planned.
 
 The account's password is not the sync password. A new account password, set by you or through the link in a mail,
 lets the user sign in again; it does not open their data. If a user loses both their sync password and their recovery key, what the server holds for them
@@ -134,6 +263,7 @@ cannot be read by anyone. Their devices still have their data and can start anew
 
 In `.env`: `MAX_UPLOAD_MB` (default 64) is the largest single upload, an image or one large change. `QUOTA_MB`
 (default 2048, 0 for none) is what the decks a user owns may hold in all; shared decks count for their owner.
+`user quota` or a provider's `quota_claim` gives one account a quota of its own.
 
 A device stays signed in while it syncs at least every 90 days, for at most `SESSION_MAX_DAYS` (default 365, 0 for
 no end); then the user signs in again. A refresh token that comes back after it was used (beyond a 30-second grace
@@ -141,7 +271,45 @@ period for a lost answer) signs that device out, since someone else may have a c
 
 `RATE_LIMIT` (default 30, 0 for none) is how many requests one address may send per minute to the sign-in routes
 (`/authorize`, `/login`, `/register`, `/forgot`, `/reset`, `/token`). After five wrong passwords for a name, further
-tries for that name from the same address wait, up to five minutes; the name still signs in from anywhere else.
+tries for that name from the same address wait, up to five minutes; the name still signs in from anywhere else. The
+same number limits how often a signed-in account may name other users per minute (looking up a user to share with,
+adding or removing a member; naming yourself does not count). This slows down guessing which names have an account,
+but the limit is per account: with open registration, more accounts give more lookups.
+
+Requests have 10 minutes to send their body, and longer when `MAX_UPLOAD_MB` is raised above 64 (10 minutes per
+64 MB), so an upload of that size gets through a slow connection; a body that takes longer gets `408`. Idle
+connections close after 2 minutes.
+
+## Lost devices
+
+`user signout <name>` signs an account out on every device without blocking it, and an app can do the same for its
+own account (`POST /api/v1/logout/all`). An event stream the lost device holds open closes within a minute.
+
+## Deleting an account
+
+An account that owns a deck shared with others is not deleted (`user delete` refuses): its decks would be deleted
+for the others too. The owner ends the sharing first.
+
+## The log
+
+The server logs sign-ins (with the way and the address), wrong passwords and the tries it refuses after them,
+refused sign-ins through a provider, new accounts (registered or made through a provider), confirmed addresses,
+passwords set through a mail, and the start, role changes and end of sharing. What `brainspace-sync` changes from the
+command line is not in the server's log.
+
+## Sharing
+
+The owner of a deck shares it with another user by their user name. That user must have connected an app and set a
+sync password first, since the app needs their public key; then they are a member at once and see the deck in their
+app. There is no invitation to accept yet, and nothing to block a person who shares with you
+([#11](https://github.com/BrainSpace-app/BrainSpace-Server/issues/11)); a member can always leave a deck. Anyone with
+an account on the server, made by the administrator, through open registration or through a provider, can put a deck
+on anyone whose user name they know; open registration and provider accounts only widen who that is.
+
+Presence (who else has a shared deck open, encrypted like everything else) is passed on to the other members and
+never stored. Each member may send up to 120 a minute per deck and 600 requests a minute over all decks, refused ones
+included; these limits are
+fixed and do not depend on `RATE_LIMIT`.
 
 ## Lost devices
 

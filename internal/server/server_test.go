@@ -25,6 +25,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -173,10 +174,19 @@ type session struct {
 // authorize opens the sign-in page as the app does; it returns the window, the page and the PKCE verifier.
 func (f *fixture) authorize() (*http.Client, string, string) {
 	f.t.Helper()
+	return f.authorizeWith(nil)
+}
+
+// authorizeWith is authorize with more parameters for /authorize.
+func (f *fixture) authorizeWith(extra url.Values) (*http.Client, string, string) {
+	f.t.Helper()
 	verifier := randomToken()
 	sum := sha256.Sum256([]byte(verifier))
 	query := url.Values{"client_id": {"brainspace"}, "response_type": {"code"}, "redirect_uri": {redirectURI}, "state": {"xyz"},
 		"code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "code_challenge_method": {"S256"}}
+	for name, values := range extra {
+		query[name] = values
+	}
 	window := browser()
 	res, err := window.Get(f.server.URL + "/authorize?" + query.Encode())
 	if err != nil {
@@ -447,7 +457,9 @@ type issuer struct {
 	extra map[string]any
 	nonce string
 	// the PKCE challenge of the last sign-in
-	challenge string
+	challenge         string
+	prompt, loginHint string
+	down              atomic.Bool
 }
 
 func newIssuer(t *testing.T) *issuer {
@@ -460,7 +472,7 @@ func newIssuer(t *testing.T) *issuer {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, 200, map[string]any{"issuer": i.server.URL, "authorization_endpoint": i.server.URL + "/auth", "token_endpoint": i.server.URL + "/token",
-			"jwks_uri": i.server.URL + "/keys", "id_token_signing_alg_values_supported": []string{"RS256"}})
+			"jwks_uri": i.server.URL + "/keys", "id_token_signing_alg_values_supported": []string{"RS256"}, "end_session_endpoint": i.server.URL + "/logout"})
 	})
 	mux.HandleFunc("/keys", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, 200, map[string]any{"keys": []map[string]string{{"kty": "RSA", "alg": "RS256", "use": "sig", "kid": "k1",
@@ -470,6 +482,7 @@ func newIssuer(t *testing.T) *issuer {
 	mux.HandleFunc("/auth", func(w http.ResponseWriter, r *http.Request) {
 		i.nonce = r.URL.Query().Get("nonce")
 		i.challenge = r.URL.Query().Get("code_challenge")
+		i.prompt, i.loginHint = r.URL.Query().Get("prompt"), r.URL.Query().Get("login_hint")
 		if r.URL.Query().Get("code_challenge_method") != "S256" {
 			i.challenge = ""
 		}
@@ -495,7 +508,13 @@ func newIssuer(t *testing.T) *issuer {
 		signature, _ := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, sum[:])
 		writeJSON(w, 200, map[string]any{"access_token": "at", "token_type": "Bearer", "id_token": signed + "." + b64(signature)})
 	})
-	i.server = httptest.NewServer(mux)
+	i.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if i.down.Load() {
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(i.server.Close)
 	return i
 }
@@ -651,8 +670,11 @@ func TestKeysAndSharing(t *testing.T) {
 			if got := string(ada.expect(200, "GET", "/users/Bob/key", nil)); !strings.Contains(got, `"publicKey":"bob-public"`) {
 				t.Fatalf("bob's public key: %s", got)
 			}
-			ada.expect(409, "GET", "/users/eve/key", nil) // has not set up sync
-			ada.expect(404, "GET", "/users/nobody/key", nil)
+			// a user who has not set up sync gets the same answer as a name without an account
+			notSetUp := ada.expect(404, "GET", "/users/eve/key", nil)
+			if unknown := ada.expect(404, "GET", "/users/nobody/key", nil); string(unknown) != string(notSetUp) {
+				t.Fatalf("the answers tell the two apart: %s, %s", notSetUp, unknown)
+			}
 
 			// ada's deck with a key of her own
 			b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
@@ -670,6 +692,8 @@ func TestKeysAndSharing(t *testing.T) {
 			bob.expect(404, "PUT", "/docs/"+deck+"/members/eve", share("read"))
 			ada.expect(400, "PUT", "/docs/"+deck+"/members/bob", []byte(`{"role":"owner"}`))
 			ada.expect(404, "PUT", "/docs/"+deck+"/members/nobody", share("read"))
+			ada.expect(404, "PUT", "/docs/"+deck+"/members/eve", share("read"))
+			eve.expect(204, "PUT", "/keys", []byte(`{"publicKey":"eve-public"}`))
 			ada.expect(200, "POST", "/docs/user/updates", []byte("progress"))
 			ada.expect(403, "PUT", "/docs/user/members/bob", share("read"))
 			ada.expect(204, "PUT", "/docs/"+deck+"/members/bob", share("read"))
@@ -757,10 +781,8 @@ func TestEvents(t *testing.T) {
 }
 
 func TestEventsEndWithTheSignIn(t *testing.T) {
-	ping := eventPing
-	eventPing = 20 * time.Millisecond
-	t.Cleanup(func() { eventPing = ping })
 	f := start(t, "", nil)
+	f.srv.pingEvery = 20 * time.Millisecond
 	f.addUser("ada", "correct horse battery")
 	ada := f.signIn("ada", "correct horse battery")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

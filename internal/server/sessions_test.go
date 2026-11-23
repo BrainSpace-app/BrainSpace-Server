@@ -121,7 +121,7 @@ func TestARenewalDoesNotBringAnEndedSessionBack(t *testing.T) {
 			f.addUser("ada", "correct horse battery")
 			phone := f.signInOn("Phone", "ada", "correct horse battery")
 			ctx := context.Background()
-			grant, err := f.store.UseRefreshToken(ctx, hashToken(phone.refresh), refreshGrace, f.srv.sessionEnds())
+			grant, err := f.store.UseRefreshToken(ctx, "brainspace", hashToken(phone.refresh), refreshGrace, f.srv.sessionEnds(""))
 			if err != nil {
 				t.Fatal(err)
 			}
