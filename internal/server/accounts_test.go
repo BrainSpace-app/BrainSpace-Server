@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/BrainSpace-app/BrainSpace-Server/internal/config"
 	"github.com/BrainSpace-app/BrainSpace-Server/internal/store"
+	"github.com/coreos/go-oidc/v3/oidc"
 )
 
 // throughProvider starts a sign-in at the provider in a new window; it returns where the server sent the window
@@ -163,6 +165,65 @@ func TestProviderAllowLists(t *testing.T) {
 				t.Fatalf("an account: %v", err)
 			}
 		})
+	}
+}
+
+func TestAProviderThatIsDownDoesNotStopTheServer(t *testing.T) {
+	idp := newIssuer(t)
+	idp.down.Store(true)
+	f := start(t, "", withProvider(idp, nil))
+	f.addUser("ada", "correct horse battery")
+	f.signIn("ada", "correct horse battery").expect(200, "GET", "/me", nil)
+
+	res, _ := f.throughProvider("idp")
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(body), "cannot be reached") {
+		t.Fatalf("signing in through a provider that is down: %d", res.StatusCode)
+	}
+
+	idp.down.Store(false)
+	res, _ = f.throughProvider("idp")
+	res.Body.Close()
+	if res.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("asked again within oidcRetry: %d", res.StatusCode)
+	}
+	provider := f.srv.oidc["idp"]
+	provider.mu.Lock()
+	provider.retry = 0
+	provider.mu.Unlock()
+	res, verifier := f.throughProvider("idp")
+	defer res.Body.Close()
+	if !strings.Contains(string(f.exchange(res, verifier).expect(200, "GET", "/me", nil)), `"name":"grace"`) {
+		t.Fatal("not signed in through the provider once it is back")
+	}
+}
+
+func TestAProviderThatIsSetUpWrongStopsTheStart(t *testing.T) {
+	idp := newIssuer(t)
+	cfg := &config.Config{DataDir: t.TempDir(), PublicURL: "http://localhost"}
+	withProvider(idp, func(p *config.OIDCProvider) { p.Issuer = idp.server.URL + "/realms/typo" })(cfg)
+	st, err := store.Open(context.Background(), "", cfg.DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := New(context.Background(), cfg, st, slog.New(slog.NewTextHandler(io.Discard, nil))); err == nil {
+		t.Fatal("the server started with an issuer that does not exist")
+	}
+}
+
+func TestUnreachable(t *testing.T) {
+	for err, want := range map[error]bool{
+		&url.Error{Op: "Get", URL: "https://idp", Err: errors.New("connection refused")}: true,
+		context.DeadlineExceeded:                                  true,
+		errors.New("503 Service Unavailable: down"):               true,
+		errors.New("404 Not Found: no such realm"):                false,
+		&oidc.IssuerMismatchError{Provided: "a", Discovered: "b"}: false,
+	} {
+		if got := unreachable(err); got != want {
+			t.Errorf("unreachable(%v) = %v", err, got)
+		}
 	}
 }
 

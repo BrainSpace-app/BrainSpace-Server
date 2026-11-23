@@ -7,6 +7,7 @@
 //	brainspace-sync user passwd <name>       set another password
 //	brainspace-sync user disable <name>      block an account and sign it out everywhere
 //	brainspace-sync user enable <name>
+//	brainspace-sync user signout <name>      sign the account out on every device, without blocking it
 //	brainspace-sync user list
 //	brainspace-sync health                   exit 0 when the running server answers (for the container)
 //	brainspace-sync version
@@ -91,7 +92,7 @@ func serve(ctx context.Context, cfg *config.Config, st *store.Store) error {
 	if err != nil {
 		return err
 	}
-	httpServer := &http.Server{Addr: cfg.Listen, Handler: srv.Handler(), ReadHeaderTimeout: 15 * time.Second}
+	httpServer := &http.Server{Addr: cfg.Listen, Handler: srv.Handler(), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: 2 * time.Minute}
 	failed := make(chan error, 1)
 	go func() {
 		database := "SQLite"
@@ -160,7 +161,7 @@ func user(ctx context.Context, st *store.Store, args []string) error {
 		args = args[:2]
 	}
 	if len(args) != 2 || (args[0] == "email" && email == "") {
-		return errors.New("usage: brainspace-sync user add <name> [email] | email <name> <email> | passwd|disable|enable <name> | list")
+		return errors.New("usage: brainspace-sync user add <name> [email] | email <name> <email> | passwd|disable|enable|signout <name> | list")
 	}
 	name := store.CleanName(args[1])
 	switch args[0] {
@@ -217,6 +218,12 @@ func user(ctx context.Context, st *store.Store, args []string) error {
 		return st.SetDisabled(ctx, u.ID, true)
 	case "enable":
 		return st.SetDisabled(ctx, u.ID, false)
+	case "signout":
+		if err := st.DeleteSessions(ctx, u.ID); err != nil {
+			return err
+		}
+		fmt.Println("Signed", name, "out on every device")
+		return nil
 	}
 	return fmt.Errorf("unknown command: user %s", args[0])
 }
