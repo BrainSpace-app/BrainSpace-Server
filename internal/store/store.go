@@ -1258,12 +1258,12 @@ type Session struct {
 	CreatedAt, LastUsedAt, EndsAt time.Time
 }
 
-// Sessions lists the account's sign-ins that still have a token, the most recently used first.
+// Sessions lists the account's sign-ins in apps that still have a token, the most recently used first.
 func (s *Store) Sessions(ctx context.Context, userID int64) ([]Session, error) {
 	rows, err := s.db.QueryContext(ctx, s.q(`SELECT t.session, COALESCE(MAX(x.name), ''), COALESCE(MAX(x.created_at), 0), COALESCE(MAX(x.last_used_at), 0),
 		  MAX(CASE WHEN t.session_ends > 0 THEN t.session_ends ELSE t.expires_at END)
 		FROM tokens t LEFT JOIN sessions x ON x.id = t.session
-		WHERE t.user_id = ? AND t.expires_at >= ? AND (t.kind = 'refresh' OR t.used_at = 0)
+		WHERE t.user_id = ? AND t.expires_at >= ? AND (t.kind = 'refresh' OR (t.kind = 'access' AND t.used_at = 0))
 		GROUP BY t.session ORDER BY 4 DESC, 1`), userID, now())
 	if err != nil {
 		return nil, err

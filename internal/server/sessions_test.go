@@ -146,3 +146,17 @@ func TestDeviceNames(t *testing.T) {
 		}
 	}
 }
+
+func TestTheAccountPageIsNoDevice(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			f.addUser("ada", "correct horse battery")
+			laptop := f.signInOn("Laptop", "ada", "correct horse battery")
+			f.accountWindow("ada", "correct horse battery")
+			if got := laptop.sessions(); len(got) != 1 || got[0].Name != "Laptop" {
+				t.Fatalf("ada's sessions: %+v", got)
+			}
+		})
+	}
+}
