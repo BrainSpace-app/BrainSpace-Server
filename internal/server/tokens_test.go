@@ -219,7 +219,7 @@ func TestSigningOutEverywhereEndsRefreshesAndCodes(t *testing.T) {
 			if err := f.store.DeleteSessions(ctx, user.ID); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := f.store.UseRefreshToken(ctx, hashToken(ada.refresh), refreshGrace, time.Now().Add(time.Hour), store.NewToken{Hash: "late", Kind: "access", TTL: time.Hour}); !errors.Is(err, store.ErrNotFound) {
+			if _, err := f.store.UseRefreshToken(ctx, "brainspace", hashToken(ada.refresh), refreshGrace, time.Now().Add(time.Hour), store.NewToken{Hash: "late", Kind: "access", TTL: time.Hour}); !errors.Is(err, store.ErrNotFound) {
 				t.Fatalf("a refresh after signing out: %v", err)
 			}
 			if _, err := f.store.TakeAuthCode(ctx, "code"); !errors.Is(err, store.ErrNotFound) {

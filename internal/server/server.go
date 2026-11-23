@@ -12,7 +12,9 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -30,7 +32,7 @@ const APIVersion = 1
 
 // Features names the optional abilities of this server, which /api/v1/info lists. An app uses one only when the
 // server lists it; openapi.yaml says what each one means.
-var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all"}
+var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients"}
 
 // Server serves the sign-in pages and the API.
 type Server struct {
@@ -54,6 +56,9 @@ type Server struct {
 	bodyTimeout time.Duration
 	// deadlinesUnsupported is set once the server has warned that it cannot cut slow bodies
 	deadlinesUnsupported sync.Once
+	formAction           string
+	// corsOrigins are the registered clients' origins, which may call /token and the API from a browser
+	corsOrigins []string
 }
 
 // bodyTimeoutFor is how long a request may take to send its body: an upload of MAX_UPLOAD_MB at a slow connection's
@@ -69,7 +74,13 @@ func bodyTimeoutFor(maxUploadBytes int64) time.Duration {
 // New makes a server. It looks the OIDC providers up; one that cannot be reached is tried again later,
 // one that is set up wrong is an error.
 func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Logger) (*Server, error) {
-	s := &Server{cfg: cfg, store: st, log: log, hub: newHub(), bodyTimeout: bodyTimeoutFor(cfg.MaxUploadBytes)}
+	s := &Server{cfg: cfg, store: st, log: log, hub: newHub(), bodyTimeout: bodyTimeoutFor(cfg.MaxUploadBytes),
+		formAction: formAction(cfg.Clients), corsOrigins: clientOrigins(cfg.Clients)}
+	if n, err := st.DeleteTokensOfOtherClients(ctx, clientIDs(cfg.Clients)); err != nil {
+		return nil, err
+	} else if n > 0 {
+		log.Info("signed out the clients no longer in the configuration", "tokens", n)
+	}
 	if cfg.RateLimit > 0 {
 		s.limiter = newLimiter(cfg.RateLimit)
 		s.lookups = newLimiter(cfg.RateLimit)
@@ -83,6 +94,67 @@ func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Log
 		return nil, err
 	}
 	return s, nil
+}
+
+// formAction lists where the pages' forms may send the window: the server itself, the BrainSpace apps' redirects,
+// and the origins of the registered clients' redirects.
+func formAction(clients []config.Client) string {
+	return strings.Join(append([]string{"'self'", "http://127.0.0.1:*", "http://localhost:*", "brainspace:"}, clientOrigins(clients)...), " ")
+}
+
+func clientOrigins(clients []config.Client) []string {
+	var origins []string
+	for _, c := range clients {
+		for _, raw := range c.RedirectURIs {
+			if u, err := url.Parse(raw); err == nil {
+				if origin := webOrigin(u); !slices.Contains(origins, origin) {
+					origins = append(origins, origin)
+				}
+			}
+		}
+	}
+	return origins
+}
+
+// webOrigin writes the origin the way browsers send it in the Origin header: lower case, without a default port.
+func webOrigin(u *url.URL) string {
+	scheme, host, port := strings.ToLower(u.Scheme), strings.ToLower(u.Hostname()), u.Port()
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	if port != "" {
+		host += ":" + port
+	}
+	return scheme + "://" + host
+}
+
+func clientIDs(clients []config.Client) []string {
+	ids := []string{config.BuiltInClient}
+	for _, c := range clients {
+		ids = append(ids, c.ID)
+	}
+	return ids
+}
+
+// cors lets a registered client's web page call /token and the API from another origin. Tokens travel in the
+// Authorization header, never in cookies, so no credentials are allowed.
+func (s *Server) cors(w http.ResponseWriter, r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" || !slices.Contains(s.corsOrigins, origin) || (r.URL.Path != "/token" && !strings.HasPrefix(r.URL.Path, "/api/")) {
+		return false
+	}
+	h := w.Header()
+	h.Set("Access-Control-Allow-Origin", origin)
+	h.Add("Vary", "Origin")
+	h.Set("Access-Control-Expose-Headers", "ETag, Retry-After, X-More, X-Update-Count, X-Role")
+	if r.Method != http.MethodOptions || r.Header.Get("Access-Control-Request-Method") == "" {
+		return false
+	}
+	h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE")
+	h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, If-Match")
+	h.Set("Access-Control-Max-Age", "600")
+	w.WriteHeader(http.StatusNoContent)
+	return true
 }
 
 // Handler is the server's routes.
@@ -144,6 +216,9 @@ func (s *Server) secure(next http.Handler) http.Handler {
 		h.Set("Cache-Control", "no-store")
 		if strings.HasPrefix(s.cfg.PublicURL, "https://") {
 			h.Set("Strict-Transport-Security", "max-age=31536000")
+		}
+		if s.cors(w, r) {
+			return
 		}
 		// per request and only for a body: a deadline for the whole connection would cut /api/v1/events
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {

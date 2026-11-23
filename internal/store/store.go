@@ -268,6 +268,10 @@ CREATE INDEX tokens_parent ON tokens (parent);
 `, `
 -- the PKCE verifier of the request to the OIDC provider
 ALTER TABLE auth_requests ADD COLUMN provider_verifier TEXT NOT NULL DEFAULT '';
+`, `
+-- the client a sign-in is for, and the one its tokens were issued to
+ALTER TABLE auth_requests ADD COLUMN client_id TEXT NOT NULL DEFAULT 'brainspace';
+ALTER TABLE tokens ADD COLUMN client_id TEXT NOT NULL DEFAULT 'brainspace';
 `}
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -671,6 +675,7 @@ func (s *Store) exists(ctx context.Context, db queryer, query string, args ...an
 // AuthRequest is a sign-in in progress.
 type AuthRequest struct {
 	ID          string
+	ClientID    string
 	RedirectURI string
 	Challenge   string
 	State       string
@@ -684,16 +689,16 @@ type AuthRequest struct {
 // CreateAuthRequest remembers what an app asked for when it sent the user to sign in.
 func (s *Store) CreateAuthRequest(ctx context.Context, r AuthRequest, ttl time.Duration) error {
 	_, _ = s.exec(ctx, s.db, `DELETE FROM auth_requests WHERE expires_at < ?`, now())
-	_, err := s.exec(ctx, s.db, `INSERT INTO auth_requests (id, redirect_uri, challenge, state, expires_at) VALUES (?, ?, ?, ?, ?)`,
-		r.ID, r.RedirectURI, r.Challenge, r.State, time.Now().Add(ttl).UnixMilli())
+	_, err := s.exec(ctx, s.db, `INSERT INTO auth_requests (id, client_id, redirect_uri, challenge, state, expires_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		r.ID, r.ClientID, r.RedirectURI, r.Challenge, r.State, time.Now().Add(ttl).UnixMilli())
 	return err
 }
 
-const authColumns = `id, redirect_uri, challenge, state, provider, nonce, provider_verifier, COALESCE(user_id, 0)`
+const authColumns = `id, client_id, redirect_uri, challenge, state, provider, nonce, provider_verifier, COALESCE(user_id, 0)`
 
 func scanAuth(row *sql.Row) (*AuthRequest, error) {
 	var r AuthRequest
-	if err := row.Scan(&r.ID, &r.RedirectURI, &r.Challenge, &r.State, &r.Provider, &r.Nonce, &r.ProviderVerifier, &r.UserID); err != nil {
+	if err := row.Scan(&r.ID, &r.ClientID, &r.RedirectURI, &r.Challenge, &r.State, &r.Provider, &r.Nonce, &r.ProviderVerifier, &r.UserID); err != nil {
 		return nil, notFound(err)
 	}
 	return &r, nil
@@ -746,6 +751,7 @@ type NewToken struct {
 // Grant is what tokens are issued for: a sign-in (session) of a user, which ends at SessionEnds however often it is
 // renewed, and the refresh token whose use issued them, if any.
 type Grant struct {
+	ClientID    string
 	UserID      int64
 	Session     string
 	SessionEnds time.Time
@@ -773,8 +779,8 @@ func (s *Store) addTokens(ctx context.Context, db queryer, grant Grant, tokens [
 		if expires.After(grant.SessionEnds) {
 			expires = grant.SessionEnds
 		}
-		if _, err := s.exec(ctx, db, `INSERT INTO tokens (hash, user_id, kind, session, parent, session_ends, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			t.Hash, grant.UserID, t.Kind, grant.Session, grant.Parent, grant.SessionEnds.UnixMilli(), expires.UnixMilli()); err != nil {
+		if _, err := s.exec(ctx, db, `INSERT INTO tokens (hash, client_id, user_id, kind, session, parent, session_ends, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			t.Hash, grant.ClientID, grant.UserID, t.Kind, grant.Session, grant.Parent, grant.SessionEnds.UnixMilli(), expires.UnixMilli()); err != nil {
 			return err
 		}
 	}
@@ -788,8 +794,9 @@ var ErrReused = errors.New("the refresh token was used before")
 // for. A token works once; within grace after that it works one more time, in place of the tokens its first use
 // issued (whose answer may not have arrived). Any other reuse means someone else has a copy: it ends the session
 // and returns ErrReused. sessionEnds is the end of a session that has none noted yet. All of it is one transaction,
-// so tokens issued for a use cannot outlast a reuse that ends the session at the same time.
-func (s *Store) UseRefreshToken(ctx context.Context, hash string, grace time.Duration, sessionEnds time.Time, tokens ...NewToken) (*Grant, error) {
+// so tokens issued for a use cannot outlast a reuse that ends the session at the same time. A token issued to
+// another client is not found, and stays as it is.
+func (s *Store) UseRefreshToken(ctx context.Context, clientID, hash string, grace time.Duration, sessionEnds time.Time, tokens ...NewToken) (*Grant, error) {
 	s.dropExpiredTokens(ctx)
 	var grant *Grant
 	reused := ""
@@ -798,7 +805,7 @@ func (s *Store) UseRefreshToken(ctx context.Context, hash string, grace time.Dur
 		var userID, usedAt, ends int64
 		var session string
 		var regranted int
-		query := `SELECT user_id, session, used_at, regranted, session_ends FROM tokens WHERE hash = ? AND kind = 'refresh' AND expires_at >= ?`
+		query := `SELECT user_id, session, used_at, regranted, session_ends FROM tokens WHERE hash = ? AND kind = 'refresh' AND client_id = ? AND expires_at >= ?`
 		if s.postgres {
 			// the account first, as signing out locks it, then the token: two uses at once wait for each other
 			if err := s.row(ctx, tx, `SELECT user_id FROM tokens WHERE hash = ?`, hash).Scan(&userID); err != nil {
@@ -809,7 +816,7 @@ func (s *Store) UseRefreshToken(ctx context.Context, hash string, grace time.Dur
 			}
 			query += ` FOR UPDATE`
 		}
-		err := s.row(ctx, tx, query, hash, now()).Scan(&userID, &session, &usedAt, &regranted, &ends)
+		err := s.row(ctx, tx, query, hash, clientID, now()).Scan(&userID, &session, &usedAt, &regranted, &ends)
 		if err != nil {
 			return notFound(err)
 		}
@@ -840,7 +847,7 @@ func (s *Store) UseRefreshToken(ctx context.Context, hash string, grace time.Dur
 			_, err := s.exec(ctx, tx, `DELETE FROM tokens WHERE session = ?`, session)
 			return err
 		}
-		grant = &Grant{UserID: userID, Session: session, SessionEnds: sessionEnds, Parent: hash}
+		grant = &Grant{ClientID: clientID, UserID: userID, Session: session, SessionEnds: sessionEnds, Parent: hash}
 		if ends != 0 {
 			grant.SessionEnds = time.UnixMilli(ends)
 		}
@@ -860,6 +867,16 @@ func (s *Store) UseRefreshToken(ctx context.Context, hash string, grace time.Dur
 		return nil, ErrReused
 	}
 	return grant, nil
+}
+
+// DeleteTokensOfOtherClients signs out every client not in the list, e.g. one removed from the configuration.
+func (s *Store) DeleteTokensOfOtherClients(ctx context.Context, clientIDs []string) (int64, error) {
+	marks := strings.TrimSuffix(strings.Repeat("?, ", len(clientIDs)), ", ")
+	args := make([]any, len(clientIDs))
+	for i, id := range clientIDs {
+		args[i] = id
+	}
+	return s.exec(ctx, s.db, `DELETE FROM tokens WHERE client_id NOT IN (`+marks+`)`, args...)
 }
 
 // TokenUser returns the account and session of a valid token of the kind.

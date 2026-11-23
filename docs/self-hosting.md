@@ -102,6 +102,25 @@ auth:
   the provider says it is verified and no other account has it. An account is tied to the provider's issuer and
   subject, never to an email address.
 
+### Other clients
+
+The BrainSpace apps sign in as the client `brainspace`, which may send the window back only to a port on the same
+computer or to the mobile app (`brainspace:`). Another app, such as a web app, needs an entry in `config.yaml`:
+
+```yaml
+clients:
+  - id: web
+    redirect_uris: [https://sync.example.org/app/callback]
+```
+
+It may then sign in with `client_id: web` and be sent back to one of its `redirect_uris`, exactly. Codes and refresh
+tokens belong to the client they were issued to: another client cannot use them. Clients have no secret, so they
+sign in with PKCE like the apps. A redirect is `https://`, or `http://` to `localhost` or `127.0.0.1`; its host is a
+name or an IPv4 address. A web page on the origin of one of the `redirect_uris` may call `/token` and the API
+from the browser (CORS); the sign-in pages stay closed to other origins. Removing a client from `config.yaml` signs
+it out everywhere at the next start, so every instance on one database needs the same `clients`, also during an
+update.
+
 ### Mail: confirming addresses and forgotten passwords
 
 Set the `SMTP_…` values in `.env` (see [`.env.example`](../.env.example)) and the server can send mail. Then:

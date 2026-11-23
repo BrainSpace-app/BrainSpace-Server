@@ -122,3 +122,27 @@ func TestTrustedProxies(t *testing.T) {
 		t.Fatalf("proxies %v, rate %d", got, c.RateLimit)
 	}
 }
+
+func TestClients(t *testing.T) {
+	c, err := load(t, "clients:\n  - { id: web, redirect_uris: [\"https://sync.example.org/app/callback\", \"http://localhost:5173/callback\"] }\n", nil)
+	if err != nil || len(c.Clients) != 1 || len(c.Clients[0].RedirectURIs) != 2 {
+		t.Fatalf("clients: %+v %v", c, err)
+	}
+	for _, bad := range []string{
+		`[{ id: brainspace, redirect_uris: ["https://a.example/cb"] }]`,
+		`[{ id: web, redirect_uris: ["https://a.example/cb"] }, { id: web, redirect_uris: ["https://b.example/cb"] }]`,
+		`[{ id: Web, redirect_uris: ["https://a.example/cb"] }]`,
+		`[{ id: web, redirect_uris: [] }]`,
+		`[{ id: web, redirect_uris: ["http://a.example/cb"] }]`,
+		`[{ id: web, redirect_uris: ["https://a.example/cb#x"] }]`,
+		`[{ id: web, redirect_uris: ["/relative"] }]`,
+		`[{ id: web, redirect_uris: ["https://a.example;img-src:443/cb"] }]`,
+		`[{ id: web, redirect_uris: ["https://a.example:99999/cb"] }]`,
+		`[{ id: web, redirect_uris: ["https://[2001:db8::1]/cb"] }]`,
+		`[{ id: web, redirect_uris: ["https://[fe80::1%25;img-src]/cb"] }]`,
+	} {
+		if _, err := load(t, "clients: "+bad+"\n", nil); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}

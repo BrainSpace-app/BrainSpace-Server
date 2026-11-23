@@ -73,9 +73,9 @@ paths:
       summary: The sign-in page
       security: []
       parameters:
-        - { name: client_id, in: query, required: true, schema: { const: brainspace } }
+        - { name: client_id, in: query, required: true, description: "`brainspace` for the BrainSpace apps, or a client registered in the server's config.yaml (`clients`).", schema: { type: string } }
         - { name: response_type, in: query, required: true, schema: { const: code } }
-        - { name: redirect_uri, in: query, required: true, description: "An address on the user's computer (http://127.0.0.1:<port>/…, http://localhost:<port>/…) or brainspace://…", schema: { type: string } }
+        - { name: redirect_uri, in: query, required: true, description: "For `brainspace`: an address on the user's computer (http://127.0.0.1:<port>/…, http://localhost:<port>/…) or brainspace://…. For a registered client: one of its redirect_uris, exactly.", schema: { type: string } }
         - { name: state, in: query, required: true, schema: { type: string } }
         - { name: code_challenge, in: query, required: true, description: "BASE64URL(SHA-256(code_verifier))", schema: { type: string } }
         - { name: code_challenge_method, in: query, required: true, schema: { const: S256 } }
@@ -93,7 +93,7 @@ paths:
               type: object
               required: [grant_type, client_id]
               properties:
-                client_id: { const: brainspace }
+                client_id: { type: string, description: "The client the code or the refresh token was issued to; another client's is refused; a code is used up by that try, a refresh token stays as it is." }
                 grant_type: { enum: [authorization_code, refresh_token] }
                 code: { type: string }
                 code_verifier: { type: string }
@@ -127,7 +127,9 @@ paths:
                       `/members`). `events`: `/api/v1/events` tells about new updates as they come. `snapshot-owner`:
                       only a document's owner writes its snapshot. `oidc-pkce`: sign-in through OpenID Connect
                       providers uses PKCE. `logout-all`: `/api/v1/logout/all` signs the account out everywhere.
-                    examples: [[share, events, snapshot-owner, oidc-pkce, logout-all]]
+                      `clients`: clients registered in the server's configuration sign in with their own `client_id`
+                      and may call `/token` and the API from their redirect addresses' origins (CORS).
+                    examples: [[share, events, snapshot-owner, oidc-pkce, logout-all, clients]]
                   maxUploadBytes: { type: integer }
                   auth:
                     type: object
