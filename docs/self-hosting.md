@@ -123,6 +123,22 @@ particular account sends `login_hint` to `/authorize`: the sign-in page shows it
 too. Set `prompt` to `login` to have the provider ask for the password every time, or to `""` to send nothing.
 `none` is refused: it would fail for everyone not signed in at the provider already.
 
+#### Linking a provider to an account
+
+An account is tied to a provider's identity only when it was made through the provider, or when the person links
+it: signed in, the app asks for a link (`POST /api/v1/account/identities/<provider>`) and opens it in a browser
+window. The window first shows that it is the account's owner, with the account's password or a sign-in through a
+provider already linked to it, since a link can be sent to anyone. Then the person signs in at the new provider, and
+that identity signs in to the account from then on. A person with a password account who later uses the company's
+provider links it this way instead of getting a second, empty account. The server never links by email address.
+
+An identity signs in to one account only. The last way to sign in cannot be unlinked; a password counts only while
+`auth.local` is enabled, and an identity only while its provider is configured. An account made through a provider
+gets a first password the same way, through a link (`POST /api/v1/account/password/link`), so a token taken from a
+device cannot add one. Changing a password needs the current one and signs the other devices out. A password lets
+the account sign in without its provider, so `session_days` and the provider's decisions no longer bind it; switch
+`auth.local` off where only the provider should decide.
+
 #### Roles and quotas from the provider
 
 `admin_claim` makes everyone whose identity token has the claim with the value (or a list holding it) an
