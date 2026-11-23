@@ -931,7 +931,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if request.LinkUserID != 0 {
-		s.finishLink(w, r, request, provider, idToken)
+		s.finishLink(w, r, request, provider, idToken, all)
 		return
 	}
 	user, err := s.store.UserByIdentity(r.Context(), idToken.Issuer, idToken.Subject)
@@ -958,12 +958,16 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.followAddress(r.Context(), user, store.CleanName(claims.Email))
-	s.followClaims(r.Context(), provider.config, user, all)
+	if err := s.followClaims(r.Context(), provider.config, user, all); err != nil {
+		s.failStore(w, err)
+		return
+	}
 	s.finish(w, r, request, user, provider.config.ID)
 }
 
 // followClaims gives the account the role and quota the provider's claims say, when the provider is set up for it.
-func (s *Server) followClaims(ctx context.Context, p config.OIDCProvider, user *store.User, claims map[string]any) {
+// A role it cannot take away is an error, so the sign-in fails rather than keep the administrator.
+func (s *Server) followClaims(ctx context.Context, p config.OIDCProvider, user *store.User, claims map[string]any) error {
 	if c := p.AdminClaim; c != nil {
 		role := store.RoleUser
 		if claimHas(claims[c.Name], c.Value) {
@@ -971,6 +975,9 @@ func (s *Server) followClaims(ctx context.Context, p config.OIDCProvider, user *
 		}
 		if role != user.Role {
 			if err := s.store.SetRole(ctx, user.ID, role); err != nil {
+				if role == store.RoleUser {
+					return fmt.Errorf("role from the provider: %w", err)
+				}
 				s.log.Error("role from the provider", "error", err)
 			} else {
 				s.log.Info("role taken over from the provider", "user", user.Name, "role", role)
@@ -988,6 +995,7 @@ func (s *Server) followClaims(ctx context.Context, p config.OIDCProvider, user *
 			}
 		}
 	}
+	return nil
 }
 
 // quotaClaim reads a quota in megabytes from a claim, a number or a numeric string; nil when there is none.
@@ -1005,7 +1013,7 @@ func quotaClaim(claim any) *int64 {
 	default:
 		return nil
 	}
-	if !(mb >= 0 && mb <= 1<<40) {
+	if !(mb >= 0 && mb <= 1<<40) || math.Signbit(mb) {
 		return nil
 	}
 	// rounded up, since 0 bytes would mean no limit

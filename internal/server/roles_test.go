@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -105,7 +106,7 @@ func TestClaimsSetRoleAndQuota(t *testing.T) {
 			if grace, _ = signIn(map[string]any{"groups": []string{"staff"}}); grace.Role != store.RoleUser || grace.Quota != nil {
 				t.Fatalf("grace without the claims: %+v", grace)
 			}
-			for _, bad := range []any{"plenty", "NaN", "Inf", "-1", -1.0, true} {
+			for _, bad := range []any{"plenty", "NaN", "Inf", "-1", -1.0, "-0", true} {
 				if grace, _ = signIn(map[string]any{"quota_mb": bad}); grace.Quota != nil {
 					t.Fatalf("grace with the quota %v: %+v", bad, grace)
 				}
@@ -139,5 +140,23 @@ func TestWithoutClaimsTheRoleStays(t *testing.T) {
 	res.Body.Close()
 	if grace, _ := f.store.UserByName(ctx, "grace"); grace.Role != store.RoleAdmin || grace.Quota == nil || *grace.Quota != quota {
 		t.Fatalf("grace after signing in through a provider without claims: %+v", grace)
+	}
+}
+
+func TestLinkingAnIdentityTakesItsClaims(t *testing.T) {
+	idp := newIssuer(t)
+	f := start(t, "", withProvider(idp, func(p *config.OIDCProvider) {
+		p.CreateUsers = nil
+		p.QuotaClaim = "quota_mb"
+	}))
+	f.addUser("ada", "correct horse battery")
+	idp.extra = map[string]any{"quota_mb": 500}
+	window, page := f.openLink(f.signIn("ada", "correct horse battery").link("/account/identities/idp"))
+	post(t, window, f.server.URL+"/link/prove", url.Values{"request": {formValue(page, "request")}, "password": {"correct horse battery"}})
+	if status, page := get(t, window, f.server.URL+"/oidc/idp/start?link=1"); status != 200 || !strings.Contains(page, "Linked") {
+		t.Fatalf("linking: %d", status)
+	}
+	if ada, _ := f.store.UserByName(context.Background(), "ada"); ada.Quota == nil || *ada.Quota != 500<<20 {
+		t.Fatalf("ada after linking: %+v", ada)
 	}
 }
