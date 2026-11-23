@@ -204,6 +204,13 @@ type recent struct {
 	pruned time.Time
 }
 
+// forget drops what was noted for the key, so the next once for it is true.
+func (r *recent) forget(key string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.at, key)
+}
+
 // once tells whether nothing happened for the key within gap, and notes that it happens now.
 func (r *recent) once(key string, gap time.Duration) bool {
 	r.mu.Lock()

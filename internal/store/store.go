@@ -348,6 +348,40 @@ func (s *Store) CreateUser(ctx context.Context, name, email, passwordHash string
 	return s.User(ctx, id)
 }
 
+// CreateConfirmedUser adds an account whose address needs no confirming. The address is taken from an account that
+// has it unconfirmed.
+func (s *Store) CreateConfirmedUser(ctx context.Context, name, email, passwordHash string) (*User, error) {
+	var id int64
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		if err := s.releaseEmail(ctx, tx, email); err != nil {
+			return err
+		}
+		return s.row(ctx, tx, `INSERT INTO users (name, email, email_verified, password_hash, created_at) VALUES (?, ?, 1, ?, ?) RETURNING id`,
+			CleanName(name), CleanName(email), passwordHash, now()).Scan(&id)
+	})
+	if err != nil {
+		return nil, userConflict(err)
+	}
+	return s.User(ctx, id)
+}
+
+// CreateUserReplacingUnconfirmed adds an account like CreateUser and, only if that succeeds, deletes the unused
+// account that has the address unconfirmed: whoever opens the link sent to the address confirms theirs.
+func (s *Store) CreateUserReplacingUnconfirmed(ctx context.Context, name, email, passwordHash string) (*User, error) {
+	var id int64
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		if _, err := s.exec(ctx, tx, `DELETE FROM users WHERE lower(email) = ? AND `+unused, CleanName(email)); err != nil {
+			return err
+		}
+		return s.row(ctx, tx, `INSERT INTO users (name, email, password_hash, created_at) VALUES (?, ?, ?, ?) RETURNING id`,
+			CleanName(name), CleanName(email), passwordHash, now()).Scan(&id)
+	})
+	if err != nil {
+		return nil, userConflict(err)
+	}
+	return s.User(ctx, id)
+}
+
 // User finds an account by id.
 func (s *Store) User(ctx context.Context, id int64) (*User, error) {
 	return scanUser(s.row(ctx, s.db, `SELECT `+userColumns+` FROM users WHERE id = ?`, id))
@@ -405,22 +439,18 @@ func (s *Store) releaseEmail(ctx context.Context, db queryer, email string) erro
 }
 
 // unused is an account made with a password whose address was never confirmed and that holds nothing yet: no keys,
-// no documents, no identity. With mail switched on, such an account has never signed in.
+// no documents, no identity, no sign-in. Accounts made while the server had no mail signed in at once, so they stay.
 const unused = `email <> '' AND email_verified = 0 AND password_hash <> '' AND public_key = '' AND keys = ''
   AND NOT EXISTS (SELECT 1 FROM doc_members m WHERE m.user_id = users.id)
-  AND NOT EXISTS (SELECT 1 FROM identities i WHERE i.user_id = users.id)`
+  AND NOT EXISTS (SELECT 1 FROM identities i WHERE i.user_id = users.id)
+  AND NOT EXISTS (SELECT 1 FROM tokens t WHERE t.user_id = users.id)`
 
-// DeleteUnconfirmed deletes the unused accounts made before a time, so nobody holds a name or an address with an
-// account they never confirmed.
+// DeleteUnconfirmed deletes the unused accounts made before a time whose confirmation links no longer work, so nobody
+// holds a name or an address with an account they never confirmed.
 func (s *Store) DeleteUnconfirmed(ctx context.Context, before time.Time) (int64, error) {
-	return s.exec(ctx, s.db, `DELETE FROM users WHERE created_at < ? AND `+unused, before.UnixMilli())
-}
-
-// DeleteUnconfirmedHolder deletes the unused account that has the address, if there is one: a new account for the
-// address replaces it, and whoever opens the link sent to the address confirms theirs.
-func (s *Store) DeleteUnconfirmedHolder(ctx context.Context, email string) error {
-	_, err := s.exec(ctx, s.db, `DELETE FROM users WHERE lower(email) = ? AND `+unused, CleanName(email))
-	return err
+	return s.exec(ctx, s.db, `DELETE FROM users WHERE created_at < ? AND `+unused+`
+  AND NOT EXISTS (SELECT 1 FROM mail_tokens v WHERE v.user_id = users.id AND v.kind = 'verify' AND v.expires_at >= ?)`,
+		before.UnixMilli(), now())
 }
 
 // AddMailToken stores a link's token by its hash; it replaces the user's earlier ones of the kind.
@@ -526,41 +556,67 @@ func (s *Store) UserByIdentity(ctx context.Context, issuer, subject string) (*Us
 	return scanUser(s.row(ctx, s.db, `SELECT `+userColumns+` FROM users WHERE id = (SELECT user_id FROM identities WHERE issuer = ? AND subject = ?)`, issuer, subject))
 }
 
-// CreateIdentityUser makes an account for an OIDC identity; a taken name gets a number, and an address another
-// account has is left out.
+// CreateIdentityUser makes an account for an OIDC identity; a taken name gets a number. The provider has checked the
+// address, so it is taken from an account that has it unconfirmed, and left out when a confirmed account has it.
 func (s *Store) CreateIdentityUser(ctx context.Context, issuer, subject, name, email string) (*User, error) {
 	base := CleanName(name)
 	if base == "" {
 		base = "user"
 	}
-	// the provider has checked the address
-	if err := s.releaseEmail(ctx, s.db, email); err != nil {
-		return nil, err
+	email = CleanName(email)
+	var id int64
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		if err := s.releaseEmail(ctx, tx, email); err != nil {
+			return err
+		}
+		if taken, err := s.exists(ctx, tx, `SELECT 1 FROM users WHERE lower(email) = ? AND email <> ''`, email); err != nil {
+			return err
+		} else if taken {
+			email = ""
+		}
+		candidate, err := s.freeName(ctx, tx, base)
+		if err != nil {
+			return err
+		}
+		verified := 0
+		if email != "" {
+			verified = 1
+		}
+		if err := s.row(ctx, tx, `INSERT INTO users (name, email, email_verified, password_hash, created_at) VALUES (?, ?, ?, '', ?) RETURNING id`,
+			candidate, email, verified, now()).Scan(&id); err != nil {
+			return err
+		}
+		_, err = s.exec(ctx, tx, `INSERT INTO identities (issuer, subject, user_id) VALUES (?, ?, ?)`, issuer, subject, id)
+		return err
+	})
+	if err != nil {
+		return nil, userConflict(err)
 	}
-	var user *User
-	for n := 1; ; n++ {
+	return s.User(ctx, id)
+}
+
+// freeName is base, or base with the first number that makes it a name no account has.
+func (s *Store) freeName(ctx context.Context, db queryer, base string) (string, error) {
+	for n := 1; n < 1000; n++ {
 		candidate := base
 		if n > 1 {
 			candidate = base + strconv.Itoa(n)
 		}
-		u, err := s.CreateUser(ctx, candidate, email, "")
-		if errors.Is(err, ErrEmailTaken) && email != "" {
-			email = ""
-			n--
-			continue
+		taken, err := s.exists(ctx, db, `SELECT 1 FROM users WHERE name = ?`, candidate)
+		if err != nil || !taken {
+			return candidate, err
 		}
-		if errors.Is(err, ErrConflict) && n < 1000 {
-
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		user = u
-		break
 	}
-	_, err := s.exec(ctx, s.db, `INSERT INTO identities (issuer, subject, user_id) VALUES (?, ?, ?)`, issuer, subject, user.ID)
-	return user, err
+	return "", ErrConflict
+}
+
+func (s *Store) exists(ctx context.Context, db queryer, query string, args ...any) (bool, error) {
+	var one int
+	err := s.row(ctx, db, query, args...).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // --- signing in ---

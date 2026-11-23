@@ -107,9 +107,10 @@ Set the `SMTP_…` values in `.env` (see [`.env.example`](../.env.example)) and 
 - Someone who creates an account themselves (with `registration: true`) gets a link to confirm their address and can
   sign in after opening it. An address you give with `user add` or `user email` needs no confirming.
 - An account that was never confirmed does not hold its address: someone else who creates an account with it
-  replaces it, and whoever opens the link the address gets owns the account. After 48 hours, when the link no
-  longer works, such accounts are deleted and their names are free again. Only accounts that hold nothing yet are
-  deleted or replaced.
+  replaces it, and whoever opens the newest link the address gets owns the account (the mail names it). Once its link
+  no longer works (48 hours, longer when a new link was asked for), such an account is deleted the next time someone
+  registers, and its name is free again. Only accounts that hold nothing yet and never signed in are deleted or
+  replaced.
 - The pages say the same whether or not an address has an account, and send at most one mail a minute to an address.
 
 Without SMTP the server sends nothing: you set forgotten passwords with `user passwd`, and addresses are taken as

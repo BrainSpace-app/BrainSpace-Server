@@ -187,8 +187,16 @@ func TestUnconfirmedAccountsDoNotHoldAnAddress(t *testing.T) {
 				t.Fatalf("registering with someone else's address: %d", status)
 			}
 			_, mallorys := box.next(t, 0)
-			// one mail a minute goes to an address; Ada would ask for the link again after that
-			f.srv.mailed = recent{}
+			// a registration that fails replaces nobody
+			if _, err := f.store.CreateConfirmedUser(ctx, "bob", "bob@example.org", HashPassword("bob's password")); err != nil {
+				t.Fatal(err)
+			}
+			if status, _ := f.register("bob", "ada@example.org", "correct horse battery"); status != 409 {
+				t.Fatalf("registering with a taken name: %d", status)
+			}
+			if _, err := f.store.UserByName(ctx, "mallory"); err != nil {
+				t.Fatalf("the unconfirmed account after a failed registration: %v", err)
+			}
 			if status, page := f.register("ada", "ada@example.org", "correct horse battery"); status != 200 || !strings.Contains(page, "Check your mail") {
 				t.Fatalf("registering with an address an unconfirmed account has: %d", status)
 			}
@@ -220,6 +228,14 @@ func TestUnconfirmedAccountsDoNotHoldAnAddress(t *testing.T) {
 				t.Fatalf("registering with a name an unconfirmed account has: %d", status)
 			}
 			if _, err := f.store.Exec(ctx, "UPDATE users SET created_at = ? WHERE name = 'squatter'", time.Now().Add(-49*time.Hour).UnixMilli()); err != nil {
+				t.Fatal(err)
+			}
+			// a link that still works, such as one asked for again, keeps the account
+			f.srv.swept = recent{}
+			if status, _ := f.register("squatter", "owner@example.org", "the owner's password"); status != 409 {
+				t.Fatalf("registering with the name of an old account whose link still works: %d", status)
+			}
+			if _, err := f.store.Exec(ctx, "UPDATE mail_tokens SET expires_at = ? WHERE user_id = (SELECT id FROM users WHERE name = 'squatter')", time.Now().Add(-time.Hour).UnixMilli()); err != nil {
 				t.Fatal(err)
 			}
 			f.srv.swept = recent{}
@@ -256,15 +272,25 @@ func TestAConfirmedAddressReplacesAnUnconfirmedOne(t *testing.T) {
 	if err != nil || mallory.Email != "" {
 		t.Fatalf("the account that had the address unconfirmed: %+v %v", mallory, err)
 	}
-	// and so does an address an administrator sets
+	// the provider's address counts as confirmed: it is not taken from Grace in turn
+	if !grace.EmailVerified {
+		t.Fatal("the address of an account made through a provider is not confirmed")
+	}
+	if err := f.store.SetEmail(ctx, mallory.ID, "grace@example.org", true); !errors.Is(err, store.ErrEmailTaken) {
+		t.Fatalf("taking a provider account's address: %v", err)
+	}
+	// and so does an address an administrator sets, with user add or user email
 	if _, err := f.store.CreateUser(ctx, "eve", "ada@example.org", HashPassword("eve's password")); err != nil {
 		t.Fatal(err)
 	}
-	ada, err := f.store.CreateUser(ctx, "ada", "", HashPassword("correct horse battery"))
-	if err != nil {
+	ada, err := f.store.CreateConfirmedUser(ctx, "ada", "ada@example.org", HashPassword("correct horse battery"))
+	if err != nil || !ada.EmailVerified || ada.Email != "ada@example.org" {
+		t.Fatalf("an administrator adding an account with an address an unconfirmed account has: %+v %v", ada, err)
+	}
+	if _, err := f.store.CreateUser(ctx, "mel", "mel@example.org", HashPassword("mel's password")); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.store.SetEmail(ctx, ada.ID, "ada@example.org", true); err != nil {
+	if err := f.store.SetEmail(ctx, ada.ID, "mel@example.org", true); err != nil {
 		t.Fatalf("an administrator setting an address an unconfirmed account has: %v", err)
 	}
 }
