@@ -84,21 +84,17 @@ func (s *Server) limited(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// lookingUp answers 429 to an account that names too many other users: the answers of these routes tell whether a
-// name has an account.
-func (s *Server) lookingUp(next func(http.ResponseWriter, *http.Request, *store.User)) func(http.ResponseWriter, *http.Request, *store.User) {
-	return func(w http.ResponseWriter, r *http.Request, user *store.User) {
-		if s.lookups == nil {
-			next(w, r, user)
-			return
-		}
-		if ok, wait := s.lookups.allow(strconv.FormatInt(user.ID, 10)); !ok {
-			w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
-			fail(w, http.StatusTooManyRequests, "too many requests")
-			return
-		}
-		next(w, r, user)
+// allowLookup answers 429 to an account that names too many other users.
+func (s *Server) allowLookup(w http.ResponseWriter, user *store.User) bool {
+	if s.lookups == nil {
+		return true
 	}
+	if ok, wait := s.lookups.allow(strconv.FormatInt(user.ID, 10)); !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+		fail(w, http.StatusTooManyRequests, "too many requests")
+		return false
+	}
+	return true
 }
 
 // clientIP is the address a request came from: the connection's, or, from a trusted proxy, the last address in

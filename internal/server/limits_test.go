@@ -171,6 +171,7 @@ func TestLookingUpUsersIsLimitedPerAccount(t *testing.T) {
 	f.addUser("ada", "password of ada")
 	f.addUser("bob", "password of bob")
 	ada, bob := f.signIn("ada", "password of ada"), f.signIn("bob", "password of bob")
+	ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("card"))
 	f.srv.lookups = newLimiter(3)
 	for range 3 {
 		ada.expect(404, "GET", "/users/someone/key", nil)
@@ -180,6 +181,7 @@ func TestLookingUpUsersIsLimitedPerAccount(t *testing.T) {
 		t.Fatalf("the fourth lookup in a minute: %d", status)
 	}
 	ada.expect(429, "DELETE", "/docs/"+deck+"/members/someone", nil)
+	ada.expect(404, "DELETE", "/docs/"+deck+"/members/ada", nil)
 	// another account is not slowed down, and nor are the other routes
 	bob.expect(404, "GET", "/users/someone/key", nil)
 	ada.expect(200, "GET", "/me", nil)

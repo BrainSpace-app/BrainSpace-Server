@@ -174,7 +174,7 @@ paths:
         - { name: name, in: path, required: true, schema: { type: string } }
       responses:
         "200": { description: The key, content: { application/json: { schema: { type: object, properties: { name: { type: string }, publicKey: { type: string } } } } } }
-        "404": { description: "There is no such user, the account is blocked, or it has not set up sync in an app yet, so there is no key. The three are not told apart." }
+        "404": { description: "There is no such user, the account is blocked, or it has not set up sync in an app yet, so there is no key. The three are not told apart.", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "429": { $ref: "#/components/responses/TooManyLookups" }
   /api/v1/events:
     get:
@@ -295,7 +295,7 @@ paths:
       responses:
         "204": { description: Shared }
         "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { description: The document, or a user to share with (as for the user's key). }
+        "404": { description: "The document, or a user to share with (as for the user's key).", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "409": { description: The user has a document of the same id already, e.g. their own copy of the deck. }
         "429": { $ref: "#/components/responses/TooManyLookups" }
     delete:
@@ -303,4 +303,5 @@ paths:
       responses:
         "204": { description: Ended }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: "The document, no such user, or the user is not a member.", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "429": { $ref: "#/components/responses/TooManyLookups" }

@@ -142,7 +142,8 @@ period for a lost answer) signs that device out, since someone else may have a c
 (`/authorize`, `/login`, `/register`, `/forgot`, `/reset`, `/token`). After five wrong passwords for a name, further
 tries for that name from the same address wait, up to five minutes; the name still signs in from anywhere else. The
 same number limits how often a signed-in account may name other users per minute (looking up a user to share with,
-adding or removing a member), so the API cannot be used to list the names that have an account.
+adding or removing a member; naming yourself does not count). This slows down guessing which names have an account,
+but the limit is per account: with open registration, more accounts give more lookups.
 
 ## Backup
 

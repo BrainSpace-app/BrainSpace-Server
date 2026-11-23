@@ -3,7 +3,8 @@
 ## Unreleased
 
 - The API no longer tells which user names have an account: one answer for unknown, blocked and not set up, and a
-  limit per account on looking users up.
+  limit per account on looking users up. `GET /api/v1/users/{name}/key` answers 404 instead of 409 for a user who
+  has not set up sync, and sharing with such a user answers 404 instead of 204.
 
 ## 0.1.0 (2026-11-21)
 
