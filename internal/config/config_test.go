@@ -83,6 +83,7 @@ func TestRefused(t *testing.T) {
 		"a proxy that is no address":       {"", map[string]string{"TRUSTED_PROXY": "10.0.0.1, proxy.local"}, "TRUSTED_PROXY"},
 		"an allowed address, not a domain": {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, allowed_domains: [ada@example.org] }\n", nil, "allowed_domains"},
 		"a claim without a value":          {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, required_claim: { name: groups } }\n", nil, "required_claim"},
+		"an admin claim without a value":   {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, admin_claim: { name: groups } }\n", nil, "admin_claim"},
 		"broken yaml":                      {"auth: [", nil, "config.yaml"},
 	}
 	for name, c := range cases {
@@ -131,13 +132,14 @@ auth:
     providers:
       - { id: one, issuer: https://one.example, client_id: a, session_days: 7 }
       - { id: two, issuer: https://two.example, client_id: b, prompt: "login consent" }
-      - { id: three, issuer: https://three.example, client_id: c, prompt: "" }
+      - { id: three, issuer: https://three.example, client_id: c, prompt: "", admin_claim: { name: groups, value: admins }, quota_claim: quota_mb }
 `, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	p := c.Auth.OIDC.Providers
-	if p[0].SessionDays != 7 || p[0].PromptValue() != "select_account" || p[1].PromptValue() != "login consent" || p[2].PromptValue() != "" {
+	if p[0].SessionDays != 7 || p[0].PromptValue() != "select_account" || p[1].PromptValue() != "login consent" || p[2].PromptValue() != "" ||
+		p[0].AdminClaim != nil || p[2].AdminClaim.Value != "admins" || p[2].QuotaClaim != "quota_mb" {
 		t.Fatalf("providers: %+v", p)
 	}
 	for _, bad := range []string{"session_days: -1", `prompt: "always"`, `prompt: "none"`, `prompt: "none login"`} {
