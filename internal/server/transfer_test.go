@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BrainSpace-app/BrainSpace-Server/internal/config"
 	"github.com/BrainSpace-app/BrainSpace-Server/internal/store"
 )
 
@@ -76,10 +77,36 @@ func TestTransferOwnership(t *testing.T) {
 				t.Fatalf("bob's invitations after accepting: %s", got)
 			}
 
+			// the old owner is a member with write now and can no longer offer the deck
+			ada.expect(403, "POST", "/docs/"+deck+"/owner", []byte(`{"name":"carol"}`))
 			if err := DeleteAccount(ctx, p.f.store, p.f.cfg.DataDir, adaUser.ID); err != nil {
 				t.Fatalf("after the transfer ada's account is not deletable: %v", err)
 			}
 		})
+	}
+}
+
+func TestOfferingOwnershipToABlockedUser(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			p := collaborators(t, database, nil)
+			ada := p.ada
+
+			ada.expect(204, "PUT", "/docs/"+deck+"/members/bob", shareBody("write", keyID))
+			ada.expect(204, "PUT", "/users/me/blocked/bob", nil)
+			ada.expect(404, "POST", "/docs/"+deck+"/owner", []byte(`{"name":"bob"}`))
+		})
+	}
+}
+
+func TestOwnershipOfferLimit(t *testing.T) {
+	p := collaborators(t, "", func(c *config.Config) { c.InviteLimit = 1 })
+	p.ada.expect(204, "PUT", "/docs/"+deck+"/members/bob", shareBody("write", keyID))
+	p.ada.expect(204, "PUT", "/docs/"+deck+"/members/carol", shareBody("write", keyID))
+	p.ada.expect(202, "POST", "/docs/"+deck+"/owner", []byte(`{"name":"bob"}`))
+	status, _, headers := p.ada.call("POST", "/docs/"+deck+"/owner", []byte(`{"name":"carol"}`))
+	if status != 429 || headers.Get("Retry-After") == "" {
+		t.Fatalf("one offer too many: %d %v", status, headers)
 	}
 }
 

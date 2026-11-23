@@ -973,7 +973,19 @@ func (s *Server) offerOwner(w http.ResponseWriter, r *http.Request, user *store.
 		noSuchUser(w)
 		return
 	}
-	if blocked, err := s.store.Blocks(r.Context(), other.ID, user); s.refused(w, blocked, err) {
+	// neither a block of the caller by the target nor one of the target by the caller allows the offer
+	blockedByTarget, err := s.store.Blocks(r.Context(), other.ID, user)
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	blockedByCaller, err := s.store.Blocks(r.Context(), user.ID, other)
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	if blockedByTarget || blockedByCaller {
+		noSuchUser(w)
 		return
 	}
 	limiterKey := strconv.FormatInt(user.ID, 10)

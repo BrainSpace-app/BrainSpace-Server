@@ -276,7 +276,8 @@ same number limits how often a signed-in account may name other users per minute
 adding or removing a member; naming yourself does not count). This slows down guessing which names have an account,
 but the limit is per account: with open registration, more accounts give more lookups.
 
-`INVITE_LIMIT` (default 30, 0 for none) is how many invitations one account may send per hour.
+`INVITE_LIMIT` (default 30, 0 for none) is how many invitations one account may send per hour, offers to take over a
+deck (`POST /api/v1/docs/{doc}/owner`) included.
 
 Requests have 10 minutes to send their body, and longer when `MAX_UPLOAD_MB` is raised above 64 (10 minutes per
 64 MB), so an upload of that size gets through a slow connection; a body that takes longer gets `408`. Idle

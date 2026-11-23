@@ -1957,8 +1957,12 @@ func (s *Store) Accept(ctx context.Context, i *Invitation, userID int64, default
 // owner becomes a member with write. ErrQuota when the document does not fit into the new owner's storage.
 func (s *Store) transferOwner(ctx context.Context, tx *sql.Tx, i *Invitation, userID int64, defaultQuota int64) error {
 	if s.postgres {
-		// writes to one user's documents wait for each other, so two transfers cannot overshoot the quota
+		// writes to one user's documents wait for each other, so two transfers cannot overshoot the quota; the
+		// document's row waits too, so an upload in flight cannot slip past the quota check
 		if _, err := s.exec(ctx, tx, `SELECT id FROM users WHERE id = ? FOR NO KEY UPDATE`, userID); err != nil {
+			return err
+		}
+		if _, err := s.exec(ctx, tx, `SELECT pk FROM docs WHERE pk = ? FOR NO KEY UPDATE`, i.DocPK); err != nil {
 			return err
 		}
 	}
@@ -1970,11 +1974,16 @@ func (s *Store) transferOwner(ctx context.Context, tx *sql.Tx, i *Invitation, us
 	if err := s.row(ctx, tx, `SELECT COALESCE(quota_bytes, ?), (SELECT COALESCE(SUM(bytes), 0) FROM docs WHERE owner_id = ?) FROM users WHERE id = ?`, defaultQuota, userID, userID).Scan(&quota, &used); err != nil {
 		return err
 	}
-	if quota > 0 && used+docBytes > quota {
+	if quota != 0 && used+docBytes > quota {
 		return ErrQuota
 	}
-	if _, err := s.exec(ctx, tx, `UPDATE docs SET owner_id = ? WHERE pk = ?`, userID, i.DocPK); err != nil {
+	// only while the offerer is still the owner: a transfer that another accept finished first ends this one
+	n0, err := s.exec(ctx, tx, `UPDATE docs SET owner_id = ? WHERE pk = ? AND owner_id = ?`, userID, i.DocPK, i.OwnerID)
+	if err != nil {
 		return err
+	}
+	if n0 == 0 {
+		return ErrNotFound
 	}
 	n, err := s.exec(ctx, tx, `UPDATE doc_members SET role = 'owner' WHERE doc_pk = ? AND user_id = ?`, i.DocPK, userID)
 	if err != nil {
