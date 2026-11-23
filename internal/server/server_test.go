@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -751,6 +752,78 @@ func TestKeysAndSharing(t *testing.T) {
 			if got := ada.updates(deck, 0); len(got) != 2 {
 				t.Fatalf("ada's deck after all that: %v", got)
 			}
+		})
+	}
+}
+
+func TestKeysReplaceOnlyTheKeysSeen(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			f.addUser("ada", "password of ada")
+			ctx := context.Background()
+			ada, err := f.store.UserByName(ctx, "ada")
+			if err != nil {
+				t.Fatal(err)
+			}
+			first, second := `{"publicKey":"first"}`, `{"publicKey":"second"}`
+			if err := f.store.SetKeys(ctx, ada.ID, "", first, "first"); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.store.SetKeys(ctx, ada.ID, "", second, "second"); !errors.Is(err, store.ErrKeysChanged) {
+				t.Fatalf("a second first set: %v", err)
+			}
+			if err := f.store.SetKeys(ctx, ada.ID, first, second, "second"); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.store.SetKeys(ctx, ada.ID, first, `{"publicKey":"third"}`, "third"); !errors.Is(err, store.ErrKeysChanged) {
+				t.Fatalf("replacing keys seen before they changed: %v", err)
+			}
+			if ada, err = f.store.UserByName(ctx, "ada"); err != nil || ada.Keys != second || ada.PublicKey != "second" {
+				t.Fatalf("the keys: %+v %v", ada, err)
+			}
+		})
+	}
+}
+
+func TestKeysAreSetByOneDeviceAtATime(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			f.addUser("ada", "password of ada")
+			ada := f.signIn("ada", "password of ada")
+			// several devices store their keys at once; exactly one wins and its ETag is returned
+			race := func(body string, headers ...string) string {
+				t.Helper()
+				const devices = 8
+				statuses, etags := make([]int, devices), make([]string, devices)
+				var wg sync.WaitGroup
+				for i := range statuses {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						var header http.Header
+						statuses[i], _, header = ada.call("PUT", "/keys", []byte(fmt.Sprintf(body, i)), headers...)
+						etags[i] = header.Get("ETag")
+					}()
+				}
+				wg.Wait()
+				winner := ""
+				for i, status := range statuses {
+					if status == 204 && winner == "" {
+						winner = etags[i]
+					} else if status != 412 {
+						t.Fatalf("not one device stored its keys: %v", statuses)
+					}
+				}
+				if winner == "" {
+					t.Fatalf("no device stored its keys: %v", statuses)
+				}
+				return winner
+			}
+
+			etag := race(`{"publicKey":"first-%d"}`)
+			race(`{"publicKey":"second-%d"}`, "If-Match", etag)
 		})
 	}
 }

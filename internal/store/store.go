@@ -764,9 +764,16 @@ func (s *Store) DeleteUser(ctx context.Context, id int64) ([]int64, error) {
 	return docs, err
 }
 
-// SetKeys stores the user's encrypted key material and the public key others share with.
-func (s *Store) SetKeys(ctx context.Context, id int64, keys, publicKey string) error {
-	_, err := s.exec(ctx, s.db, `UPDATE users SET keys = ?, key_version = key_version + CASE WHEN public_key = ? THEN 0 ELSE 1 END, public_key = ? WHERE id = ?`, keys, publicKey, publicKey, id)
+// ErrKeysChanged is returned when the user's keys are no longer the ones the caller replaces.
+var ErrKeysChanged = fmt.Errorf("%w: the keys were changed meanwhile", ErrConflict)
+
+// SetKeys stores the user's encrypted key material and the public key others share with, in place of the keys the
+// caller last saw ("" for none). ErrKeysChanged when the stored keys are others by now.
+func (s *Store) SetKeys(ctx context.Context, id int64, seen, keys, publicKey string) error {
+	n, err := s.exec(ctx, s.db, `UPDATE users SET keys = ?, key_version = key_version + CASE WHEN public_key = ? THEN 0 ELSE 1 END, public_key = ? WHERE id = ? AND keys = ?`, keys, publicKey, publicKey, id, seen)
+	if err == nil && n == 0 {
+		return ErrKeysChanged
+	}
 	return err
 }
 

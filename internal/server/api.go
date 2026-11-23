@@ -93,7 +93,12 @@ func (s *Server) putKeys(w http.ResponseWriter, r *http.Request, user *store.Use
 		fail(w, http.StatusPreconditionFailed, "the keys were changed meanwhile")
 		return
 	}
-	if err := s.store.SetKeys(r.Context(), user.ID, string(data), keys.PublicKey); err != nil {
+	err := s.store.SetKeys(r.Context(), user.ID, user.Keys, string(data), keys.PublicKey)
+	if errors.Is(err, store.ErrKeysChanged) {
+		fail(w, http.StatusPreconditionFailed, "the keys were changed meanwhile")
+		return
+	}
+	if err != nil {
 		s.failStore(w, err)
 		return
 	}
