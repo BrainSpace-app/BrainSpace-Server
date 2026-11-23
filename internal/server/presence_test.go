@@ -60,6 +60,7 @@ func TestPresence(t *testing.T) {
 			ada, bob, eve := f.signIn("ada", "password of ada"), f.signIn("bob", "password of bob"), f.signIn("eve", "password of eve")
 			adaOther := f.signIn("ada", "password of ada")
 			ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("card"))
+			bob.expect(204, "PUT", "/keys", []byte(`{"publicKey":"bob-public"}`))
 			ada.expect(204, "PUT", "/docs/"+deck+"/members/bob", []byte(`{"role":"read","keys":[]}`))
 			adaNext, adaOtherNext, bobNext, eveNext := ada.openStream(), adaOther.openStream(), bob.openStream(), eve.openStream()
 
@@ -107,6 +108,7 @@ func TestPresenceIsLimitedPerMemberAndDocument(t *testing.T) {
 	ada, bob := f.signIn("ada", "password of ada"), f.signIn("bob", "password of bob")
 	ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("card"))
 	ada.expect(200, "POST", "/docs/user/updates", []byte("progress"))
+	bob.expect(204, "PUT", "/keys", []byte(`{"publicKey":"bob-public"}`))
 	ada.expect(204, "PUT", "/docs/"+deck+"/members/bob", []byte(`{"role":"write","keys":[]}`))
 
 	ada.expect(400, "POST", "/docs/"+deck+"/presence", nil)

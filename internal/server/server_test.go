@@ -25,6 +25,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -327,6 +328,18 @@ func TestSignInWithPassword(t *testing.T) {
 			ada.expect(401, "GET", "/me", nil)
 			(&session{f: f, access: fresh.AccessToken}).expect(401, "GET", "/me", nil)
 
+			// signing out everywhere ends every sign-in of the account, and only of that account
+			f.addUser("carol", "a third password")
+			carol := f.signIn("carol", "a third password")
+			phone, laptop := f.signIn("ada", "correct horse battery"), f.signIn("ada", "correct horse battery")
+			laptop.expect(204, "POST", "/logout/all", nil)
+			phone.expect(401, "GET", "/me", nil)
+			laptop.expect(401, "GET", "/me", nil)
+			carol.expect(200, "GET", "/me", nil)
+			if _, status := f.refresh(phone.refresh); status != 400 {
+				t.Fatalf("refreshing after signing out everywhere: %d", status)
+			}
+
 			// a blocked account cannot sign in, and is signed out
 			bob := func() *session { f.addUser("bob", "another password"); return f.signIn("bob", "another password") }()
 			user, _ := f.store.UserByName(context.Background(), "bob")
@@ -427,6 +440,7 @@ type issuer struct {
 	nonce string
 	// the PKCE challenge of the last sign-in
 	challenge string
+	down      atomic.Bool
 }
 
 func newIssuer(t *testing.T) *issuer {
@@ -474,7 +488,13 @@ func newIssuer(t *testing.T) *issuer {
 		signature, _ := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, sum[:])
 		writeJSON(w, 200, map[string]any{"access_token": "at", "token_type": "Bearer", "id_token": signed + "." + b64(signature)})
 	})
-	i.server = httptest.NewServer(mux)
+	i.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if i.down.Load() {
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(i.server.Close)
 	return i
 }
@@ -630,8 +650,11 @@ func TestKeysAndSharing(t *testing.T) {
 			if got := string(ada.expect(200, "GET", "/users/Bob/key", nil)); !strings.Contains(got, `"publicKey":"bob-public"`) {
 				t.Fatalf("bob's public key: %s", got)
 			}
-			ada.expect(409, "GET", "/users/eve/key", nil) // has not set up sync
-			ada.expect(404, "GET", "/users/nobody/key", nil)
+			// a user who has not set up sync gets the same answer as a name without an account
+			notSetUp := ada.expect(404, "GET", "/users/eve/key", nil)
+			if unknown := ada.expect(404, "GET", "/users/nobody/key", nil); string(unknown) != string(notSetUp) {
+				t.Fatalf("the answers tell the two apart: %s, %s", notSetUp, unknown)
+			}
 
 			// ada's deck with a key of her own
 			b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
@@ -649,6 +672,8 @@ func TestKeysAndSharing(t *testing.T) {
 			bob.expect(404, "PUT", "/docs/"+deck+"/members/eve", share("read"))
 			ada.expect(400, "PUT", "/docs/"+deck+"/members/bob", []byte(`{"role":"owner"}`))
 			ada.expect(404, "PUT", "/docs/"+deck+"/members/nobody", share("read"))
+			ada.expect(404, "PUT", "/docs/"+deck+"/members/eve", share("read"))
+			eve.expect(204, "PUT", "/keys", []byte(`{"publicKey":"eve-public"}`))
 			ada.expect(200, "POST", "/docs/user/updates", []byte("progress"))
 			ada.expect(403, "PUT", "/docs/user/members/bob", share("read"))
 			ada.expect(204, "PUT", "/docs/"+deck+"/members/bob", share("read"))
@@ -732,6 +757,27 @@ func TestEvents(t *testing.T) {
 	n, _ = res.Body.Read(buffer)
 	if got := string(buffer[:n]); got != "event: doc\ndata: "+deck+"\n\n" {
 		t.Fatalf("event: %q", got)
+	}
+}
+
+func TestEventsEndWithTheSignIn(t *testing.T) {
+	f := start(t, "", nil)
+	f.srv.pingEvery = 20 * time.Millisecond
+	f.addUser("ada", "correct horse battery")
+	ada := f.signIn("ada", "correct horse battery")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", f.server.URL+"/api/v1/events", nil)
+	req.Header.Set("Authorization", "Bearer "+ada.access)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	other := f.signIn("ada", "correct horse battery")
+	other.expect(204, "POST", "/logout/all", nil)
+	if _, err := io.ReadAll(res.Body); err != nil {
+		t.Fatalf("the stream did not end: %v", err)
 	}
 }
 

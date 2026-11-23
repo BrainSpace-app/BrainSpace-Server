@@ -2,11 +2,16 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
 	"net/url"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/BrainSpace-app/BrainSpace-Server/internal/config"
+	"github.com/BrainSpace-app/BrainSpace-Server/internal/store"
 )
 
 func TestTokensOnlyForTheApp(t *testing.T) {
@@ -75,6 +80,45 @@ func TestARefreshTokenUsedAgainEndsTheSession(t *testing.T) {
 	}
 }
 
+func TestARetryAfterTheNextRefreshEndsTheSession(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			f.addUser("ada", "correct horse battery")
+			ada := f.signIn("ada", "correct horse battery")
+			first, _ := f.refresh(ada.refresh)
+			next, status := f.refresh(first.RefreshToken)
+			if status != 200 {
+				t.Fatalf("refresh: %d", status)
+			}
+			if _, status := f.refresh(ada.refresh); status != 400 {
+				t.Fatalf("a retry of a token whose answer was used: %d", status)
+			}
+			(&session{f: f, access: next.AccessToken}).expect(401, "GET", "/me", nil)
+		})
+	}
+}
+
+func TestExpiredTokensGoOnRefresh(t *testing.T) {
+	f := start(t, "", nil)
+	f.addUser("ada", "correct horse battery")
+	ada := f.signIn("ada", "correct horse battery")
+	ctx := context.Background()
+	if _, err := f.store.Exec(ctx, `UPDATE tokens SET expires_at = 1 WHERE kind = 'access'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, status := f.refresh(ada.refresh); status != 200 {
+		t.Fatalf("refresh: %d", status)
+	}
+	expired, err := f.store.Exec(ctx, `DELETE FROM tokens WHERE expires_at = 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if expired != 0 {
+		t.Fatalf("%d expired tokens are left", expired)
+	}
+}
+
 func TestASessionEndsAfterItsLifetime(t *testing.T) {
 	for name, database := range databases(t) {
 		t.Run(name, func(t *testing.T) {
@@ -94,6 +138,93 @@ func TestASessionEndsAfterItsLifetime(t *testing.T) {
 				t.Fatalf("refreshing an ended sign-in: %d", status)
 			}
 			short.expect(401, "GET", "/me", nil)
+		})
+	}
+}
+
+// refreshFrom is a refresh that can run off the test's goroutine.
+func refreshFrom(server, token string) (tokenResponse, int, error) {
+	res, err := http.PostForm(server+"/token", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {token}, "client_id": {"brainspace"}})
+	if err != nil {
+		return tokenResponse{}, 0, err
+	}
+	defer res.Body.Close()
+	var out tokenResponse
+	err = json.NewDecoder(res.Body).Decode(&out)
+	return out, res.StatusCode, err
+}
+
+func TestARefreshTokenUsedManyTimesAtOnce(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			f.addUser("ada", "correct horse battery")
+			for round := range 10 {
+				ada := f.signIn("ada", "correct horse battery")
+				answers := make(chan tokenResponse, 8)
+				failed := make(chan error, cap(answers))
+				var wg sync.WaitGroup
+				for range cap(answers) {
+					wg.Go(func() {
+						fresh, status, err := refreshFrom(f.server.URL, ada.refresh)
+						switch {
+						case err != nil:
+							failed <- err
+						case status == 200:
+							answers <- fresh
+						}
+					})
+				}
+				wg.Wait()
+				close(answers)
+				close(failed)
+				for err := range failed {
+					t.Fatal(err)
+				}
+				// the first use and its one retry may get tokens; the third use ends the sign-in, and nothing
+				// that was handed out keeps working
+				granted := 0
+				for fresh := range answers {
+					granted++
+					if status, _, _ := (&session{f: f, access: fresh.AccessToken}).call("GET", "/me", nil); status != 401 {
+						t.Fatalf("round %d: an access token handed out to a reused refresh token works: %d", round, status)
+					}
+					if _, status := f.refresh(fresh.RefreshToken); status != 400 {
+						t.Fatalf("round %d: a refresh token handed out to a reused refresh token works: %d", round, status)
+					}
+				}
+				if granted > 2 {
+					t.Fatalf("round %d: %d uses got tokens", round, granted)
+				}
+			}
+		})
+	}
+}
+
+func TestSigningOutEverywhereEndsRefreshesAndCodes(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			f := start(t, database, nil)
+			f.addUser("ada", "correct horse battery")
+			ada := f.signIn("ada", "correct horse battery")
+			user, _ := f.store.UserByName(ctx, "ada")
+
+			if err := f.store.CreateAuthRequest(ctx, store.AuthRequest{ID: "pending", RedirectURI: "brainspace:/cb"}, time.Minute); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.store.CompleteAuthRequest(ctx, "pending", user.ID, "code", time.Minute); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.store.DeleteSessions(ctx, user.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.store.UseRefreshToken(ctx, "brainspace", hashToken(ada.refresh), refreshGrace, time.Now().Add(time.Hour), store.NewToken{Hash: "late", Kind: "access", TTL: time.Hour}); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("a refresh after signing out: %v", err)
+			}
+			if _, err := f.store.TakeAuthCode(ctx, "code"); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("a code after signing out: %v", err)
+			}
 		})
 	}
 }
