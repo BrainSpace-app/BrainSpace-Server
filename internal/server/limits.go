@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/BrainSpace-app/BrainSpace-Server/internal/store"
 )
 
 // pruneEvery is how often the in-memory tables drop what no longer matters.
@@ -80,6 +82,19 @@ func (s *Server) limited(next http.HandlerFunc) http.HandlerFunc {
 		}
 		s.message(w, http.StatusTooManyRequests, "Too many attempts", "Wait a minute, then try again.")
 	}
+}
+
+// allowLookup answers 429 to an account that names too many other users.
+func (s *Server) allowLookup(w http.ResponseWriter, user *store.User) bool {
+	if s.lookups == nil {
+		return true
+	}
+	if ok, wait := s.lookups.allow(strconv.FormatInt(user.ID, 10)); !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+		fail(w, http.StatusTooManyRequests, "too many requests")
+		return false
+	}
+	return true
 }
 
 // clientIP is the address a request came from: the connection's, or, from a trusted proxy, the last address in
@@ -202,6 +217,13 @@ type recent struct {
 	mu     sync.Mutex
 	at     map[string]time.Time
 	pruned time.Time
+}
+
+// forget drops what was noted for the key, so the next once for it is true.
+func (r *recent) forget(key string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.at, key)
 }
 
 // once tells whether nothing happened for the key within gap, and notes that it happens now.

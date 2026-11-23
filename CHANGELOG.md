@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- Stored password hashes whose parameters cost much more than the server's own (more than four times the memory
+  times passes), or that are not written exactly in the usual format, are refused.
+- Request bodies have 10 minutes to arrive (more with a `MAX_UPLOAD_MB` above 64) and get `408` after that, and idle
+  connections close after 2 minutes.
+- A refresh token used several times at once can no longer leave working tokens in a session its reuse ended, and
+  a retry of a refresh token whose new token was already used ends the sign-in.
+- A database error during a refresh answers 500, so the app tries again instead of signing out.
+- `POST /api/v1/logout/all` (feature `logout-all`) and `user signout` sign an account out everywhere. A refresh
+  under way at that moment gets no new tokens, sign-ins not yet exchanged for tokens are dropped, and open event
+  streams of an ended sign-in close within 25 seconds (also after `user disable` and a password reset).
+- The API no longer tells which user names have an account: one answer for unknown, blocked and not set up, and a
+  limit per account on looking users up. `GET /api/v1/users/{name}/key` answers 404 instead of 409 for a user who
+  has not set up sync, and sharing with such a user answers 404 instead of 204.
+- The quota is checked as an upload is stored, so parallel uploads cannot overshoot it. Parallel uploads of one
+  image keep it, also when it fills the storage.
+- The server starts while an OpenID Connect provider cannot be reached, and tries it again later. A provider that
+  answers but is set up wrong, such as a mistyped issuer, still stops the start.
+- An account whose address was never confirmed no longer holds it: with mail, a new account for the address replaces
+  it, and such accounts are deleted at the next registration after their link stopped working. A confirmed address (`user add`, `user email`,
+  a provider) is taken from an account that has it unconfirmed. Open registration without mail logs a warning.
+- `user delete` deletes an account with its decks and images, never one that shares decks with others. It asks for the
+  name again first.
+- Sign-ins, wrong passwords, refused sign-ins, new accounts, confirmed addresses, passwords set through a mail, and the
+  start, role changes and end of sharing are logged.
 - The docs say that shared decks need no accepting, that the server runs as one instance, and how media ids are
   checked.
 
