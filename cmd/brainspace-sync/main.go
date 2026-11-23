@@ -270,8 +270,11 @@ func roleOrQuota(ctx context.Context, st *store.Store, args []string) error {
 		return errors.New(usage)
 	}
 	u, err := st.UserByName(ctx, args[1])
-	if err != nil {
+	if errors.Is(err, store.ErrNotFound) {
 		return fmt.Errorf("there is no user %s", store.CleanName(args[1]))
+	}
+	if err != nil {
+		return err
 	}
 	return set(u.ID)
 }

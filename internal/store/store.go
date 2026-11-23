@@ -976,7 +976,6 @@ func (s *Store) EnsureDoc(ctx context.Context, userID int64, id string) (*Doc, e
 	return s.Doc(ctx, userID, id)
 }
 
-// Usage is how many bytes the user's own documents hold.
 // QuotaAndUsage is the account's own quota (nil for the server's) and what its documents hold, in one query.
 func (s *Store) QuotaAndUsage(ctx context.Context, userID int64) (*int64, int64, error) {
 	var quota sql.NullInt64
@@ -991,6 +990,7 @@ func (s *Store) QuotaAndUsage(ctx context.Context, userID int64) (*int64, int64,
 	return &quota.Int64, used, nil
 }
 
+// Usage is how many bytes the user's own documents hold.
 func (s *Store) Usage(ctx context.Context, userID int64) (int64, error) {
 	var n int64
 	err := s.row(ctx, s.db, `SELECT COALESCE(SUM(bytes), 0) FROM docs WHERE owner_id = ?`, userID).Scan(&n)
