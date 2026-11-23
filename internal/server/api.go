@@ -43,7 +43,7 @@ func (s *Server) info(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"name":     "brainspace-sync",
 		"api":      APIVersion,
-		"features": Features,
+		"features": s.features(),
 		"auth": map[string]any{
 			"local":         s.cfg.Auth.Local.Enabled,
 			"registration":  s.cfg.Auth.Local.Registration,
