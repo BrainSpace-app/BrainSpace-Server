@@ -123,7 +123,7 @@ docker compose exec server brainspace-sync user email <name> <email>   # the add
 docker compose exec server brainspace-sync user passwd <name>
 docker compose exec server brainspace-sync user disable <name>    # blocks the account and signs it out everywhere
 docker compose exec server brainspace-sync user enable <name>
-docker compose exec server brainspace-sync user delete <name>     # deletes the account and its decks; refused while it shares decks
+docker compose exec server brainspace-sync user delete <name>     # asks for the name again, then deletes the account and its decks; refused while it shares decks
 ```
 
 The account's password is not the sync password. A new account password, set by you or through the link in a mail,

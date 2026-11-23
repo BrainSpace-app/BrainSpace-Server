@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- `user delete` deletes an account with its decks and images, never one that shares decks with others.
+- `user delete` deletes an account with its decks and images, never one that shares decks with others. It asks for the
+  name again first.
 
 ## 0.1.0 (2026-11-21)
 

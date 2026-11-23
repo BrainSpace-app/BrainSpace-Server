@@ -7,7 +7,8 @@
 //	brainspace-sync user passwd <name>       set another password
 //	brainspace-sync user disable <name>      block an account and sign it out everywhere
 //	brainspace-sync user enable <name>
-//	brainspace-sync user delete <name>       delete an account and its decks; refused while it shares decks
+//	brainspace-sync user delete <name>       delete an account and its decks after asking for the name again;
+//	                                         refused while it shares decks
 //	brainspace-sync user list
 //	brainspace-sync health                   exit 0 when the running server answers (for the container)
 //	brainspace-sync version
@@ -19,6 +20,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/mail"
@@ -133,6 +135,15 @@ func password() (string, error) {
 	return strings.TrimRight(line, "\r\n"), nil
 }
 
+func confirmDeletion(in io.Reader, out io.Writer, name string) error {
+	fmt.Fprintf(out, "This deletes %s with all their decks and images, for good. Type the name again to go on: ", name)
+	line, _ := bufio.NewReader(in).ReadString('\n')
+	if strings.TrimSpace(line) != name {
+		return fmt.Errorf("%s was not deleted: the name typed did not match", name)
+	}
+	return nil
+}
+
 func user(ctx context.Context, cfg *config.Config, st *store.Store, args []string) error {
 	if len(args) == 1 && args[0] == "list" {
 		users, err := st.Users(ctx)
@@ -219,6 +230,9 @@ func user(ctx context.Context, cfg *config.Config, st *store.Store, args []strin
 	case "enable":
 		return st.SetDisabled(ctx, u.ID, false)
 	case "delete":
+		if err := confirmDeletion(os.Stdin, os.Stderr, u.Name); err != nil {
+			return err
+		}
 		err := server.DeleteAccount(ctx, st, cfg.DataDir, u.ID)
 		if errors.Is(err, store.ErrShared) {
 			return fmt.Errorf("%s was not deleted: they share decks with others, which would be deleted for them too; the decks have to be unshared first", name)
