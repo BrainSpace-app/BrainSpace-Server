@@ -276,14 +276,37 @@ same number limits how often a signed-in account may name other users per minute
 adding or removing a member; naming yourself does not count). This slows down guessing which names have an account,
 but the limit is per account: with open registration, more accounts give more lookups.
 
+`INVITE_LIMIT` (default 30, 0 for none) is how many invitations one account may send per hour.
+
 Requests have 10 minutes to send their body, and longer when `MAX_UPLOAD_MB` is raised above 64 (10 minutes per
 64 MB), so an upload of that size gets through a slow connection; a body that takes longer gets `408`. Idle
 connections close after 2 minutes.
 
+## Sharing and invitations
+
+Apps that know invitations offer a deck to someone instead of sharing it at once: the other person sees the
+invitation in their app and gets the deck's changes and keys only after accepting. Anyone can block a user, who then
+cannot find, invite or share with them; decks they already share stay shared until one of them leaves or removes the
+other. While the admin keeps an account disabled with `user disable`, its invitations are hidden and cannot be
+accepted; they come back when it is enabled again. Older apps share at once, except with someone who is invited
+already, who stays invited. With `INVITATIONS=required` in `.env`, every new share becomes an invitation, also from
+older apps; set it once everyone uses an app that can accept invitations.
+
+The other user must have connected an app and set a sync password first, since the app needs their public key; until
+then, sharing or inviting them answers 404 like for an unknown name. Anyone with an account on the server, made by
+the administrator, through open registration or through a provider, can put a deck on anyone whose user name they
+know; open registration and provider accounts only widen who that is.
+
+Presence (who else has a shared deck open, encrypted like everything else) is passed on to the other members and
+never stored. Each member may send up to 120 a minute per deck and 600 requests a minute over all decks, refused ones
+included; these limits are fixed and do not depend on `RATE_LIMIT`.
+
 ## Lost devices
 
 `user signout <name>` signs an account out on every device without blocking it, and an app can do the same for its
-own account (`POST /api/v1/logout/all`). An event stream the lost device holds open closes within a minute.
+own account (`POST /api/v1/logout/all`). An app also lists the account's sign-ins, each with the name the device gave
+itself, when it began and when it was last used, and ends one of them (`/api/v1/sessions`): a lost phone is signed
+out from the laptop. An event stream the lost device holds open closes within 25 seconds.
 
 ## Deleting an account
 
@@ -296,27 +319,6 @@ The server logs sign-ins (with the way and the address), wrong passwords and the
 refused sign-ins through a provider, new accounts (registered or made through a provider), confirmed addresses,
 passwords set through a mail, and the start, role changes and end of sharing. What `brainspace-sync` changes from the
 command line is not in the server's log.
-
-## Sharing
-
-The owner of a deck shares it with another user by their user name. That user must have connected an app and set a
-sync password first, since the app needs their public key; then they are a member at once and see the deck in their
-app. There is no invitation to accept yet, and nothing to block a person who shares with you
-([#11](https://github.com/BrainSpace-app/BrainSpace-Server/issues/11)); a member can always leave a deck. Anyone with
-an account on the server, made by the administrator, through open registration or through a provider, can put a deck
-on anyone whose user name they know; open registration and provider accounts only widen who that is.
-
-Presence (who else has a shared deck open, encrypted like everything else) is passed on to the other members and
-never stored. Each member may send up to 120 a minute per deck and 600 requests a minute over all decks, refused ones
-included; these limits are
-fixed and do not depend on `RATE_LIMIT`.
-
-## Lost devices
-
-`user signout <name>` signs an account out on every device without blocking it, and an app can do the same for its
-own account (`POST /api/v1/logout/all`). An app also lists the account's sign-ins, each with the name the device gave
-itself, when it began and when it was last used, and ends one of them (`/api/v1/sessions`): a lost phone is signed
-out from the laptop. An event stream the lost device holds open closes within 25 seconds.
 
 ## Backup
 

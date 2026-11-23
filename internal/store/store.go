@@ -307,6 +307,29 @@ CREATE TABLE sessions (
   last_used_at BIGINT NOT NULL
 );
 CREATE INDEX sessions_user ON sessions (user_id);
+`, `
+--- a deck shared with someone who has not accepted yet, whose copies of its keys wait in doc_keys
+CREATE TABLE doc_invitations (
+  doc_pk     BIGINT NOT NULL REFERENCES docs (pk) ON DELETE CASCADE,
+  user_id    BIGINT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  role       TEXT NOT NULL,
+  created_at BIGINT NOT NULL,
+  PRIMARY KEY (doc_pk, user_id)
+);
+CREATE INDEX doc_invitations_user ON doc_invitations (user_id);
+--- user_id does not want to hear from the account blocked_id, or, for a name without an account, from whoever takes
+--- the name later. The name is kept either way, so the list of blocks looks the same for both.
+CREATE TABLE user_blocks (
+  user_id    BIGINT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  name       TEXT NOT NULL,
+  blocked_id BIGINT REFERENCES users (id) ON DELETE SET NULL,
+  created_at BIGINT NOT NULL,
+  PRIMARY KEY (user_id, name)
+);
+CREATE INDEX user_blocks_blocked ON user_blocks (blocked_id);
+--- counts up whenever the public key changes, so apps notice a new one
+ALTER TABLE users ADD COLUMN key_version BIGINT NOT NULL DEFAULT 0;
+UPDATE users SET key_version = 1 WHERE public_key <> '';
 `}
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -358,6 +381,7 @@ type User struct {
 	EmailVerified bool
 	Keys          string
 	PublicKey     string
+	KeyVersion    int64
 	Role          string
 	// Quota is what the account's documents may hold in bytes, 0 for no limit; nil for the server's default.
 	Quota *int64
@@ -368,13 +392,13 @@ const (
 	RoleAdmin = "admin"
 )
 
-const userColumns = `id, name, email, password_hash, disabled, email_verified, keys, public_key, role, quota_bytes`
+const userColumns = `id, name, email, password_hash, disabled, email_verified, keys, public_key, key_version, role, quota_bytes`
 
 func scanUser(row interface{ Scan(...any) error }) (*User, error) {
 	var u User
 	var disabled, verified int
 	var quota sql.NullInt64
-	if err := row.Scan(&u.ID, &u.Name, &u.Email, &u.PasswordHash, &disabled, &verified, &u.Keys, &u.PublicKey, &u.Role, &quota); err != nil {
+	if err := row.Scan(&u.ID, &u.Name, &u.Email, &u.PasswordHash, &disabled, &verified, &u.Keys, &u.PublicKey, &u.KeyVersion, &u.Role, &quota); err != nil {
 		return nil, notFound(err)
 	}
 	u.Disabled = disabled != 0
@@ -737,7 +761,7 @@ func (s *Store) DeleteUser(ctx context.Context, id int64) ([]int64, error) {
 
 // SetKeys stores the user's encrypted key material and the public key others share with.
 func (s *Store) SetKeys(ctx context.Context, id int64, keys, publicKey string) error {
-	_, err := s.exec(ctx, s.db, `UPDATE users SET keys = ?, public_key = ? WHERE id = ?`, keys, publicKey, id)
+	_, err := s.exec(ctx, s.db, `UPDATE users SET keys = ?, key_version = key_version + CASE WHEN public_key = ? THEN 0 ELSE 1 END, public_key = ? WHERE id = ?`, keys, publicKey, publicKey, id)
 	return err
 }
 
@@ -1656,7 +1680,7 @@ func (s *Store) PutDocKeys(ctx context.Context, doc *Doc, keyID string, wrapped 
 		at := now()
 		for userID, data := range wrapped {
 			var member int
-			if err := s.row(ctx, tx, `SELECT COUNT(*) FROM doc_members WHERE doc_pk = ? AND user_id = ?`, doc.PK, userID).Scan(&member); err != nil {
+			if err := s.row(ctx, tx, `SELECT (SELECT COUNT(*) FROM doc_members WHERE doc_pk = ? AND user_id = ?) + (SELECT COUNT(*) FROM doc_invitations WHERE doc_pk = ? AND user_id = ?)`, doc.PK, userID, doc.PK, userID).Scan(&member); err != nil {
 				return err
 			}
 			if member == 0 {
@@ -1717,15 +1741,256 @@ func (s *Store) Share(ctx context.Context, doc *Doc, userID int64, role string, 
 				return err
 			}
 		}
-		at := now()
-		for _, k := range keys {
-			if err := s.putDocKey(ctx, tx, doc.PK, userID, k.ID, k.Wrapped, at); err != nil {
+		if _, err := s.exec(ctx, tx, `DELETE FROM doc_invitations WHERE doc_pk = ? AND user_id = ?`, doc.PK, userID); err != nil {
+			return err
+		}
+		return s.putDocKeys(ctx, tx, doc.PK, userID, keys)
+	})
+	return added, err
+}
+
+func (s *Store) putDocKeys(ctx context.Context, tx queryer, docPK, userID int64, keys []DocKey) error {
+	at := now()
+	for _, k := range keys {
+		if err := s.putDocKey(ctx, tx, docPK, userID, k.ID, k.Wrapped, at); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// IsMember tells whether the user is a member of the document, its owner included.
+func (s *Store) IsMember(ctx context.Context, doc *Doc, userID int64) (bool, error) {
+	var n int
+	err := s.row(ctx, s.db, `SELECT COUNT(*) FROM doc_members WHERE doc_pk = ? AND user_id = ?`, doc.PK, userID).Scan(&n)
+	return n > 0, err
+}
+
+// Invite offers the document to a user with a role and stores their copies of its keys, which they get once they
+// accept. Inviting again changes the role and adds keys; for someone who is a member by now it changes their role,
+// and invited is false. ErrConflict when the user has another document of that id, as for Share.
+func (s *Store) Invite(ctx context.Context, doc *Doc, userID int64, role string, keys []DocKey) (invited bool, err error) {
+	err = s.tx(ctx, func(tx *sql.Tx) error {
+		var taken int
+		if err := s.row(ctx, tx, `SELECT COUNT(*) FROM doc_members WHERE user_id = ? AND doc_id = ? AND doc_pk <> ?`, userID, doc.ID, doc.PK).Scan(&taken); err != nil {
+			return err
+		}
+		if taken > 0 {
+			return ErrConflict
+		}
+		member, err := s.exec(ctx, tx, `UPDATE doc_members SET role = ? WHERE doc_pk = ? AND user_id = ? AND role <> 'owner'`, role, doc.PK, userID)
+		if err != nil {
+			return err
+		}
+		if member > 0 {
+			return s.putDocKeys(ctx, tx, doc.PK, userID, keys)
+		}
+		invited = true
+		if _, err := s.exec(ctx, tx, `INSERT INTO doc_invitations (doc_pk, user_id, role, created_at) VALUES (?, ?, ?, ?)
+			ON CONFLICT (doc_pk, user_id) DO UPDATE SET role = excluded.role`, doc.PK, userID, role, now()); err != nil {
+			return err
+		}
+		return s.putDocKeys(ctx, tx, doc.PK, userID, keys)
+	})
+	return invited, err
+}
+
+// IsInvited tells whether the user has an open invitation to the document.
+func (s *Store) IsInvited(ctx context.Context, doc *Doc, userID int64) (bool, error) {
+	var n int
+	err := s.row(ctx, s.db, `SELECT COUNT(*) FROM doc_invitations WHERE doc_pk = ? AND user_id = ?`, doc.PK, userID).Scan(&n)
+	return n > 0, err
+}
+
+// Invitation is a document offered to a user.
+type Invitation struct {
+	DocPK   int64
+	DocID   string
+	OwnerID int64
+	Owner   string
+	Role    string
+	At      int64
+}
+
+// Invitations lists what is offered to the user, oldest first.
+func (s *Store) Invitations(ctx context.Context, userID int64) ([]Invitation, error) {
+	rows, err := s.db.QueryContext(ctx, s.q(`SELECT d.pk, d.id, d.owner_id, u.name, i.role, i.created_at FROM doc_invitations i
+		JOIN docs d ON d.pk = i.doc_pk JOIN users u ON u.id = d.owner_id WHERE i.user_id = ? AND u.disabled = 0 ORDER BY i.created_at, d.pk`), userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Invitation{}
+	for rows.Next() {
+		var i Invitation
+		if err := rows.Scan(&i.DocPK, &i.DocID, &i.OwnerID, &i.Owner, &i.Role, &i.At); err != nil {
+			return nil, err
+		}
+		out = append(out, i)
+	}
+	return out, rows.Err()
+}
+
+// Invitation finds what the owner offered the user under that document id.
+func (s *Store) Invitation(ctx context.Context, userID int64, owner, docID string) (*Invitation, error) {
+	var i Invitation
+	err := s.row(ctx, s.db, `SELECT d.pk, d.id, d.owner_id, u.name, i.role, i.created_at FROM doc_invitations i
+		JOIN docs d ON d.pk = i.doc_pk JOIN users u ON u.id = d.owner_id WHERE i.user_id = ? AND u.name = ? AND d.id = ? AND u.disabled = 0`, userID, CleanName(owner), docID).
+		Scan(&i.DocPK, &i.DocID, &i.OwnerID, &i.Owner, &i.Role, &i.At)
+	if err != nil {
+		return nil, notFound(err)
+	}
+	return &i, nil
+}
+
+// Accept makes the user a member with the role they were invited with. ErrConflict when they have a document of
+// that id already.
+func (s *Store) Accept(ctx context.Context, i *Invitation, userID int64) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		var taken int
+		if err := s.row(ctx, tx, `SELECT COUNT(*) FROM doc_members WHERE user_id = ? AND doc_id = ?`, userID, i.DocID).Scan(&taken); err != nil {
+			return err
+		}
+		if taken > 0 {
+			return ErrConflict
+		}
+		n, err := s.exec(ctx, tx, `DELETE FROM doc_invitations WHERE doc_pk = ? AND user_id = ?`, i.DocPK, userID)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		_, err = s.exec(ctx, tx, `INSERT INTO doc_members (doc_pk, user_id, doc_id, role) VALUES (?, ?, ?, ?)`, i.DocPK, userID, i.DocID, i.Role)
+		return err
+	})
+}
+
+// Uninvite takes an invitation back, or declines it, with the invitee's copies of the keys.
+func (s *Store) Uninvite(ctx context.Context, docPK, userID int64) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		n, err := s.exec(ctx, tx, `DELETE FROM doc_invitations WHERE doc_pk = ? AND user_id = ?`, docPK, userID)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		_, err = s.exec(ctx, tx, `DELETE FROM doc_keys WHERE doc_pk = ? AND user_id = ?`, docPK, userID)
+		return err
+	})
+}
+
+// Invited lists who has an invitation to the document and has not answered yet.
+func (s *Store) Invited(ctx context.Context, doc *Doc) ([]Member, error) {
+	rows, err := s.db.QueryContext(ctx, s.q(`SELECT u.id, u.name, i.role FROM doc_invitations i JOIN users u ON u.id = i.user_id WHERE i.doc_pk = ? ORDER BY u.name`), doc.PK)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Member{}
+	for rows.Next() {
+		var m Member
+		if err := rows.Scan(&m.UserID, &m.Name, &m.Role); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// Block keeps the named user from finding, inviting or sharing with the user, and drops their open invitations to
+// the user, whose documents it returns. A name without an account is blocked for whoever takes it later.
+func (s *Store) Block(ctx context.Context, userID int64, name string) ([]Invitation, error) {
+	name = CleanName(name)
+	var dropped []Invitation
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		var blockedID sql.NullInt64
+		if err := s.row(ctx, tx, `SELECT id FROM users WHERE name = ?`, name).Scan(&blockedID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if _, err := s.exec(ctx, tx, `DELETE FROM user_blocks WHERE user_id = ? AND name = ?`, userID, name); err != nil {
+			return err
+		}
+		var blocked any
+		if blockedID.Valid {
+			blocked = blockedID.Int64
+		}
+		if _, err := s.exec(ctx, tx, `INSERT INTO user_blocks (user_id, name, blocked_id, created_at) VALUES (?, ?, ?, ?)`, userID, name, blocked, now()); err != nil {
+			return err
+		}
+		if !blockedID.Valid {
+			return nil
+		}
+		rows, err := tx.QueryContext(ctx, s.q(`SELECT d.pk, d.id FROM doc_invitations i JOIN docs d ON d.pk = i.doc_pk WHERE i.user_id = ? AND d.owner_id = ?`), userID, blockedID.Int64)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			i := Invitation{OwnerID: blockedID.Int64, Owner: name}
+			if err := rows.Scan(&i.DocPK, &i.DocID); err != nil {
+				rows.Close()
+				return err
+			}
+			dropped = append(dropped, i)
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		for _, i := range dropped {
+			if _, err := s.exec(ctx, tx, `DELETE FROM doc_invitations WHERE doc_pk = ? AND user_id = ?`, i.DocPK, userID); err != nil {
+				return err
+			}
+			if _, err := s.exec(ctx, tx, `DELETE FROM doc_keys WHERE doc_pk = ? AND user_id = ?`, i.DocPK, userID); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
-	return added, err
+	return dropped, err
+}
+
+// Unblock lifts a block, of an account or a name.
+func (s *Store) Unblock(ctx context.Context, userID int64, name string) error {
+	name = CleanName(name)
+	_, err := s.exec(ctx, s.db, `DELETE FROM user_blocks WHERE user_id = ? AND (name = ? OR blocked_id = (SELECT id FROM users WHERE name = ?))`, userID, name, name)
+	return err
+}
+
+// Blocked lists what the user blocked: an account by its name now, a name without an account as it was given.
+func (s *Store) Blocked(ctx context.Context, userID int64) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, s.q(`SELECT COALESCE(u.name, b.name) AS shown FROM user_blocks b LEFT JOIN users u ON u.id = b.blocked_id WHERE b.user_id = ? ORDER BY shown`), userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		out = append(out, name)
+	}
+	return out, rows.Err()
+}
+
+// Blocks tells whether the user blocked the other.
+func (s *Store) Blocks(ctx context.Context, userID int64, other *User) (bool, error) {
+	var n int
+	err := s.row(ctx, s.db, `SELECT COUNT(*) FROM user_blocks WHERE user_id = ? AND (blocked_id = ? OR (blocked_id IS NULL AND name = ?))`,
+		userID, other.ID, other.Name).Scan(&n)
+	return n > 0, err
+}
+
+// HidesKey tells whether the user's block hides their key from the other. It does not while the user is a member
+// of a deck the other owns, whose new keys the other still wraps for them.
+func (s *Store) HidesKey(ctx context.Context, userID int64, other *User) (bool, error) {
+	var n int
+	err := s.row(ctx, s.db, `SELECT COUNT(*) FROM user_blocks WHERE user_id = ? AND (blocked_id = ? OR (blocked_id IS NULL AND name = ?))
+		AND NOT EXISTS (SELECT 1 FROM doc_members m JOIN docs d ON d.pk = m.doc_pk WHERE m.user_id = ? AND d.owner_id = ?)`,
+		userID, other.ID, other.Name, userID, other.ID).Scan(&n)
+	return n > 0, err
 }
 
 // Unshare removes a member (never the owner) and their copies of the keys.

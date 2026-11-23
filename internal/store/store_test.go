@@ -42,6 +42,37 @@ func TestTheUniqueAddressMigrationKeepsOneAccountPerAddress(t *testing.T) {
 	}
 }
 
+func TestKeysFromBeforeVersionsStartAtOne(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	all := migrations
+	defer func() { migrations = all }()
+	migrations = all[:len(all)-1]
+	s, err := Open(ctx, "", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		`INSERT INTO users (name, email, password_hash, created_at, public_key) VALUES ('ada', '', '', 1, 'ada-public')`,
+		`INSERT INTO users (name, email, password_hash, created_at) VALUES ('bob', '', '', 2)`,
+	} {
+		if _, err := s.Exec(ctx, statement); err != nil {
+			t.Fatal(statement, err)
+		}
+	}
+	s.Close()
+	migrations = all
+	if s, err = Open(ctx, "", dir); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for name, want := range map[string]int64{"ada": 1, "bob": 0} {
+		if u, err := s.UserByName(ctx, name); err != nil || u.KeyVersion != want {
+			t.Errorf("%s: %+v %v, want the key version %d", name, u, err, want)
+		}
+	}
+}
+
 func TestANewAddressEndsTheLinksToTheOldOne(t *testing.T) {
 	ctx := context.Background()
 	s, err := Open(ctx, "", t.TempDir())

@@ -84,6 +84,8 @@ func TestRefused(t *testing.T) {
 		"an origin with a path":             {"", map[string]string{"CORS_ORIGINS": "https://app.example.org/app"}, "CORS_ORIGINS"},
 		"every origin":                      {"", map[string]string{"CORS_ORIGINS": "*"}, "CORS_ORIGINS"},
 		"a wildcard origin":                 {"", map[string]string{"CORS_ORIGINS": "https://*.example.org"}, "CORS_ORIGINS"},
+		"invitations neither way":           {"", map[string]string{"INVITATIONS": "sometimes"}, "INVITATIONS"},
+		"an invitation limit below 0":       {"", map[string]string{"INVITE_LIMIT": "-1"}, "INVITE_LIMIT"},
 		"an allowed address, not a domain":  {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, allowed_domains: [ada@example.org] }\n", nil, "allowed_domains"},
 		"a claim without a value":           {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, required_claim: { name: groups } }\n", nil, "required_claim"},
 		"an admin claim without a value":    {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, admin_claim: { name: groups } }\n", nil, "admin_claim"},
@@ -126,6 +128,17 @@ func TestTrustedProxies(t *testing.T) {
 	}
 	if strings.Join(got, " ") != "10.0.0.0/8 192.168.1.2/32 ::1/128" || c.RateLimit != 0 {
 		t.Fatalf("proxies %v, rate %d", got, c.RateLimit)
+	}
+}
+
+func TestInvitationSettings(t *testing.T) {
+	c, err := load(t, "", nil)
+	if err != nil || c.InvitationsRequired || c.InviteLimit != 30 {
+		t.Fatalf("defaults: %+v %v", c, err)
+	}
+	c, err = load(t, "", map[string]string{"INVITATIONS": "required", "INVITE_LIMIT": "0"})
+	if err != nil || !c.InvitationsRequired || c.InviteLimit != 0 {
+		t.Fatalf("set: %+v %v", c, err)
 	}
 }
 

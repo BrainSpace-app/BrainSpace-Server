@@ -32,7 +32,7 @@ const APIVersion = 1
 
 // Features names the optional abilities of this server, which /api/v1/info lists. An app uses one only when the
 // server lists it; openapi.yaml says what each one means.
-var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients", "events-ticket", "presence", "account", "sessions", "login-hint", "oidc-available", "identities", "roles"}
+var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients", "events-ticket", "presence", "account", "sessions", "collab", "login-hint", "oidc-available", "identities", "roles"}
 
 // Server serves the sign-in pages and the API.
 type Server struct {
@@ -47,6 +47,8 @@ type Server struct {
 	limiter *limiter
 	// requests that name another user, by account; nil without a limit
 	lookups *limiter
+	// invitations sent, by account; nil without a limit
+	invites *limiter
 	// presence messages by user and document, and by user over all documents
 	presence        *limiter
 	presenceSenders *limiter
@@ -94,6 +96,9 @@ func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Log
 	if cfg.RateLimit > 0 {
 		s.limiter = newLimiter(cfg.RateLimit)
 		s.lookups = newLimiter(cfg.RateLimit)
+	}
+	if cfg.InviteLimit > 0 {
+		s.invites = newHourlyLimiter(cfg.InviteLimit)
 	}
 	if cfg.Mail.Enabled() {
 		s.mail = smtpMailer{cfg: cfg.Mail}
@@ -253,6 +258,12 @@ func (s *Server) Handler() http.Handler {
 	api("GET /api/v1/docs/{doc}/members", s.getMembers)
 	api("PUT /api/v1/docs/{doc}/members/{name}", s.putMember)
 	api("DELETE /api/v1/docs/{doc}/members/{name}", s.deleteMember)
+	api("GET /api/v1/invitations", s.listInvitations)
+	api("POST /api/v1/invitations/{owner}/{doc}/accept", s.acceptInvitation)
+	api("POST /api/v1/invitations/{owner}/{doc}/decline", s.declineInvitation)
+	api("GET /api/v1/users/me/blocked", s.listBlocked)
+	api("PUT /api/v1/users/me/blocked/{name}", s.lookingUp(s.block))
+	api("DELETE /api/v1/users/me/blocked/{name}", s.lookingUp(s.unblock))
 	return s.secure(mux)
 }
 
@@ -447,6 +458,9 @@ func (h *hub) listen(userID int64) (chan event, func()) {
 func (h *hub) tell(userIDs []int64, docID string) {
 	h.send(userIDs, event{kind: "doc", data: docID}, 0)
 }
+
+// invited tells the user's apps that their invitations changed.
+func (h *hub) invited(userID int64) { h.send([]int64{userID}, event{kind: "invitations", data: ""}, 0) }
 
 // relay passes presence on only to streams with half their buffer free, so presence never crowds out a doc event,
 // which an app needs to sync soon.

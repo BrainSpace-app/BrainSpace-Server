@@ -55,6 +55,10 @@
   `/api/v1/me` tells both (feature `roles`).
 - An account's sign-ins have the device's name (`device_name` at `/token`), when they began and were last used, and
   can be listed and ended one by one (`/api/v1/sessions`, feature `sessions`).
+- Invitations (feature `collab`): an app can offer a deck with `?invite=1`; the other person accepts or declines
+  it, and gets no updates or keys before accepting. `INVITATIONS=required` makes every new share an invitation,
+  `INVITE_LIMIT` limits them per hour. Users can block others, who then get the same answer as for an unknown name.
+  A user's key has a `keyVersion` that counts up when it changes.
 
 ## 0.1.0 (2026-11-21)
 

@@ -101,8 +101,8 @@ func (s *Server) putKeys(w http.ResponseWriter, r *http.Request, user *store.Use
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// noSuchUser is the answer for a user who does not exist, is blocked or has no key yet, the same for all three so
-// the API does not tell which names have an account.
+// noSuchUser is the answer for a user who does not exist, is blocked, has no key yet or blocked the caller, the same
+// for all so the API does not tell which names have an account.
 func noSuchUser(w http.ResponseWriter) {
 	fail(w, http.StatusNotFound, "there is no such user, or they have not set up sync yet")
 }
@@ -127,9 +127,10 @@ func (s *Server) lookUp(w http.ResponseWriter, r *http.Request, user *store.User
 	return other, true
 }
 
-// shareable finds the user named in the path whom a deck can be shared with; it answers itself when there is none.
-func (s *Server) shareable(w http.ResponseWriter, r *http.Request, user *store.User) *store.User {
-	other, ok := s.lookUp(w, r, user)
+// shareable finds the user named in the path whom the caller can share a deck with; it answers itself when there is
+// none.
+func (s *Server) shareable(w http.ResponseWriter, r *http.Request, caller *store.User) *store.User {
+	other, ok := s.lookUp(w, r, caller)
 	if !ok {
 		return nil
 	}
@@ -140,10 +141,27 @@ func (s *Server) shareable(w http.ResponseWriter, r *http.Request, user *store.U
 	return other
 }
 
-func (s *Server) userKey(w http.ResponseWriter, r *http.Request, user *store.User) {
-	if other := s.shareable(w, r, user); other != nil {
-		writeJSON(w, http.StatusOK, map[string]string{"name": other.Name, "publicKey": other.PublicKey})
+// refused answers like for an unknown name when the other user's block applies.
+func (s *Server) refused(w http.ResponseWriter, blocked bool, err error) bool {
+	if err != nil {
+		s.failStore(w, err)
+		return true
 	}
+	if blocked {
+		noSuchUser(w)
+	}
+	return blocked
+}
+
+func (s *Server) userKey(w http.ResponseWriter, r *http.Request, user *store.User) {
+	other := s.shareable(w, r, user)
+	if other == nil {
+		return
+	}
+	if hidden, err := s.store.HidesKey(r.Context(), other.ID, user); s.refused(w, hidden, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"name": other.Name, "publicKey": other.PublicKey, "keyVersion": other.KeyVersion})
 }
 
 // --- documents ---
@@ -598,19 +616,31 @@ func (s *Server) getMembers(w http.ResponseWriter, r *http.Request, user *store.
 		s.failStore(w, err)
 		return
 	}
+	invited := []store.Member{}
+	if doc.Role == "owner" {
+		if invited, err = s.store.Invited(r.Context(), doc); err != nil {
+			s.failStore(w, err)
+			return
+		}
+	}
 	type entry struct {
-		Name string `json:"name"`
-		Role string `json:"role"`
+		Name  string `json:"name"`
+		Role  string `json:"role"`
+		State string `json:"state"`
 	}
 	out := []entry{}
 	for _, m := range members {
-		out = append(out, entry{Name: m.Name, Role: m.Role})
+		out = append(out, entry{Name: m.Name, Role: m.Role, State: "member"})
+	}
+	for _, m := range invited {
+		out = append(out, entry{Name: m.Name, Role: m.Role, State: "invited"})
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
 // putMember shares the document with a user, or changes their role. The body carries the role and the document's
-// keys wrapped for that user.
+// keys wrapped for that user. Someone who is not a member yet is invited when the app asks with ?invite=1 or the
+// server requires invitations.
 func (s *Server) putMember(w http.ResponseWriter, r *http.Request, user *store.User) {
 	doc := s.doc(w, r, user, false)
 	if doc == nil {
@@ -649,6 +679,25 @@ func (s *Server) putMember(w http.ResponseWriter, r *http.Request, user *store.U
 		}
 		keys = append(keys, store.DocKey{ID: k.ID, Wrapped: raw})
 	}
+	member, err := s.store.IsMember(r.Context(), doc, other.ID)
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	if !member {
+		if blocked, err := s.store.Blocks(r.Context(), other.ID, user); s.refused(w, blocked, err) {
+			return
+		}
+	}
+	invited, err := s.store.IsInvited(r.Context(), doc, other.ID)
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	if !member && (invited || r.URL.Query().Get("invite") == "1" || s.cfg.InvitationsRequired) {
+		s.invite(w, r, user, doc, other, body.Role, keys, invited)
+		return
+	}
 	added, err := s.store.Share(r.Context(), doc, other.ID, body.Role, keys)
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
@@ -685,11 +734,162 @@ func (s *Server) deleteMember(w http.ResponseWriter, r *http.Request, user *stor
 		fail(w, http.StatusNotFound, "not found")
 		return
 	}
-	if err := s.store.Unshare(r.Context(), doc, other.ID); err != nil {
+	err := s.store.Unshare(r.Context(), doc, other.ID)
+	if errors.Is(err, store.ErrNotFound) && doc.Role == "owner" {
+		if err = s.store.Uninvite(r.Context(), doc.PK, other.ID); err == nil {
+			s.hub.invited(other.ID)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	}
+	if err != nil {
 		s.failStore(w, err)
 		return
 	}
 	s.log.Info("sharing ended", "doc", doc.ID, "owner", doc.Owner, "member", other.Name, "by", user.Name)
 	s.hub.tell([]int64{other.ID}, doc.ID)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) invite(w http.ResponseWriter, r *http.Request, user *store.User, doc *store.Doc, other *store.User, role string, keys []store.DocKey, again bool) {
+	limiterKey := strconv.FormatInt(user.ID, 10)
+	counted := s.invites != nil && !again
+	if counted {
+		if ok, wait := s.invites.allow(limiterKey); !ok {
+			setRetryAfter(w, wait)
+			fail(w, http.StatusTooManyRequests, "too many invitations; try again later")
+			return
+		}
+	}
+	invited, err := s.store.Invite(r.Context(), doc, other.ID, role, keys)
+	if counted && (err != nil || !invited) {
+		s.invites.giveBack(limiterKey)
+	}
+	if errors.Is(err, store.ErrConflict) {
+		fail(w, http.StatusConflict, "this user has a deck of their own with the same origin")
+		return
+	}
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	if !invited {
+		s.hub.tell([]int64{other.ID}, doc.ID)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	s.hub.invited(other.ID)
+	writeJSON(w, http.StatusAccepted, map[string]string{"state": "invited"})
+}
+
+// --- invitations and blocks ---
+
+func (s *Server) listInvitations(w http.ResponseWriter, r *http.Request, user *store.User) {
+	invitations, err := s.store.Invitations(r.Context(), user.ID)
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	type entry struct {
+		Doc       string `json:"doc"`
+		Owner     string `json:"owner"`
+		Role      string `json:"role"`
+		InvitedAt int64  `json:"invitedAt"`
+	}
+	out := []entry{}
+	for _, i := range invitations {
+		out = append(out, entry{Doc: i.DocID, Owner: i.Owner, Role: i.Role, InvitedAt: i.At})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// invitation finds the caller's invitation named in the path; it answers itself when there is none.
+func (s *Server) invitation(w http.ResponseWriter, r *http.Request, user *store.User) *store.Invitation {
+	if !docPattern.MatchString(r.PathValue("doc")) {
+		fail(w, http.StatusBadRequest, "not a document id")
+		return nil
+	}
+	i, err := s.store.Invitation(r.Context(), user.ID, r.PathValue("owner"), r.PathValue("doc"))
+	if err != nil {
+		s.failStore(w, err)
+		return nil
+	}
+	return i
+}
+
+func (s *Server) acceptInvitation(w http.ResponseWriter, r *http.Request, user *store.User) {
+	i := s.invitation(w, r, user)
+	if i == nil {
+		return
+	}
+	if err := s.store.Accept(r.Context(), i, user.ID); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			fail(w, http.StatusConflict, "you have a deck of your own with the same origin")
+			return
+		}
+		s.failStore(w, err)
+		return
+	}
+	if doc, err := s.store.Doc(r.Context(), user.ID, i.DocID); err == nil {
+		s.changed(r, doc)
+	}
+	s.hub.invited(user.ID)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) declineInvitation(w http.ResponseWriter, r *http.Request, user *store.User) {
+	i := s.invitation(w, r, user)
+	if i == nil {
+		return
+	}
+	if err := s.store.Uninvite(r.Context(), i.DocPK, user.ID); err != nil {
+		s.failStore(w, err)
+		return
+	}
+	s.hub.invited(user.ID)
+	s.hub.tell([]int64{i.OwnerID}, i.DocID)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) listBlocked(w http.ResponseWriter, r *http.Request, user *store.User) {
+	names, err := s.store.Blocked(r.Context(), user.ID)
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, names)
+}
+
+// block keeps a user from finding, inviting or sharing with the caller. A name without an account is blocked the
+// same way, for whoever takes it, so neither the answer nor the list tells which names have one.
+func (s *Server) block(w http.ResponseWriter, r *http.Request, user *store.User) {
+	name := store.CleanName(r.PathValue("name"))
+	if !ValidName(name) {
+		fail(w, http.StatusBadRequest, "not a user name")
+		return
+	}
+	if name == user.Name {
+		fail(w, http.StatusBadRequest, "you cannot block yourself")
+		return
+	}
+	dropped, err := s.store.Block(r.Context(), user.ID, name)
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	if len(dropped) > 0 {
+		s.hub.invited(user.ID)
+	}
+	for _, i := range dropped {
+		s.hub.tell([]int64{i.OwnerID}, i.DocID)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) unblock(w http.ResponseWriter, r *http.Request, user *store.User) {
+	if err := s.store.Unblock(r.Context(), user.ID, r.PathValue("name")); err != nil {
+		s.failStore(w, err)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }

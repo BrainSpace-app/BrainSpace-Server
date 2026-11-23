@@ -109,7 +109,7 @@ func start(t *testing.T, database string, change func(*config.Config)) *fixture 
 	}
 	if database != "" {
 		// every test starts with an empty Postgres
-		for _, table := range []string{"mail_tokens", "media", "doc_keys", "doc_updates", "doc_members", "docs", "tokens", "sessions", "auth_requests", "identities", "users"} {
+		for _, table := range []string{"user_blocks", "doc_invitations", "mail_tokens", "media", "doc_keys", "doc_updates", "doc_members", "docs", "tokens", "sessions", "auth_requests", "identities", "users"} {
 			if _, err := st.Exec(ctx, "DELETE FROM "+table); err != nil {
 				t.Fatal(err)
 			}
@@ -710,7 +710,7 @@ func TestKeysAndSharing(t *testing.T) {
 			bob.expect(403, "PUT", "/docs/"+deck+"/media/"+strings.Repeat("ab", 32), []byte("x"))
 			bob.expect(403, "PUT", "/docs/"+deck+"/members/eve", share("read"))
 			eve.expect(404, "GET", "/docs/"+deck+"/updates", nil)
-			if got := string(bob.expect(200, "GET", "/docs/"+deck+"/members", nil)); !strings.Contains(got, `{"name":"ada","role":"owner"},{"name":"bob","role":"read"}`) {
+			if got := string(bob.expect(200, "GET", "/docs/"+deck+"/members", nil)); !strings.Contains(got, `{"name":"ada","role":"owner","state":"member"},{"name":"bob","role":"read","state":"member"}`) {
 				t.Fatalf("members: %s", got)
 			}
 
