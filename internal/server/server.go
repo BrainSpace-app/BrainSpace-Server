@@ -32,7 +32,7 @@ const APIVersion = 1
 
 // Features names the optional abilities of this server, which /api/v1/info lists. An app uses one only when the
 // server lists it; openapi.yaml says what each one means.
-var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients", "events-ticket", "presence", "account", "login-hint", "oidc-available"}
+var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients", "events-ticket", "presence", "account", "login-hint", "oidc-available", "identities"}
 
 // Server serves the sign-in pages and the API.
 type Server struct {
@@ -211,6 +211,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /account/logout", s.accountLogout)
 	mux.HandleFunc("GET /account/email/confirm", s.limited(s.confirmEmail))
 	mux.HandleFunc("GET /account/signed-out", s.signedOut)
+	mux.HandleFunc("GET /link", s.limited(s.link))
+	mux.HandleFunc("POST /link/prove", s.limited(s.proveWithPassword))
+	mux.HandleFunc("POST /link/password", s.limited(s.setFirstPassword))
 
 	mux.HandleFunc("GET /api/v1/info", s.info)
 	api := func(pattern string, h func(http.ResponseWriter, *http.Request, *store.User)) {
@@ -222,6 +225,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/v1/account/email", s.limited(s.authenticated(s.apiEmail)))
 	api("POST /api/v1/logout", s.logout)
 	api("POST /api/v1/logout/all", s.logoutAll)
+	api("GET /api/v1/account/identities", s.listIdentities)
+	// each one stores a link request, so they count toward the sign-in routes' limit
+	mux.HandleFunc("POST /api/v1/account/identities/{provider}", s.limited(s.authenticated(s.startLink)))
+	mux.HandleFunc("POST /api/v1/account/password/link", s.limited(s.authenticated(s.startPasswordLink)))
+	mux.HandleFunc("DELETE /api/v1/account/identities/{id}", s.limited(s.authenticated(s.startUnlink)))
+	api("PUT /api/v1/account/password", s.setPassword)
 	api("GET /api/v1/keys", s.getKeys)
 	api("PUT /api/v1/keys", s.putKeys)
 	api("GET /api/v1/users/{name}/key", s.userKey)

@@ -57,7 +57,7 @@ them; it needs `gh` with access to the app repository.
 `GET /api/v1/info` tells an app which API the server speaks:
 
 ```json
-{ "name": "brainspace-sync", "api": 1, "features": ["share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients", "events-ticket", "presence", "account", "login-hint", "oidc-available"], ... }
+{ "name": "brainspace-sync", "api": 1, "features": ["share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients", "events-ticket", "presence", "account", "login-hint", "oidc-available", "identities"], ... }
 ```
 
 - `api` changes only with an incompatible change. An app refuses a server whose `api` is newer than the one it

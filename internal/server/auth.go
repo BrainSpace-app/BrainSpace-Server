@@ -47,6 +47,7 @@ const (
 	// refreshGrace is how long a used refresh token still works once more, for an app whose answer got lost
 	refreshGrace = 30 * time.Second
 	authCookie   = "bs_auth"
+	linkCookie   = "bs_link"
 )
 
 // --- passwords ---
@@ -205,6 +206,43 @@ var pages = template.Must(template.New("pages").Parse(`
 <p class="muted small">This changes the password of your account. Your sync password, which encrypts your decks, stays as it is.</p>
 {{template "foot" .}}{{end}}
 
+{{define "linkProve"}}{{template "head" .}}
+<h1>Confirm it is you</h1>
+<p class="muted small host">{{.Message}}</p>
+{{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{end}}
+{{if .PasswordProof}}
+<form method="post" action="/link/prove" class="form-grid">
+  <input type="hidden" name="request" value="{{.Request}}">
+  <label>Password of {{.Name}}<input name="password" type="password" autocomplete="current-password" required autofocus></label>
+  <button class="primary">Continue</button>
+</form>
+{{end}}
+{{if and .PasswordProof .LinkProviders}}<p class="or small">or</p>{{end}}
+{{if .LinkProviders}}<div class="providers">
+  {{range .LinkProviders}}<a class="button" href="/oidc/{{.ID}}/start?link=1">Continue with {{.Name}}</a>{{end}}
+</div>{{end}}
+<p class="muted small">If you did not start this in BrainSpace yourself, close this window.</p>
+{{template "foot" .}}{{end}}
+
+{{define "linkContinue"}}{{template "head" .}}
+<h1>Link {{.Name}}</h1>
+<p class="muted small host">It is you. Now sign in to the {{.Name}} account to link.</p>
+<div class="providers"><a class="button primary" href="{{.Continue}}">Continue with {{.Name}}</a></div>
+{{template "foot" .}}{{end}}
+
+{{define "linkPassword"}}{{template "head" .}}
+<h1>Set a password</h1>
+<p class="muted small host">for {{.Name}} on {{.Host}}</p>
+{{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{end}}
+<form method="post" action="/link/password" class="form-grid">
+  <input type="hidden" name="request" value="{{.Request}}">
+  <label><span>Password <span class="hint">· at least 10 characters</span></span><input name="password" type="password" autocomplete="new-password" required minlength="10" autofocus></label>
+  <label>Repeat the password<input name="repeat" type="password" autocomplete="new-password" required minlength="10"></label>
+  <button class="primary">Set password</button>
+</form>
+<p class="muted small">With it, the account signs in with its user name or address and this password too, also without the provider.</p>
+{{template "foot" .}}{{end}}
+
 {{define "message"}}{{template "head" .}}
 <h1>{{.Title}}</h1>
 <p>{{.Message}}</p>
@@ -265,6 +303,11 @@ type pageData struct {
 	// Look is the version of the assets, part of their addresses.
 	Look      string
 	Providers []config.OIDCProvider
+	// PasswordProof and LinkProviders are the ways a link window can show that it is the account's owner.
+	PasswordProof bool
+	LinkProviders []config.OIDCProvider
+	// Continue is where a link window goes on to once it has shown to be the account's owner.
+	Continue string
 	// for the account page: the form's CSRF token, whether the address is confirmed and the account has a
 	// password, and the provider to sign out at too
 	CSRF                   string
@@ -343,10 +386,41 @@ func appRedirect(raw string) bool {
 }
 
 func (s *Server) setAuthCookie(w http.ResponseWriter, id string) {
+	s.setRequestCookie(w, authCookie, id)
+}
+
+// setRequestCookie binds a sign-in or link request to this browser window.
+func (s *Server) setRequestCookie(w http.ResponseWriter, name, id string) {
 	http.SetCookie(w, &http.Cookie{
-		Name: authCookie, Value: id, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
+		Name: name, Value: id, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		Secure: strings.HasPrefix(s.cfg.PublicURL, "https://"), MaxAge: int(authRequestTTL.Seconds()),
 	})
+}
+
+// pendingLink finds the link request in progress in this browser window.
+func (s *Server) pendingLink(r *http.Request) (*store.AuthRequest, error) {
+	cookie, err := r.Cookie(linkCookie)
+	if err != nil {
+		return nil, store.ErrNotFound
+	}
+	request, err := s.store.AuthRequest(r.Context(), cookie.Value)
+	if err == nil && request.LinkUserID == 0 {
+		return nil, store.ErrNotFound
+	}
+	return request, err
+}
+
+// atProvider finds the request a provider's answer belongs to: the window's sign-in, the account page's or the
+// link request whose id is the state the provider sent back.
+func (s *Server) atProvider(r *http.Request) *store.AuthRequest {
+	state := r.URL.Query().Get("state")
+	if request := s.windowRequest(r, state); request != nil {
+		return request
+	}
+	if request, err := s.pendingLink(r); err == nil && subtle.ConstantTimeCompare([]byte(request.ID), []byte(state)) == 1 {
+		return request
+	}
+	return nil
 }
 
 // pending finds the sign-in in progress in this browser window.
@@ -360,6 +434,10 @@ func (s *Server) pending(r *http.Request) (*store.AuthRequest, error) {
 
 func (s *Server) expired(w http.ResponseWriter) {
 	s.message(w, http.StatusBadRequest, "Signing in took too long", "Close this window and start signing in again.")
+}
+
+func (s *Server) linkExpired(w http.ResponseWriter) {
+	s.message(w, http.StatusBadRequest, "This took too long", "Close this window and start again from the app.")
 }
 
 func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
@@ -395,6 +473,10 @@ func loginHint(hint string) string {
 // finish sends the window back to the app with a code for the user who signed in, with a password or through
 // the provider named by with.
 func (s *Server) finish(w http.ResponseWriter, r *http.Request, request *store.AuthRequest, user *store.User, with string) {
+	if request.LinkUserID != 0 {
+		s.expired(w)
+		return
+	}
 	if request.ForAccount {
 		s.finishAccount(w, r, request, user, "", "")
 		return
@@ -444,7 +526,7 @@ func (s *Server) formRequest(w http.ResponseWriter, r *http.Request) *store.Auth
 // (accountAuthCookie). A window can have both at once.
 func (s *Server) windowRequest(r *http.Request, id string) *store.AuthRequest {
 	for _, find := range []func(*http.Request) (*store.AuthRequest, error){s.pending, s.pendingAccount} {
-		if request, err := find(r); err == nil && subtle.ConstantTimeCompare([]byte(request.ID), []byte(id)) == 1 {
+		if request, err := find(r); err == nil && request.LinkUserID == 0 && subtle.ConstantTimeCompare([]byte(request.ID), []byte(id)) == 1 {
 			return request
 		}
 	}
@@ -511,7 +593,7 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		request, err = s.pendingAccount(r)
 	}
-	if err != nil {
+	if err != nil || request.LinkUserID != 0 {
 		s.expired(w)
 		return
 	}
@@ -520,7 +602,7 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) registerPage(w http.ResponseWriter, r *http.Request) {
 	request, err := s.pending(r)
-	if !s.cfg.Auth.Local.Registration || err != nil {
+	if !s.cfg.Auth.Local.Registration || err != nil || request.LinkUserID != 0 {
 		s.expired(w)
 		return
 	}
@@ -897,7 +979,14 @@ func (s *Server) oidcStart(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("account") == "1" {
 		find = s.pendingAccount
 	}
+	if r.URL.Query().Get("link") == "1" {
+		find = s.pendingLink
+	}
 	request, err := find(r)
+	if r.URL.Query().Get("link") == "1" && (err != nil || !s.mayLinkThrough(r.Context(), request, r.PathValue("provider"))) {
+		s.linkExpired(w)
+		return
+	}
 	if err != nil {
 		s.expired(w)
 		return
@@ -923,7 +1012,7 @@ func (s *Server) oidcStart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
-	request := s.windowRequest(r, r.URL.Query().Get("state"))
+	request := s.atProvider(r)
 	if request == nil || request.Provider != r.PathValue("provider") {
 		s.expired(w)
 		return
@@ -934,7 +1023,11 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	refused := func(why string) {
 		s.log.Warn("OIDC sign-in failed", "provider", provider.config.ID, "reason", why)
-		s.message(w, http.StatusUnauthorized, "Signing in did not work", "The sign-in through "+provider.config.Name+" failed. Close this window and try again.")
+		title := "Signing in did not work"
+		if request.LinkUserID != 0 {
+			title = "That did not work"
+		}
+		s.message(w, http.StatusUnauthorized, title, "The sign-in through "+provider.config.Name+" failed. Close this window and try again.")
 	}
 	if problem := r.URL.Query().Get("error"); problem != "" {
 		refused(problem)
@@ -971,6 +1064,10 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if request.LinkUserID != 0 {
+		s.finishLink(w, r, request, provider, idToken)
+		return
+	}
 	user, err := s.store.UserByIdentity(r.Context(), idToken.Issuer, idToken.Subject)
 	if errors.Is(err, store.ErrNotFound) {
 		if !provider.config.CreatesUsers() {

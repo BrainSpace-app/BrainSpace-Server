@@ -283,6 +283,14 @@ ALTER TABLE mail_tokens ADD COLUMN email TEXT NOT NULL DEFAULT '';
 `, `
 -- the account the app asked to sign in, to fill in and to pass to the provider
 ALTER TABLE auth_requests ADD COLUMN login_hint TEXT NOT NULL DEFAULT '';
+`, `
+-- a request of a signed-in app, done in a browser window instead of signing in: link a provider's identity to the
+-- account, or set its first password
+ALTER TABLE auth_requests ADD COLUMN link_user_id BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE auth_requests ADD COLUMN link_purpose TEXT NOT NULL DEFAULT '';
+ALTER TABLE auth_requests ADD COLUMN link_provider TEXT NOT NULL DEFAULT '';
+-- set once the person in the window has shown to be the account's owner
+ALTER TABLE auth_requests ADD COLUMN link_proven INTEGER NOT NULL DEFAULT 0;
 `}
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -611,10 +619,15 @@ func (s *Store) Users(ctx context.Context) ([]*User, error) {
 	return out, rows.Err()
 }
 
-// SetPassword sets the account's password hash.
+// SetPassword sets the account's password hash; reset links sent before stop working, so they cannot set it back.
 func (s *Store) SetPassword(ctx context.Context, id int64, hash string) error {
-	_, err := s.exec(ctx, s.db, `UPDATE users SET password_hash = ? WHERE id = ?`, hash, id)
-	return err
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if _, err := s.exec(ctx, tx, `DELETE FROM mail_tokens WHERE user_id = ? AND kind = 'reset'`, id); err != nil {
+			return err
+		}
+		_, err := s.exec(ctx, tx, `UPDATE users SET password_hash = ? WHERE id = ?`, hash, id)
+		return err
+	})
 }
 
 // SetDisabled blocks or unblocks an account; blocking also signs it out everywhere.
@@ -682,6 +695,89 @@ func (s *Store) DeleteUser(ctx context.Context, id int64) ([]int64, error) {
 func (s *Store) SetKeys(ctx context.Context, id int64, keys, publicKey string) error {
 	_, err := s.exec(ctx, s.db, `UPDATE users SET keys = ?, public_key = ? WHERE id = ?`, keys, publicKey, id)
 	return err
+}
+
+// Identity is a provider's account that signs in to an account here.
+type Identity struct {
+	Issuer, Subject string
+}
+
+// Identities lists the identities that sign in to the account.
+func (s *Store) Identities(ctx context.Context, userID int64) ([]Identity, error) {
+	return identities(ctx, s, s.db, userID)
+}
+
+func identities(ctx context.Context, s *Store, db queryer, userID int64) ([]Identity, error) {
+	rows, err := db.QueryContext(ctx, s.q(`SELECT issuer, subject FROM identities WHERE user_id = ? ORDER BY issuer, subject`), userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Identity{}
+	for rows.Next() {
+		var i Identity
+		if err := rows.Scan(&i.Issuer, &i.Subject); err != nil {
+			return nil, err
+		}
+		out = append(out, i)
+	}
+	return out, rows.Err()
+}
+
+// LinkIdentity lets the identity sign in to the account. ErrConflict when it signs in to another account already;
+// linking it again to the same account changes nothing.
+func (s *Store) LinkIdentity(ctx context.Context, userID int64, issuer, subject string) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		var owner int64
+		err := s.row(ctx, tx, `SELECT user_id FROM identities WHERE issuer = ? AND subject = ?`, issuer, subject).Scan(&owner)
+		switch {
+		case err == nil && owner == userID:
+			return nil
+		case err == nil:
+			return ErrConflict
+		case !errors.Is(err, sql.ErrNoRows):
+			return err
+		}
+		_, err = s.exec(ctx, tx, `INSERT INTO identities (issuer, subject, user_id) VALUES (?, ?, ?)`, issuer, subject, userID)
+		if err != nil && uniqueViolation(err) != "" {
+			return ErrConflict
+		}
+		return err
+	})
+}
+
+// ErrLastSignIn is returned when a change would leave an account with no way to sign in.
+var ErrLastSignIn = errors.New("the account would have no way to sign in")
+
+// UnlinkIdentity stops the identity from signing in to the account. canSignIn tells, from the identities left and
+// whether the account has a password, whether it can still sign in; when not, nothing changes and the answer is
+// ErrLastSignIn. The account's row stays locked meanwhile, so two unlinks at once cannot both take the last way.
+func (s *Store) UnlinkIdentity(ctx context.Context, userID int64, issuer, subject string, canSignIn func(left []Identity, password bool) bool) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		lock := `SELECT password_hash FROM users WHERE id = ?`
+		if s.postgres {
+			lock += ` FOR UPDATE`
+		}
+		var passwordHash string
+		if err := s.row(ctx, tx, lock, userID).Scan(&passwordHash); err != nil {
+			return notFound(err)
+		}
+		n, err := s.exec(ctx, tx, `DELETE FROM identities WHERE user_id = ? AND issuer = ? AND subject = ?`, userID, issuer, subject)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		left, err := identities(ctx, s, tx, userID)
+		if err != nil {
+			return err
+		}
+		if !canSignIn(left, passwordHash != "") {
+			return ErrLastSignIn
+		}
+		return nil
+	})
 }
 
 // UserByIdentity finds the account an OIDC identity belongs to.
@@ -768,9 +864,23 @@ type AuthRequest struct {
 	// LoginHint is the account the app asked to sign in, or empty.
 	LoginHint string
 	UserID    int64
+	// LinkUserID is the account a link request is for; 0 for a sign-in.
+	LinkUserID int64
+	// LinkPurpose is what the link request does: LinkIdentity (LinkProvider is the provider), LinkUnlink
+	// (LinkProvider is the identity's id in the API) or LinkPassword.
+	LinkPurpose, LinkProvider string
+	// LinkProven tells that the person in the window has shown to be the account's owner.
+	LinkProven bool
 	// ForAccount tells that the sign-in is for the account page in the browser, not for an app.
 	ForAccount bool
 }
+
+// What a link request does.
+const (
+	LinkIdentity = "identity"
+	LinkUnlink   = "unlink"
+	LinkPassword = "password"
+)
 
 // CreateAuthRequest remembers what an app asked for when it sent the user to sign in.
 func (s *Store) CreateAuthRequest(ctx context.Context, r AuthRequest, ttl time.Duration) error {
@@ -784,15 +894,17 @@ func (s *Store) CreateAuthRequest(ctx context.Context, r AuthRequest, ttl time.D
 	return err
 }
 
-const authColumns = `id, client_id, redirect_uri, challenge, state, provider, nonce, provider_verifier, login_hint, COALESCE(user_id, 0), for_account`
+const authColumns = `id, client_id, redirect_uri, challenge, state, provider, nonce, provider_verifier, login_hint, COALESCE(user_id, 0), for_account, link_user_id, link_purpose, link_provider, link_proven`
 
 func scanAuth(row *sql.Row) (*AuthRequest, error) {
 	var r AuthRequest
-	var forAccount int
-	if err := row.Scan(&r.ID, &r.ClientID, &r.RedirectURI, &r.Challenge, &r.State, &r.Provider, &r.Nonce, &r.ProviderVerifier, &r.LoginHint, &r.UserID, &forAccount); err != nil {
+	var forAccount, proven int
+	if err := row.Scan(&r.ID, &r.ClientID, &r.RedirectURI, &r.Challenge, &r.State, &r.Provider, &r.Nonce, &r.ProviderVerifier, &r.LoginHint, &r.UserID, &forAccount,
+		&r.LinkUserID, &r.LinkPurpose, &r.LinkProvider, &proven); err != nil {
 		return nil, notFound(err)
 	}
 	r.ForAccount = forAccount != 0
+	r.LinkProven = proven != 0
 	return &r, nil
 }
 
@@ -816,6 +928,46 @@ func (s *Store) CompleteAuthRequest(ctx context.Context, id string, userID int64
 	if err == nil && n == 0 {
 		return ErrNotFound
 	}
+	return err
+}
+
+// CreateLinkRequest remembers what the account asked to do in a browser window (purpose, and for LinkIdentity the
+// provider); ticketHash is the hash of the one-time ticket in the link the app opens.
+func (s *Store) CreateLinkRequest(ctx context.Context, ticketHash string, userID int64, purpose, provider string, ttl time.Duration) error {
+	_, _ = s.exec(ctx, s.db, `DELETE FROM auth_requests WHERE expires_at < ?`, now())
+	_, err := s.exec(ctx, s.db, `INSERT INTO auth_requests (id, redirect_uri, challenge, state, link_user_id, link_purpose, link_provider, expires_at) VALUES (?, '', '', '', ?, ?, ?, ?)`,
+		ticketHash, userID, purpose, provider, time.Now().Add(ttl).UnixMilli())
+	return err
+}
+
+// ProveLinkRequest notes that the person in the link request's window has shown to be the account's owner.
+func (s *Store) ProveLinkRequest(ctx context.Context, id string) error {
+	n, err := s.exec(ctx, s.db, `UPDATE auth_requests SET link_proven = 1 WHERE id = ? AND link_user_id <> 0 AND expires_at >= ?`, id, now())
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ClaimLinkRequest takes the link request of a ticket's hash and gives it the id the window keeps in its cookie
+// from now on, so the ticket works once.
+func (s *Store) ClaimLinkRequest(ctx context.Context, ticketHash, id string) (*AuthRequest, error) {
+	n, err := s.exec(ctx, s.db, `UPDATE auth_requests SET id = ? WHERE id = ? AND link_user_id <> 0 AND code_hash = '' AND expires_at >= ?`, id, ticketHash, now())
+	if err != nil {
+		return nil, err
+	}
+	if n == 0 {
+		return nil, ErrNotFound
+	}
+	return s.AuthRequest(ctx, id)
+}
+
+// EndAuthRequest removes a sign-in or link request that is done.
+func (s *Store) EndAuthRequest(ctx context.Context, id string) error {
+	_, err := s.exec(ctx, s.db, `DELETE FROM auth_requests WHERE id = ?`, id)
 	return err
 }
 
@@ -990,6 +1142,12 @@ func (s *Store) TokenUser(ctx context.Context, hash, kind string) (*User, string
 	return u, session, nil
 }
 
+// DeleteOtherSessions signs the account out everywhere but in the sign-in keep.
+func (s *Store) DeleteOtherSessions(ctx context.Context, userID int64, keep string) error {
+	_, err := s.exec(ctx, s.db, `DELETE FROM tokens WHERE user_id = ? AND session <> ?`, userID, keep)
+	return err
+}
+
 // DeleteSessions signs the account out everywhere: it removes its tokens and the codes of finished sign-ins that
 // were not exchanged yet.
 func (s *Store) DeleteSessions(ctx context.Context, userID int64) error {
@@ -1051,12 +1209,6 @@ func (s *Store) BrowserSession(ctx context.Context, hash string) (string, string
 	var provider, idToken string
 	err := s.row(ctx, s.db, `SELECT provider, id_token FROM tokens WHERE hash = ? AND kind = 'browser' AND expires_at >= ?`, hash, now()).Scan(&provider, &idToken)
 	return provider, idToken, notFound(err)
-}
-
-// EndAuthRequest removes a sign-in request that is done.
-func (s *Store) EndAuthRequest(ctx context.Context, id string) error {
-	_, err := s.exec(ctx, s.db, `DELETE FROM auth_requests WHERE id = ?`, id)
-	return err
 }
 
 // EndBrowserSession removes a browser session and returns the provider it went through and its identity token.
