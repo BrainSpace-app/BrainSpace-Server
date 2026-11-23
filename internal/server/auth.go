@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/mail"
 	"net/url"
+	"os"
 	"path"
 	"regexp"
 	"slices"
@@ -71,27 +72,38 @@ func HashPassword(password string) string {
 // CheckPassword tells whether the password is the one the hash was made from.
 func CheckPassword(hash, password string) bool {
 	parts := strings.Split(hash, "$")
-	if len(parts) != 6 || parts[1] != "argon2id" {
+	if len(parts) != 6 || parts[0] != "" || parts[1] != "argon2id" {
 		return false
 	}
 	var version int
 	var memory, iterations uint32
 	var threads uint8
-	if _, err := fmt.Sscanf(parts[2], "v=%d", &version); err != nil || version != argon2.Version {
+	if _, err := fmt.Sscanf(parts[2], "v=%d", &version); err != nil || version != argon2.Version || parts[2] != fmt.Sprintf("v=%d", version) {
 		return false
 	}
-	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &memory, &iterations, &threads); err != nil {
+	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &memory, &iterations, &threads); err != nil ||
+		parts[3] != fmt.Sprintf("m=%d,t=%d,p=%d", memory, iterations, threads) {
 		return false
 	}
 	salt, err1 := base64.RawStdEncoding.DecodeString(parts[4])
 	want, err2 := base64.RawStdEncoding.DecodeString(parts[5])
-	if err1 != nil || err2 != nil || len(want) == 0 {
+	if err1 != nil || err2 != nil || !sensibleArgon(memory, iterations, threads, len(salt), len(want)) {
 		return false
 	}
 	got := withHashSlot(func() []byte {
 		return argon2.IDKey([]byte(password), salt, iterations, memory, threads, uint32(len(want)))
 	})
 	return subtle.ConstantTimeCompare(got, want) == 1
+}
+
+// sensibleArgon tells whether a stored hash's parameters are close to the ones this server makes: a broken or
+// planted hash must not make a check cost much more than withHashSlot plans for, or panic (argon2 does for no
+// threads).
+func sensibleArgon(memory, iterations uint32, threads uint8, saltLen, keyLen int) bool {
+	const maxCost = 4 * argonMemory * argonTime
+	return threads >= 1 && threads <= 4 && memory >= 8*uint32(threads) && memory <= 4*argonMemory &&
+		iterations >= 1 && uint64(memory)*uint64(iterations) <= maxCost &&
+		saltLen >= 8 && saltLen <= 64 && keyLen >= 16 && keyLen <= 64
 }
 
 // dummyHash is checked for names without an account.
@@ -362,6 +374,10 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, request *store.A
 // formRequest finds the sign-in a form belongs to: the one of this window (cookie), named by the form too, so
 // another site cannot post the form for the user.
 func (s *Server) formRequest(w http.ResponseWriter, r *http.Request) *store.AuthRequest {
+	if err := r.ParseForm(); errors.Is(err, os.ErrDeadlineExceeded) {
+		s.message(w, http.StatusRequestTimeout, "Too slow", "The form took too long to arrive. Go back and send it again.")
+		return nil
+	}
 	request, err := s.pending(r)
 	if err != nil || subtle.ConstantTimeCompare([]byte(request.ID), []byte(r.PostFormValue("request"))) != 1 {
 		s.expired(w)
@@ -795,15 +811,15 @@ func (s *Server) sessionEnds() time.Time {
 	return time.Now().Add(s.cfg.SessionLifetime)
 }
 
-func (s *Server) issue(w http.ResponseWriter, r *http.Request, grant store.Grant) {
+func newTokens() (tokenResponse, []store.NewToken) {
 	response := tokenResponse{AccessToken: randomToken(), RefreshToken: randomToken(), TokenType: "Bearer"}
-	err := s.store.AddTokens(r.Context(), grant,
-		store.NewToken{Hash: hashToken(response.AccessToken), Kind: "access", TTL: accessTTL},
-		store.NewToken{Hash: hashToken(response.RefreshToken), Kind: "refresh", TTL: refreshTTL})
-	if err != nil {
-		s.failStore(w, err)
-		return
+	return response, []store.NewToken{
+		{Hash: hashToken(response.AccessToken), Kind: "access", TTL: accessTTL},
+		{Hash: hashToken(response.RefreshToken), Kind: "refresh", TTL: refreshTTL},
 	}
+}
+
+func issued(w http.ResponseWriter, response tokenResponse, grant store.Grant) {
 	response.ExpiresIn = int(min(accessTTL, time.Until(grant.SessionEnds)).Seconds())
 	writeJSON(w, http.StatusOK, response)
 }
@@ -831,18 +847,30 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 			oauthError(w, "invalid_grant")
 			return
 		}
-		s.issue(w, r, store.Grant{UserID: request.UserID, Session: randomToken(), SessionEnds: s.sessionEnds()})
-	case "refresh_token":
-		// a refresh token works once: the app gets a new one with the new access token
-		grant, err := s.store.UseRefreshToken(r.Context(), hashToken(r.PostFormValue("refresh_token")), refreshGrace, s.sessionEnds())
-		if errors.Is(err, store.ErrReused) {
-			s.log.Warn("a used refresh token came again: its sign-in was ended")
-		}
-		if err != nil {
-			oauthError(w, "invalid_grant")
+		grant := store.Grant{UserID: request.UserID, Session: randomToken(), SessionEnds: s.sessionEnds()}
+		response, tokens := newTokens()
+		if err := s.store.AddTokens(r.Context(), grant, tokens...); err != nil {
+			s.failStore(w, err)
 			return
 		}
-		s.issue(w, r, *grant)
+		issued(w, response, grant)
+	case "refresh_token":
+		// a refresh token works once: the app gets a new one with the new access token
+		response, tokens := newTokens()
+		grant, err := s.store.UseRefreshToken(r.Context(), hashToken(r.PostFormValue("refresh_token")), refreshGrace, s.sessionEnds(), tokens...)
+		switch {
+		case errors.Is(err, store.ErrReused):
+			s.log.Warn("a used refresh token came again: its sign-in was ended")
+			oauthError(w, "invalid_grant")
+			return
+		case errors.Is(err, store.ErrNotFound):
+			oauthError(w, "invalid_grant")
+			return
+		case err != nil:
+			s.failStore(w, err)
+			return
+		}
+		issued(w, response, *grant)
 
 	default:
 		oauthError(w, "unsupported_grant_type")
@@ -855,5 +883,15 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request, _ *store.User) {
 		s.failStore(w, err)
 		return
 	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// logoutAll signs the account out on every device, this one too: for a device that was lost.
+func (s *Server) logoutAll(w http.ResponseWriter, r *http.Request, user *store.User) {
+	if err := s.store.DeleteSessions(r.Context(), user.ID); err != nil {
+		s.failStore(w, err)
+		return
+	}
+	s.log.Info("signed out everywhere", "user", user.Name)
 	w.WriteHeader(http.StatusNoContent)
 }
