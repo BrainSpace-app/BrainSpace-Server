@@ -131,9 +131,13 @@ func TestTheWebAppIsServedWithItsCSPAndCaching(t *testing.T) {
 func TestTheWebAppIsOffWhenDisabled(t *testing.T) {
 	dir := webAppFiles(t)
 	f := start(t, "", func(c *config.Config) { c.WebAppDir = dir; c.WebAppDisabled = true })
-	if res, err := http.Get(f.server.URL + "/app/"); err != nil || res.StatusCode != 404 {
-		res.Body.Close()
-		t.Fatalf("/app/ while disabled: %v %v", res, err)
+	res, err := http.Get(f.server.URL + "/app/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 404 {
+		t.Fatalf("/app/ while disabled: %d", res.StatusCode)
 	}
 	info := string(mustGet(t, f.server.URL+"/api/v1/info"))
 	if strings.Contains(info, `"web"`) {
