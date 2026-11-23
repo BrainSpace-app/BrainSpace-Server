@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/BrainSpace-app/BrainSpace-Server/internal/config"
 	"github.com/BrainSpace-app/BrainSpace-Server/internal/store"
+	"github.com/coreos/go-oidc/v3/oidc"
 )
 
 // throughProvider starts a sign-in at the provider in a new window; it returns where the server sent the window
@@ -177,15 +179,16 @@ func TestAProviderThatIsDownDoesNotStopTheServer(t *testing.T) {
 		t.Fatalf("signing in through a provider that is down: %d", res.StatusCode)
 	}
 
-	// once it is back, the next try after oidcRetry looks it up
 	idp.down.Store(false)
 	res, _ = f.throughProvider("idp")
 	res.Body.Close()
 	if res.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("asked again within oidcRetry: %d", res.StatusCode)
 	}
-	retry := oidcRetry.Swap(0)
-	t.Cleanup(func() { oidcRetry.Store(retry) })
+	provider := f.srv.oidc["idp"]
+	provider.mu.Lock()
+	provider.retry = 0
+	provider.mu.Unlock()
 	res, verifier := f.throughProvider("idp")
 	defer res.Body.Close()
 	if !strings.Contains(string(f.exchange(res, verifier).expect(200, "GET", "/me", nil)), `"name":"grace"`) {
@@ -273,9 +276,10 @@ func TestInfoTellsWhichProvidersCanBeReached(t *testing.T) {
 		t.Fatalf("info while the provider is down: %s", info)
 	}
 	idp.down.Store(false)
-	retry := oidcRetry.Swap(0)
-	t.Cleanup(func() { oidcRetry.Store(retry) })
-	// asking for info is enough to have the provider tried again
+	provider := f.srv.oidc["idp"]
+	provider.mu.Lock()
+	provider.retry = 0
+	provider.mu.Unlock()
 	for range 100 {
 		if strings.Contains(string(mustGet(t, f.server.URL+"/api/v1/info")), `"available":true`) {
 			return
@@ -318,5 +322,33 @@ func TestABlockedAccountKeepsItsAddress(t *testing.T) {
 	}
 	if grace, _ = f.store.UserByName(ctx, "grace"); grace.Email != "grace@example.org" {
 		t.Fatalf("the blocked account's address: %s", grace.Email)
+	}
+}
+
+func TestAProviderThatIsSetUpWrongStopsTheStart(t *testing.T) {
+	idp := newIssuer(t)
+	cfg := &config.Config{DataDir: t.TempDir(), PublicURL: "http://localhost"}
+	withProvider(idp, func(p *config.OIDCProvider) { p.Issuer = idp.server.URL + "/realms/typo" })(cfg)
+	st, err := store.Open(context.Background(), "", cfg.DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := New(context.Background(), cfg, st, slog.New(slog.NewTextHandler(io.Discard, nil))); err == nil {
+		t.Fatal("the server started with an issuer that does not exist")
+	}
+}
+
+func TestUnreachable(t *testing.T) {
+	for err, want := range map[error]bool{
+		&url.Error{Op: "Get", URL: "https://idp", Err: errors.New("connection refused")}: true,
+		context.DeadlineExceeded:                                  true,
+		errors.New("503 Service Unavailable: down"):               true,
+		errors.New("404 Not Found: no such realm"):                false,
+		&oidc.IssuerMismatchError{Provided: "a", Discovered: "b"}: false,
+	} {
+		if got := unreachable(err); got != want {
+			t.Errorf("unreachable(%v) = %v", err, got)
+		}
 	}
 }
