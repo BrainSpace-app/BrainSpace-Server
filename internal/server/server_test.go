@@ -635,8 +635,6 @@ func TestKeysAndSharing(t *testing.T) {
 			if unknown := ada.expect(404, "GET", "/users/nobody/key", nil); string(unknown) != string(notSetUp) {
 				t.Fatalf("the answers tell the two apart: %s, %s", notSetUp, unknown)
 			}
-			ada.expect(404, "PUT", "/docs/"+deck+"/members/eve", nil)
-			eve.expect(204, "PUT", "/keys", []byte(`{"publicKey":"eve-public"}`))
 
 			// ada's deck with a key of her own
 			b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
@@ -654,6 +652,8 @@ func TestKeysAndSharing(t *testing.T) {
 			bob.expect(404, "PUT", "/docs/"+deck+"/members/eve", share("read"))
 			ada.expect(400, "PUT", "/docs/"+deck+"/members/bob", []byte(`{"role":"owner"}`))
 			ada.expect(404, "PUT", "/docs/"+deck+"/members/nobody", share("read"))
+			ada.expect(404, "PUT", "/docs/"+deck+"/members/eve", share("read"))
+			eve.expect(204, "PUT", "/keys", []byte(`{"publicKey":"eve-public"}`))
 			ada.expect(200, "POST", "/docs/user/updates", []byte("progress"))
 			ada.expect(403, "PUT", "/docs/user/members/bob", share("read"))
 			ada.expect(204, "PUT", "/docs/"+deck+"/members/bob", share("read"))

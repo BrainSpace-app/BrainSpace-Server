@@ -176,7 +176,7 @@ paths:
         - { name: name, in: path, required: true, schema: { type: string } }
       responses:
         "200": { description: The key, content: { application/json: { schema: { type: object, properties: { name: { type: string }, publicKey: { type: string }, keyVersion: { type: integer, description: "With `collab`: counts up whenever the user's public key changes, so an app sees that a key it pinned was replaced." } } } } } }
-        "404": { description: "There is no such user, the account is blocked, it has not set up sync in an app yet, or it blocked the caller. These are not told apart." }
+        "404": { description: "There is no such user, the account is blocked, it has not set up sync in an app yet, or it blocked the caller. These are not told apart.", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "429": { $ref: "#/components/responses/TooManyLookups" }
   /api/v1/events:
     get:
@@ -306,7 +306,7 @@ paths:
         "202": { description: "Invited; the body is `{\"state\": \"invited\"}`.", content: { application/json: { schema: { type: object, properties: { state: { enum: [invited] } } } } } }
         "204": { description: Shared, or the role changed }
         "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { description: The document, or a user to share with (as for the user's key). }
+        "404": { description: "The document, or a user to share with (as for the user's key).", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "409": { description: The user has a document of the same id already, e.g. their own copy of the deck. }
         "429": { description: "Too many lookups (see TooManyLookups), or too many invitations this hour (`INVITE_LIMIT`). `Retry-After` says when to try again." }
     delete:
@@ -314,6 +314,7 @@ paths:
       responses:
         "204": { description: Ended }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: "The document, no such user, or the user is not a member.", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "429": { $ref: "#/components/responses/TooManyLookups" }
   /api/v1/invitations:
     get:

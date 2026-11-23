@@ -3,7 +3,8 @@
 ## Unreleased
 
 - The API no longer tells which user names have an account: one answer for unknown, blocked and not set up, and a
-  limit per account on looking users up.
+  limit per account on looking users up. `GET /api/v1/users/{name}/key` answers 404 instead of 409 for a user who
+  has not set up sync, and sharing with such a user answers 404 instead of 204.
 - Invitations (feature `collab`): an app can offer a deck with `?invite=1`; the other person accepts or declines
   it, and gets no updates or keys before accepting. `INVITATIONS=required` makes every new share an invitation,
   `INVITE_LIMIT` limits them per hour. Users can block others, who then get the same answer as for an unknown name.
