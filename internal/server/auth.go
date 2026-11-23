@@ -131,7 +131,7 @@ var pages = template.Must(template.New("pages").Parse(`
 <link rel="icon" href="/assets/icon.svg?v={{.Look}}">
 <link rel="stylesheet" href="/assets/theme.css?v={{.Look}}">
 <link rel="stylesheet" href="/assets/pages.css?v={{.Look}}">
-</head><body><main>
+</head><body><main{{if .Wide}} class="wide"{{end}}>
 <div class="brand"><img src="/assets/icon.svg?v={{.Look}}" alt=""><span>BrainSpace</span></div>
 <div class="panel">{{end}}
 
@@ -249,6 +249,7 @@ var pages = template.Must(template.New("pages").Parse(`
 <h1>{{.Title}}</h1>
 <p>{{.Message}}</p>
 {{if .Back}}<p class="small"><a href="/login">Back to signing in</a></p>{{end}}
+{{if .Account}}<p class="small"><a href="/account">Back to your account</a></p>{{end}}
 {{template "foot" .}}{{end}}
 `))
 
@@ -317,6 +318,18 @@ type pageData struct {
 	SignOutAt              string
 	// ForAccount tells that the sign-in page is for the account page, not for an app
 	ForAccount bool
+	// Wide makes the panel of the account pages under /account wider, for their lists
+	Wide bool
+	// the lists those pages show: the account's sign-ins, its linked identities and the providers not linked yet,
+	// its own decks with their sizes, and its documents with their members
+	Sessions    []sessionRow
+	Identities  []identityRow
+	NotLinked   []config.OIDCProvider
+	Sizes       []sizeRow
+	Used, Quota string
+	Decks       []deckRow
+	// Account links back to the account page on a message page, when the window has its session there
+	Account bool
 }
 
 func (s *Server) page(w http.ResponseWriter, status int, name string, data pageData) {

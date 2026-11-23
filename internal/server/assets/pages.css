@@ -2,6 +2,7 @@
    from theme.css, which is the app's (src/renderer/src/theme.css); nothing here repeats them. */
 body { min-height: 100vh; display: grid; place-items: center; padding: 1.6rem; line-height: 1.5; }
 main { width: 100%; max-width: 25rem; }
+main.wide { max-width: 42rem; }
 .brand { display: flex; align-items: center; gap: 0.6667rem; justify-content: center; margin: 0 0 1.3333rem; font-weight: 700; font-size: 1.1rem; letter-spacing: -0.02em; }
 .brand img { width: 2.4rem; height: 2.4rem; }
 .panel { padding: 1.6rem; }
@@ -25,4 +26,12 @@ form button.link { width: auto; display: inline; color: var(--accent); font-weig
 .error { color: var(--again); background: color-mix(in srgb, var(--again) 10%, transparent); border: 1px solid color-mix(in srgb, var(--again) 35%, var(--border)); }
 .info { background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border)); }
 .panel p.row { display: flex; justify-content: space-between; gap: 0.8rem; flex-wrap: wrap; }
+p.nav { display: flex; gap: 1.0667rem; flex-wrap: wrap; }
+.list { display: grid; gap: 0.8rem; margin: 0 0 1.0667rem; }
+.list .item { border: 1px solid var(--border); border-radius: 0.6rem; padding: 0.8rem 1rem; }
+.list .item p { margin: 0 0 0.4rem; }
+.list .item > :last-child { margin-bottom: 0; }
+.list .members { border-top: 1px solid var(--border); margin-top: 0.5333rem; padding-top: 0.5333rem; display: grid; gap: 0.2667rem; }
+.docid { overflow-wrap: anywhere; font-family: ui-monospace, monospace; font-size: 0.82rem; }
+.hint { color: var(--muted); font-weight: 400; }
 .foot { text-align: center; margin: 1.0667rem 0 0; }
