@@ -8,7 +8,8 @@
   let the person pick an account (`prompt`), passes an app's `login_hint` on when it is an email address (feature
   `login-hint`), and `/api/v1/info` says which providers can be reached (feature `oidc-available`).
 - A signed-in account can link a provider's identity, unlink one (never its last way to sign in) and set or change
-  its password (feature `identities`).
+  its password (feature `identities`). Setting a password, there or with `user passwd`, ends the reset links sent
+  before. A rate-limited API request gets a JSON error.
 
 ## 0.1.0 (2026-11-21)
 
