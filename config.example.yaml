@@ -33,3 +33,10 @@ auth:
         # Sent to the provider as prompt. The default, select_account, lets a person with several accounts there pick
         # one; "login" asks for the password each time; "" sends none ("none" is refused).
         # prompt: select_account
+
+# Apps other than BrainSpace's own that sign in here, such as a web app. Each one may send people back only to its
+# redirect_uris, exactly (https, or http on localhost for trying one out). The BrainSpace apps sign in as the client
+# "brainspace" and need no entry.
+# clients:
+#   - id: web
+#     redirect_uris: [https://sync.example.org/app/callback]

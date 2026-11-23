@@ -1,10 +1,12 @@
 package server
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -99,18 +101,49 @@ func (s *Server) putKeys(w http.ResponseWriter, r *http.Request, user *store.Use
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) userKey(w http.ResponseWriter, r *http.Request, _ *store.User) {
+// noSuchUser is the answer for a user who does not exist, is blocked or has no key yet, the same for all three so
+// the API does not tell which names have an account.
+func noSuchUser(w http.ResponseWriter) {
+	fail(w, http.StatusNotFound, "there is no such user, or they have not set up sync yet")
+}
+
+// lookUp finds the user named in the path, nil when there is none. Naming another user counts against the
+// account's lookup limit, since the answers tell whether a name has an account.
+func (s *Server) lookUp(w http.ResponseWriter, r *http.Request, user *store.User) (*store.User, bool) {
+	if store.CleanName(r.PathValue("name")) == user.Name {
+		return user, true
+	}
+	if !s.allowLookup(w, user) {
+		return nil, false
+	}
 	other, err := s.store.UserByName(r.Context(), r.PathValue("name"))
-	if err != nil || other.Disabled {
-		fail(w, http.StatusNotFound, "there is no such user")
-		return
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, true
 	}
-	// an account that never connected an app: it has no key to share with yet
-	if other.PublicKey == "" {
-		fail(w, http.StatusConflict, "this user has not set up sync yet")
-		return
+	if err != nil {
+		s.failStore(w, err)
+		return nil, false
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"name": other.Name, "publicKey": other.PublicKey})
+	return other, true
+}
+
+// shareable finds the user named in the path whom a deck can be shared with; it answers itself when there is none.
+func (s *Server) shareable(w http.ResponseWriter, r *http.Request, user *store.User) *store.User {
+	other, ok := s.lookUp(w, r, user)
+	if !ok {
+		return nil
+	}
+	if other == nil || other.Disabled || other.PublicKey == "" {
+		noSuchUser(w)
+		return nil
+	}
+	return other
+}
+
+func (s *Server) userKey(w http.ResponseWriter, r *http.Request, user *store.User) {
+	if other := s.shareable(w, r, user); other != nil {
+		writeJSON(w, http.StatusOK, map[string]string{"name": other.Name, "publicKey": other.PublicKey})
+	}
 }
 
 // --- documents ---
@@ -146,21 +179,31 @@ func (s *Server) writable(w http.ResponseWriter, r *http.Request, user *store.Us
 	return doc
 }
 
-// room tells whether the document's owner may store size more bytes; it answers itself when not.
+// room tells whether the document's owner may store size more bytes; it answers itself when not. It refuses early,
+// before a body is read; the store checks again as it stores.
 func (s *Server) room(w http.ResponseWriter, r *http.Request, doc *store.Doc, size int64) bool {
-	if s.cfg.QuotaBytes == 0 {
-		return true
-	}
-	used, err := s.store.Usage(r.Context(), doc.OwnerID)
+	full, err := s.full(r.Context(), doc, size)
 	if err != nil {
 		s.failStore(w, err)
 		return false
 	}
-	if used+size > s.cfg.QuotaBytes {
-		fail(w, http.StatusInsufficientStorage, "the storage of this document's owner is full")
+	if full {
+		storageFull(w)
 		return false
 	}
 	return true
+}
+
+func (s *Server) full(ctx context.Context, doc *store.Doc, size int64) (bool, error) {
+	if s.cfg.QuotaBytes == 0 {
+		return false, nil
+	}
+	used, err := s.store.Usage(ctx, doc.OwnerID)
+	return used+size > s.cfg.QuotaBytes, err
+}
+
+func storageFull(w http.ResponseWriter) {
+	fail(w, http.StatusInsufficientStorage, "the storage of this document's owner is full")
 }
 
 func (s *Server) changed(r *http.Request, doc *store.Doc) {
@@ -236,7 +279,7 @@ func (s *Server) postUpdate(w http.ResponseWriter, r *http.Request, user *store.
 	if !s.room(w, r, doc, int64(len(data))) {
 		return
 	}
-	seq, err := s.store.AddUpdate(r.Context(), doc, data)
+	seq, err := s.store.AddUpdate(r.Context(), doc, data, s.cfg.QuotaBytes)
 	if err != nil {
 		s.failStore(w, err)
 		return
@@ -274,7 +317,27 @@ func (s *Server) putSnapshot(w http.ResponseWriter, r *http.Request, user *store
 // --- images ---
 
 func (s *Server) mediaPath(doc *store.Doc, id string) string {
-	return filepath.Join(s.cfg.DataDir, "media", strconv.FormatInt(doc.PK, 10), id)
+	return filepath.Join(mediaDir(s.cfg.DataDir, doc.PK), id)
+}
+
+func mediaDir(dataDir string, docPK int64) string {
+	return filepath.Join(dataDir, "media", strconv.FormatInt(docPK, 10))
+}
+
+// DeleteAccount deletes an account, its documents and their images. It refuses (store.ErrShared) while the account
+// owns a document shared with others: that would delete it for them too.
+func DeleteAccount(ctx context.Context, st *store.Store, dataDir string, userID int64) error {
+	docs, err := st.DeleteUser(ctx, userID)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, pk := range docs {
+		if err := os.RemoveAll(mediaDir(dataDir, pk)); err != nil {
+			errs = append(errs, fmt.Errorf("the account is deleted, but not all its images: %w", err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // queryMedia tells which of the ids in the body the document has.
@@ -343,20 +406,27 @@ func (s *Server) putMedia(w http.ResponseWriter, r *http.Request, user *store.Us
 	if doc == nil {
 		return
 	}
-	if have, err := s.store.MediaIDs(r.Context(), doc); err != nil {
-		s.failStore(w, err)
-		return
-	} else if have[id] {
-		// images are named by their content: it is there already
-		w.WriteHeader(http.StatusNoContent)
+	if have, err := s.hasMedia(r.Context(), doc, id); err != nil || have {
+		s.storedAlready(w, err)
 		return
 	}
 	if r.ContentLength > s.cfg.MaxUploadBytes {
 		fail(w, http.StatusRequestEntityTooLarge, "too large")
 		return
 	}
-	if r.ContentLength > 0 && !s.room(w, r, doc, r.ContentLength) {
-		return
+	if r.ContentLength > 0 {
+		if full, err := s.full(r.Context(), doc, r.ContentLength); err != nil {
+			s.failStore(w, err)
+			return
+		} else if full {
+			// a parallel upload of the same image may have filled the storage with it
+			if have, err := s.hasMedia(r.Context(), doc, id); err != nil || have {
+				s.storedAlready(w, err)
+			} else {
+				storageFull(w)
+			}
+			return
+		}
 	}
 	path := s.mediaPath(doc, id)
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
@@ -373,18 +443,41 @@ func (s *Server) putMedia(w http.ResponseWriter, r *http.Request, user *store.Us
 		fail(w, http.StatusBadRequest, "empty")
 		return
 	}
-	if !s.room(w, r, doc, size) {
-		return
-	}
 	if err := os.Rename(temporary, path); err != nil {
 		s.failStore(w, err)
 		return
 	}
-	if _, err := s.store.AddMedia(r.Context(), doc, id, size); err != nil {
+	if _, err := s.store.AddMedia(r.Context(), doc, id, size, s.cfg.QuotaBytes); err != nil {
+		s.dropUnlisted(r.Context(), doc, path)
 		s.failStore(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) hasMedia(ctx context.Context, doc *store.Doc, id string) (bool, error) {
+	have, err := s.store.MediaIDs(ctx, doc)
+	return have[id], err
+}
+
+// storedAlready answers an upload of an image that is there: images are named by their content.
+func (s *Server) storedAlready(w http.ResponseWriter, err error) {
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// dropUnlisted removes an image file the database does not list, so an upload that ran while its document was
+// deleted leaves nothing behind. One that another upload stored meanwhile stays, and so does one the database cannot
+// tell about.
+func (s *Server) dropUnlisted(ctx context.Context, doc *store.Doc, path string) {
+	if have, err := s.store.MediaIDs(ctx, doc); err != nil || have[filepath.Base(path)] {
+		return
+	}
+	_ = os.Remove(path)
+	_ = os.Remove(filepath.Dir(path))
 }
 
 // receive writes the request's body, of at most MaxUploadBytes, to a new file next to path; it answers itself when
@@ -401,12 +494,7 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request, path string) (s
 	}
 	if err != nil {
 		_ = os.Remove(file.Name())
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			fail(w, http.StatusRequestEntityTooLarge, "too large")
-		} else {
-			fail(w, http.StatusBadRequest, "the request could not be read")
-		}
+		failBody(w, err)
 		return "", 0, false
 	}
 	return file.Name(), size, true
@@ -531,9 +619,12 @@ func (s *Server) putMember(w http.ResponseWriter, r *http.Request, user *store.U
 		fail(w, http.StatusBadRequest, "the role must be read or write")
 		return
 	}
-	other, err := s.store.UserByName(r.Context(), r.PathValue("name"))
-	if err != nil || other.Disabled || other.ID == user.ID {
-		fail(w, http.StatusNotFound, "there is no such user")
+	other := s.shareable(w, r, user)
+	if other == nil {
+		return
+	}
+	if other.ID == user.ID {
+		fail(w, http.StatusBadRequest, "a deck cannot be shared with its owner")
 		return
 	}
 	keys := []store.DocKey{}
@@ -545,13 +636,19 @@ func (s *Server) putMember(w http.ResponseWriter, r *http.Request, user *store.U
 		}
 		keys = append(keys, store.DocKey{ID: k.ID, Wrapped: raw})
 	}
-	if err := s.store.Share(r.Context(), doc, other.ID, body.Role, keys); err != nil {
+	added, err := s.store.Share(r.Context(), doc, other.ID, body.Role, keys)
+	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			fail(w, http.StatusConflict, "this user has a deck of their own with the same origin")
 			return
 		}
 		s.failStore(w, err)
 		return
+	}
+	if added {
+		s.log.Info("shared", "owner", user.Name, "doc", doc.ID, "with", other.Name, "role", body.Role)
+	} else {
+		s.log.Info("role changed", "owner", user.Name, "doc", doc.ID, "member", other.Name, "role", body.Role)
 	}
 	s.hub.tell([]int64{other.ID}, doc.ID)
 	w.WriteHeader(http.StatusNoContent)
@@ -563,19 +660,23 @@ func (s *Server) deleteMember(w http.ResponseWriter, r *http.Request, user *stor
 	if doc == nil {
 		return
 	}
-	other, err := s.store.UserByName(r.Context(), r.PathValue("name"))
-	if err != nil {
-		s.failStore(w, err)
+	if doc.Role != "owner" && store.CleanName(r.PathValue("name")) != user.Name {
+		fail(w, http.StatusForbidden, "only the owner can end sharing with others")
 		return
 	}
-	if doc.Role != "owner" && other.ID != user.ID {
-		fail(w, http.StatusForbidden, "only the owner can end sharing with others")
+	other, ok := s.lookUp(w, r, user)
+	if !ok {
+		return
+	}
+	if other == nil {
+		fail(w, http.StatusNotFound, "not found")
 		return
 	}
 	if err := s.store.Unshare(r.Context(), doc, other.ID); err != nil {
 		s.failStore(w, err)
 		return
 	}
+	s.log.Info("sharing ended", "doc", doc.ID, "owner", doc.Owner, "member", other.Name, "by", user.Name)
 	s.hub.tell([]int64{other.ID}, doc.ID)
 	w.WriteHeader(http.StatusNoContent)
 }
