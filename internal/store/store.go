@@ -701,8 +701,14 @@ func (s *Store) CreateLinkRequest(ctx context.Context, ticketHash string, userID
 
 // ProveLinkRequest notes that the person in the link request's window has shown to be the account's owner.
 func (s *Store) ProveLinkRequest(ctx context.Context, id string) error {
-	_, err := s.exec(ctx, s.db, `UPDATE auth_requests SET link_proven = 1 WHERE id = ? AND link_user_id <> 0`, id)
-	return err
+	n, err := s.exec(ctx, s.db, `UPDATE auth_requests SET link_proven = 1 WHERE id = ? AND link_user_id <> 0 AND expires_at >= ?`, id, now())
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // ClaimLinkRequest takes the link request of a ticket's hash and gives it the id the window keeps in its cookie

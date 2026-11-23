@@ -214,6 +214,12 @@ var pages = template.Must(template.New("pages").Parse(`
 <p class="muted small">If you did not start this in BrainSpace yourself, close this window.</p>
 {{template "foot" .}}{{end}}
 
+{{define "linkContinue"}}{{template "head" .}}
+<h1>Link {{.Name}}</h1>
+<p class="muted small host">It is you. Now sign in to the {{.Name}} account to link.</p>
+<div class="providers"><a class="button primary" href="{{.Continue}}">Continue with {{.Name}}</a></div>
+{{template "foot" .}}{{end}}
+
 {{define "linkPassword"}}{{template "head" .}}
 <h1>Set a password</h1>
 <p class="muted small host">for {{.Name}} on {{.Host}}</p>
@@ -290,6 +296,8 @@ type pageData struct {
 	// PasswordProof and LinkProviders are the ways a link window can show that it is the account's owner.
 	PasswordProof bool
 	LinkProviders []config.OIDCProvider
+	// Continue is where a link window goes on to once it has shown to be the account's owner.
+	Continue string
 }
 
 func (s *Server) page(w http.ResponseWriter, status int, name string, data pageData) {

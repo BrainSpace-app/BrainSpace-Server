@@ -78,7 +78,11 @@ func TestLinkingAProviderWithThePassword(t *testing.T) {
 			if status, _, _ := post(t, window, f.server.URL+"/link/prove", url.Values{"request": {formValue(page, "request")}, "password": {"wrong"}}); status != 401 {
 				t.Fatalf("a wrong password: %d", status)
 			}
-			if status, page, _ := post(t, window, f.server.URL+"/link/prove", url.Values{"request": {formValue(page, "request")}, "password": {"correct horse battery"}}); status != 200 || !strings.Contains(page, "Linked") {
+			status, page, _ := post(t, window, f.server.URL+"/link/prove", url.Values{"request": {formValue(page, "request")}, "password": {"correct horse battery"}})
+			if status != 200 || !strings.Contains(page, `href="/oidc/idp/start?link=1"`) {
+				t.Fatalf("after the password: %d\n%s", status, page)
+			}
+			if status, page := get(t, window, f.server.URL+"/oidc/idp/start?link=1"); status != 200 || !strings.Contains(page, "Linked") {
 				t.Fatalf("linking: %d\n%s", status, page)
 			}
 			got := ada.identities()
@@ -92,7 +96,8 @@ func TestLinkingAProviderWithThePassword(t *testing.T) {
 			res.Body.Close()
 
 			window, page = f.openLink(bob.link("/account/identities/idp"))
-			if status, page, _ := post(t, window, f.server.URL+"/link/prove", url.Values{"request": {formValue(page, "request")}, "password": {"bob's password here"}}); status != http.StatusConflict || !strings.Contains(page, "another account") {
+			post(t, window, f.server.URL+"/link/prove", url.Values{"request": {formValue(page, "request")}, "password": {"bob's password here"}})
+			if status, page := get(t, window, f.server.URL+"/oidc/idp/start?link=1"); status != http.StatusConflict || !strings.Contains(page, "another account") {
 				t.Fatalf("linking an identity another account has: %d", status)
 			}
 

@@ -230,17 +230,27 @@ func (s *Server) proveWithPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.failures.clear(user.Name, client)
-	s.proven(w, r, request)
+	s.proven(w, r, request, true)
 }
 
 // proven goes on with a link request whose window has shown to be the account's owner.
-func (s *Server) proven(w http.ResponseWriter, r *http.Request, request *store.AuthRequest) {
-	if err := s.store.ProveLinkRequest(r.Context(), request.ID); err != nil {
+func (s *Server) proven(w http.ResponseWriter, r *http.Request, request *store.AuthRequest, fromForm bool) {
+	if err := s.store.ProveLinkRequest(r.Context(), request.ID); errors.Is(err, store.ErrNotFound) {
+		s.linkExpired(w)
+		return
+	} else if err != nil {
 		s.failStore(w, err)
 		return
 	}
 	if request.LinkPurpose == store.LinkIdentity {
-		http.Redirect(w, r, "/oidc/"+request.LinkProvider+"/start?link=1", http.StatusSeeOther)
+		start := "/oidc/" + request.LinkProvider + "/start?link=1"
+		if fromForm {
+			// the page's form-action would refuse a redirect from the form on to the provider
+			s.page(w, http.StatusOK, "linkContinue", pageData{Title: "Link an account", Continue: start,
+				Name: s.oidc[request.LinkProvider].config.Name})
+			return
+		}
+		http.Redirect(w, r, start, http.StatusSeeOther)
 		return
 	}
 	user, err := s.store.User(r.Context(), request.LinkUserID)
@@ -276,7 +286,7 @@ func (s *Server) finishLink(w http.ResponseWriter, r *http.Request, request *sto
 			s.message(w, http.StatusForbidden, "Not your account", "This "+provider.config.Name+" account does not sign in to "+user.Name+". Close this window.")
 			return
 		}
-		s.proven(w, r, request)
+		s.proven(w, r, request, false)
 		return
 	}
 	s.endLink(w, r, request)
