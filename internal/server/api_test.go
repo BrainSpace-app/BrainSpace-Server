@@ -557,3 +557,31 @@ func TestASecondUploadKeepsTheStoredImage(t *testing.T) {
 	}
 }
 
+func TestAFailedUploadKeepsTheImageFolder(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			f.addUser("ada", "password of ada")
+			ada := f.signIn("ada", "password of ada")
+			ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("one"))
+			full := int64(1)
+			if err := f.store.SetQuota(t.Context(), f.userID("ada"), &full); err != nil {
+				t.Fatal(err)
+			}
+			req, _ := http.NewRequest("PUT", f.server.URL+"/api/v1/docs/"+deck+"/media/"+fmt.Sprintf("%064x", 1), io.NopCloser(strings.NewReader("image bytes")))
+			req.Header.Set("Authorization", "Bearer "+ada.access)
+			res, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if res.StatusCode != http.StatusInsufficientStorage {
+				t.Fatalf("an upload over the quota: %d", res.StatusCode)
+			}
+			doc, _ := f.store.Doc(t.Context(), f.userID("ada"), deck)
+			if _, err := os.Stat(mediaDir(f.srv.cfg.DataDir, doc.PK)); err != nil {
+				t.Fatalf("the folder another upload may write into: %v", err)
+			}
+		})
+	}
+}

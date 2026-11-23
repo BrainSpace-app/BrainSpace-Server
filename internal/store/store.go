@@ -1440,6 +1440,12 @@ func scanDoc(row interface{ Scan(...any) error }) (*Doc, error) {
 }
 
 // Doc finds the user's document of that id: their own, or one shared with them.
+func (s *Store) DocExists(ctx context.Context, pk int64) (bool, error) {
+	var n int
+	err := s.row(ctx, s.db, `SELECT COUNT(*) FROM docs WHERE pk = ?`, pk).Scan(&n)
+	return n > 0, err
+}
+
 func (s *Store) Doc(ctx context.Context, userID int64, id string) (*Doc, error) {
 	return scanDoc(s.row(ctx, s.db, `SELECT `+docColumns+` FROM doc_members m JOIN docs d ON d.pk = m.doc_pk WHERE m.user_id = ? AND m.doc_id = ?`, userID, id))
 }
