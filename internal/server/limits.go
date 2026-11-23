@@ -34,6 +34,10 @@ func newLimiter(size int64, period time.Duration) *limiter {
 	return &limiter{size: float64(size), period: period, buckets: map[string]*bucket{}, now: time.Now}
 }
 
+func newHourlyLimiter(perHour int) *limiter {
+	return newLimiter(int64(perHour), time.Hour)
+}
+
 func (l *limiter) refill(b *bucket, now time.Time) {
 	b.tokens = min(l.size, b.tokens+float64(now.Sub(b.at))/float64(l.period)*l.size)
 	b.at = now
@@ -150,6 +154,10 @@ func (a *allowance) release() {
 }
 
 // limited answers 429 to an address that sends too many requests to the sign-in routes.
+func setRetryAfter(w http.ResponseWriter, wait time.Duration) {
+	w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+}
+
 func (s *Server) limited(next http.HandlerFunc) http.HandlerFunc {
 	if s.limiter == nil {
 		return next
@@ -160,13 +168,35 @@ func (s *Server) limited(next http.HandlerFunc) http.HandlerFunc {
 			next(w, r)
 			return
 		}
-		if r.URL.Path == "/token" {
-			tooMany(w, wait, "too many requests")
+		setRetryAfter(w, wait)
+		if r.URL.Path == "/token" || strings.HasPrefix(r.URL.Path, "/api/") {
+			fail(w, http.StatusTooManyRequests, "too many requests")
 			return
 		}
 		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
 		s.message(w, http.StatusTooManyRequests, "Too many attempts", "Wait a minute, then try again.")
 	}
+}
+
+func (s *Server) lookingUp(next func(http.ResponseWriter, *http.Request, *store.User)) func(http.ResponseWriter, *http.Request, *store.User) {
+	return func(w http.ResponseWriter, r *http.Request, user *store.User) {
+		if s.allowLookup(w, user) {
+			next(w, r, user)
+		}
+	}
+}
+
+// allowLookup answers 429 to an account that names too many other users.
+func (s *Server) allowLookup(w http.ResponseWriter, user *store.User) bool {
+	if s.lookups == nil {
+		return true
+	}
+	if ok, wait := s.lookups.allow(strconv.FormatInt(user.ID, 10)); !ok {
+		setRetryAfter(w, wait)
+		fail(w, http.StatusTooManyRequests, "too many requests")
+		return false
+	}
+	return true
 }
 
 // clientIP is the address a request came from: the connection's, or, from a trusted proxy, the last address in
@@ -289,6 +319,13 @@ type recent struct {
 	mu     sync.Mutex
 	at     map[string]time.Time
 	pruned time.Time
+}
+
+// forget drops what was noted for the key, so the next once for it is true.
+func (r *recent) forget(key string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.at, key)
 }
 
 // once tells whether nothing happened for the key within gap, and notes that it happens now.

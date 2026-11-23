@@ -12,6 +12,9 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -29,7 +32,7 @@ const APIVersion = 1
 
 // Features names the optional abilities of this server, which /api/v1/info lists. An app uses one only when the
 // server lists it; openapi.yaml says what each one means.
-var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "write-limits"}
+var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients", "events-ticket", "presence", "account", "sessions", "collab", "write-limits", "login-hint", "oidc-available", "identities", "roles"}
 
 // Server serves the sign-in pages and the API.
 type Server struct {
@@ -44,17 +47,57 @@ type Server struct {
 	limiter *limiter
 	// writes and uploaded bytes of members into documents of others, by owner and member; nil without a limit
 	memberWrites, memberBytes *limiter
+	// requests that name another user, by account; nil without a limit
+	lookups *limiter
+	// invitations sent, by account; nil without a limit
+	invites *limiter
+	// presence messages by user and document, and by user over all documents
+	presence        *limiter
+	presenceSenders *limiter
 	// mail sends the links that confirm an address and reset a password; nil when the server has no SMTP host
 	mail Mailer
 	// when a mail of a kind last went to an address
 	mailed recent
+	// when accounts that were never confirmed were last deleted
+	swept       recent
+	bodyTimeout time.Duration
+	// deadlinesUnsupported is set once the server has warned that it cannot cut slow bodies
+	deadlinesUnsupported sync.Once
+	formAction           string
+	// corsOrigins are the registered clients' origins, which may call /token and the API from a browser
+	corsOrigins []string
+	tickets     tickets
+	// how often the event stream sends a ping and checks that its sign-in still works
+	pingEvery time.Duration
+	// when a sign-in was last noted as used, so not every request writes to the database
+	touched recent
 }
 
-// New makes a server; it looks the OIDC providers up, so they must be reachable.
+// bodyTimeoutFor is how long a request may take to send its body: an upload of MAX_UPLOAD_MB at a slow connection's
+// pace (10 minutes for 64 MB), not a connection held open for as long as the client likes.
+func bodyTimeoutFor(maxUploadBytes int64) time.Duration {
+	const base, forBytes = 10 * time.Minute, 64 << 20
+	if maxUploadBytes <= forBytes {
+		return base
+	}
+	return time.Duration(float64(base) * float64(maxUploadBytes) / forBytes)
+}
+
+// New makes a server. It looks the OIDC providers up; one that cannot be reached is tried again later,
+// one that is set up wrong is an error.
 func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Logger) (*Server, error) {
-	s := &Server{cfg: cfg, store: st, log: log, hub: newHub()}
+	s := &Server{cfg: cfg, store: st, log: log, hub: newHub(), bodyTimeout: bodyTimeoutFor(cfg.MaxUploadBytes),
+		formAction: formAction(cfg.Clients), corsOrigins: append(clientOrigins(cfg.Clients), cfg.CORSOrigins...),
+		pingEvery: 25 * time.Second, presence: newLimiter(int64(presencePerMinute), time.Minute),
+		presenceSenders: newLimiter(int64(presencePerSenderMinute), time.Minute)}
+	if n, err := st.DeleteTokensOfOtherClients(ctx, clientIDs(cfg.Clients)); err != nil {
+		return nil, err
+	} else if n > 0 {
+		log.Info("signed out the clients no longer in the configuration", "tokens", n)
+	}
 	if cfg.RateLimit > 0 {
 		s.limiter = newLimiter(int64(cfg.RateLimit), time.Minute)
+		s.lookups = newLimiter(int64(cfg.RateLimit), time.Minute)
 	}
 	if cfg.MemberWritesPerMinute > 0 {
 		s.memberWrites = newLimiter(int64(cfg.MemberWritesPerMinute), time.Minute)
@@ -62,13 +105,96 @@ func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Log
 	if cfg.MemberBytesPerDay > 0 {
 		s.memberBytes = newLimiter(cfg.MemberBytesPerDay, 24*time.Hour)
 	}
+	if cfg.InviteLimit > 0 {
+		s.invites = newHourlyLimiter(cfg.InviteLimit)
+	}
 	if cfg.Mail.Enabled() {
 		s.mail = smtpMailer{cfg: cfg.Mail}
+	} else if cfg.Auth.Local.Registration {
+		log.Warn("registration is open but the server cannot send mail: anyone can create an account with any email address, unconfirmed; set SMTP_HOST")
 	}
 	if err := s.setupOIDC(ctx); err != nil {
 		return nil, err
 	}
 	return s, nil
+}
+
+// formTargets lists where the pages' forms may send the window: formAction, and the sign-out pages of the providers
+// looked up so far, which signing out of the account page goes on to.
+func (s *Server) formTargets() string {
+	targets := strings.Fields(s.formAction)
+	for _, p := range s.oidc {
+		if u, err := url.Parse(p.signOutPage()); err == nil && u.Host != "" {
+			if origin := webOrigin(u); !slices.Contains(targets, origin) {
+				targets = append(targets, origin)
+			}
+		}
+	}
+	return strings.Join(targets, " ")
+}
+
+// formAction lists where the pages' forms may send the window: the server itself, the BrainSpace apps' redirects,
+// and the origins of the registered clients' redirects.
+func formAction(clients []config.Client) string {
+	return strings.Join(append([]string{"'self'", "http://127.0.0.1:*", "http://localhost:*", "brainspace:"}, clientOrigins(clients)...), " ")
+}
+
+func clientOrigins(clients []config.Client) []string {
+	var origins []string
+	for _, c := range clients {
+		for _, raw := range c.RedirectURIs {
+			if u, err := url.Parse(raw); err == nil {
+				if origin := webOrigin(u); !slices.Contains(origins, origin) {
+					origins = append(origins, origin)
+				}
+			}
+		}
+	}
+	return origins
+}
+
+// webOrigin writes the origin the way browsers send it in the Origin header: lower case, without a default port.
+func webOrigin(u *url.URL) string {
+	scheme, host, port := strings.ToLower(u.Scheme), strings.ToLower(u.Hostname()), u.Port()
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	if port != "" {
+		host += ":" + port
+	}
+	return scheme + "://" + host
+}
+
+func clientIDs(clients []config.Client) []string {
+	ids := []string{config.BuiltInClient}
+	for _, c := range clients {
+		ids = append(ids, c.ID)
+	}
+	return ids
+}
+
+// cors lets a web page of a registered client or of CORS_ORIGINS call /token and the API from another origin.
+// Tokens travel in the Authorization header, never in cookies, so no credentials are allowed.
+func (s *Server) cors(w http.ResponseWriter, r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" || (r.URL.Path != "/token" && !strings.HasPrefix(r.URL.Path, "/api/")) {
+		return false
+	}
+	h := w.Header()
+	h.Add("Vary", "Origin")
+	if !slices.Contains(s.corsOrigins, strings.ToLower(origin)) {
+		return false
+	}
+	h.Set("Access-Control-Allow-Origin", origin)
+	h.Set("Access-Control-Expose-Headers", "ETag, Retry-After, X-More, X-Update-Count, X-Role")
+	if r.Method != http.MethodOptions || r.Header.Get("Access-Control-Request-Method") == "" {
+		return false
+	}
+	h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE")
+	h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, If-Match")
+	h.Set("Access-Control-Max-Age", "600")
+	w.WriteHeader(http.StatusNoContent)
+	return true
 }
 
 // Handler is the server's routes.
@@ -93,6 +219,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /oidc/{provider}/start", s.oidcStart)
 	mux.HandleFunc("GET /oidc/{provider}/callback", s.oidcCallback)
 	mux.HandleFunc("POST /token", s.limited(s.token))
+	mux.HandleFunc("GET /account", s.limited(s.account))
+	mux.HandleFunc("POST /account/name", s.accountName)
+	mux.HandleFunc("POST /account/email", s.limited(s.accountEmail))
+	mux.HandleFunc("POST /account/password", s.limited(s.accountPassword))
+	mux.HandleFunc("POST /account/logout", s.accountLogout)
+	mux.HandleFunc("GET /account/email/confirm", s.limited(s.confirmEmail))
+	mux.HandleFunc("GET /account/signed-out", s.signedOut)
+	mux.HandleFunc("GET /link", s.limited(s.link))
+	mux.HandleFunc("POST /link/prove", s.limited(s.proveWithPassword))
+	mux.HandleFunc("POST /link/password", s.limited(s.setFirstPassword))
 
 	mux.HandleFunc("GET /api/v1/info", s.info)
 	api := func(pattern string, h func(http.ResponseWriter, *http.Request, *store.User)) {
@@ -102,16 +238,30 @@ func (s *Server) Handler() http.Handler {
 		api(pattern, s.drainedOnRefusal(h))
 	}
 	api("GET /api/v1/me", s.me)
+	api("PUT /api/v1/account/name", s.apiName)
+	// it can send a mail, so it counts toward the sign-in routes' limit
+	mux.HandleFunc("PUT /api/v1/account/email", s.limited(s.authenticated(s.apiEmail)))
 	api("POST /api/v1/logout", s.logout)
+	api("POST /api/v1/logout/all", s.logoutAll)
+	api("GET /api/v1/sessions", s.listSessions)
+	api("DELETE /api/v1/sessions/{id}", s.endSession)
+	api("GET /api/v1/account/identities", s.listIdentities)
+	// each one stores a link request, so they count toward the sign-in routes' limit
+	mux.HandleFunc("POST /api/v1/account/identities/{provider}", s.limited(s.authenticated(s.startLink)))
+	mux.HandleFunc("POST /api/v1/account/password/link", s.limited(s.authenticated(s.startPasswordLink)))
+	mux.HandleFunc("DELETE /api/v1/account/identities/{id}", s.limited(s.authenticated(s.startUnlink)))
+	api("PUT /api/v1/account/password", s.setPassword)
 	api("GET /api/v1/keys", s.getKeys)
 	api("PUT /api/v1/keys", s.putKeys)
 	api("GET /api/v1/users/{name}/key", s.userKey)
-	api("GET /api/v1/events", s.events)
+	api("POST /api/v1/events/ticket", s.eventsTicket)
+	mux.HandleFunc("GET /api/v1/events", s.withTicket(s.events))
 	api("GET /api/v1/docs", s.listDocs)
 	api("GET /api/v1/docs/{doc}/updates", s.getUpdates)
 	upload("POST /api/v1/docs/{doc}/updates", s.postUpdate)
 	api("DELETE /api/v1/docs/{doc}/updates/{seq}", s.deleteUpdate)
 	upload("PUT /api/v1/docs/{doc}/snapshot", s.putSnapshot)
+	api("POST /api/v1/docs/{doc}/presence", s.postPresence)
 	api("POST /api/v1/docs/{doc}/media/query", s.queryMedia)
 	api("GET /api/v1/docs/{doc}/media/{id}", s.getMedia)
 	upload("PUT /api/v1/docs/{doc}/media/{id}", s.putMedia)
@@ -120,6 +270,12 @@ func (s *Server) Handler() http.Handler {
 	api("GET /api/v1/docs/{doc}/members", s.getMembers)
 	api("PUT /api/v1/docs/{doc}/members/{name}", s.putMember)
 	api("DELETE /api/v1/docs/{doc}/members/{name}", s.deleteMember)
+	api("GET /api/v1/invitations", s.listInvitations)
+	api("POST /api/v1/invitations/{owner}/{doc}/accept", s.acceptInvitation)
+	api("POST /api/v1/invitations/{owner}/{doc}/decline", s.declineInvitation)
+	api("GET /api/v1/users/me/blocked", s.listBlocked)
+	api("PUT /api/v1/users/me/blocked/{name}", s.lookingUp(s.block))
+	api("DELETE /api/v1/users/me/blocked/{name}", s.lookingUp(s.unblock))
 	return s.secure(mux)
 }
 
@@ -134,8 +290,41 @@ func (s *Server) secure(next http.Handler) http.Handler {
 		if strings.HasPrefix(s.cfg.PublicURL, "https://") {
 			h.Set("Strict-Transport-Security", "max-age=31536000")
 		}
+		if s.cors(w, r) {
+			return
+		}
+		// per request and only for a body: a deadline for the whole connection would cut /api/v1/events
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			s.limitBodyTime(w, r)
+		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func (s *Server) limitBodyTime(w http.ResponseWriter, r *http.Request) {
+	controller := http.NewResponseController(w)
+	if err := controller.SetReadDeadline(time.Now().Add(s.bodyTimeout)); err != nil {
+		s.deadlinesUnsupported.Do(func() { s.log.Warn("request bodies cannot be given a time limit", "error", err) })
+		return
+	}
+	r.Body = &deadlineBody{ReadCloser: r.Body, clear: func() { _ = controller.SetReadDeadline(time.Time{}) }}
+}
+
+// deadlineBody lifts the read deadline once the body has been read: after that the connection waits for the next
+// request, and a deadline passing then would cancel the request that is still being handled.
+type deadlineBody struct {
+	io.ReadCloser
+	clear func()
+	done  bool
+}
+
+func (b *deadlineBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err == io.EOF && !b.done {
+		b.done = true
+		b.clear()
+	}
+	return n, err
 }
 
 // --- small helpers ---
@@ -209,15 +398,23 @@ func (d *drainingWriter) Unwrap() http.ResponseWriter { return d.ResponseWriter 
 func readBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			fail(w, http.StatusRequestEntityTooLarge, "too large")
-		} else {
-			fail(w, http.StatusBadRequest, "the request could not be read")
-		}
+		failBody(w, err)
 		return nil, false
 	}
 	return data, true
+}
+
+// failBody answers a body that could not be read: too large, too slow (which may work when sent again), or broken.
+func failBody(w http.ResponseWriter, err error) {
+	var tooLarge *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooLarge):
+		fail(w, http.StatusRequestEntityTooLarge, "too large")
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		fail(w, http.StatusRequestTimeout, "the request took too long to arrive")
+	default:
+		fail(w, http.StatusBadRequest, "the request could not be read")
+	}
 }
 
 // authenticated checks the access token and passes the account on.
@@ -233,26 +430,55 @@ func (s *Server) authenticated(next func(http.ResponseWriter, *http.Request, *st
 			fail(w, http.StatusUnauthorized, "sign in again")
 			return
 		}
+		s.touch(r.Context(), session)
 		next(w, r.WithContext(context.WithValue(r.Context(), sessionKey{}, session)), user)
 	}
 }
 
 type sessionKey struct{}
 
+// touch notes that the sign-in is in use, at most every touchGap.
+func (s *Server) touch(ctx context.Context, session string) {
+	if !s.touched.once(session, touchGap) {
+		return
+	}
+	if err := s.store.TouchSession(ctx, session); err != nil {
+		s.log.Warn("noting a sign-in's use", "error", err)
+	}
+}
+
+const touchGap = 5 * time.Minute
+
+// sessionActive tells whether the request's sign-in was not ended since the request began.
+func (s *Server) sessionActive(r *http.Request) bool {
+	session, _ := r.Context().Value(sessionKey{}).(string)
+	active, err := s.store.SessionActive(r.Context(), session)
+	return err != nil || active
+}
+
 // --- telling apps that a document changed ---
+
+// event is what an app's event stream gets: its kind names the SSE event, data is one line.
+type event struct {
+	kind string
+	data string
+}
+
+// streamBuffer is how many events wait for a slow event stream before more are dropped.
+const streamBuffer = 16
 
 type hub struct {
 	mu        sync.Mutex
-	listeners map[int64]map[chan string]bool
+	listeners map[int64]map[chan event]bool
 }
 
-func newHub() *hub { return &hub{listeners: map[int64]map[chan string]bool{}} }
+func newHub() *hub { return &hub{listeners: map[int64]map[chan event]bool{}} }
 
-func (h *hub) listen(userID int64) (chan string, func()) {
-	ch := make(chan string, 16)
+func (h *hub) listen(userID int64) (chan event, func()) {
+	ch := make(chan event, streamBuffer)
 	h.mu.Lock()
 	if h.listeners[userID] == nil {
-		h.listeners[userID] = map[chan string]bool{}
+		h.listeners[userID] = map[chan event]bool{}
 	}
 	h.listeners[userID][ch] = true
 	h.mu.Unlock()
@@ -265,17 +491,36 @@ func (h *hub) listen(userID int64) (chan string, func()) {
 
 // tell tells the users' apps that the document changed. A listener that is behind misses nothing: it syncs anyway.
 func (h *hub) tell(userIDs []int64, docID string) {
+	h.send(userIDs, event{kind: "doc", data: docID}, 0)
+}
+
+// invited tells the user's apps that their invitations changed.
+func (h *hub) invited(userID int64) { h.send([]int64{userID}, event{kind: "invitations", data: ""}, 0) }
+
+// relay passes presence on only to streams with half their buffer free, so presence never crowds out a doc event,
+// which an app needs to sync soon.
+func (h *hub) relay(userIDs []int64, e event) {
+	h.send(userIDs, e, streamBuffer/2)
+}
+
+func (h *hub) send(userIDs []int64, e event, keepFree int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, id := range userIDs {
 		for ch := range h.listeners[id] {
+			if cap(ch)-len(ch) <= keepFree {
+				continue
+			}
 			select {
-			case ch <- docID:
+			case ch <- e:
 			default:
 			}
 		}
 	}
 }
+
+// eventPing is how often an events stream is kept alive, and checked to still belong to a sign-in.
+var eventPing = 25 * time.Second
 
 func (s *Server) events(w http.ResponseWriter, r *http.Request, user *store.User) {
 	flusher, ok := w.(http.Flusher)
@@ -285,19 +530,29 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, user *store.User
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("X-Accel-Buffering", "no")
+	session, _ := r.Context().Value(sessionKey{}).(string)
 	ch, stop := s.hub.listen(user.ID)
 	defer stop()
 	_, _ = io.WriteString(w, ": connected\n\n")
 	flusher.Flush()
-	ping := time.NewTicker(25 * time.Second)
+	ping := time.NewTicker(s.pingEvery)
 	defer ping.Stop()
+	// a refresh stores the new tokens just after it uses the old one, so a single check can find nothing
+	missed := 0
 	for {
 		select {
 		case <-r.Context().Done():
 			return
-		case doc := <-ch:
-			_, _ = io.WriteString(w, "event: doc\ndata: "+doc+"\n\n")
+		case e := <-ch:
+			_, _ = io.WriteString(w, "event: "+e.kind+"\ndata: "+e.data+"\n\n")
 		case <-ping.C:
+			if _, err := s.store.SessionUser(r.Context(), session); errors.Is(err, store.ErrNotFound) {
+				if missed++; missed == 2 {
+					return
+				}
+			} else {
+				missed = 0
+			}
 			_, _ = io.WriteString(w, ": ping\n\n")
 		}
 		flusher.Flush()

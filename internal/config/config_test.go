@@ -69,25 +69,33 @@ func TestRefused(t *testing.T) {
 		env  map[string]string
 		want string
 	}{
-		"nobody can sign in":               {"auth:\n  local: { enabled: false }\n", nil, "nobody could sign in"},
-		"oidc off hides providers":         {"auth:\n  local: { enabled: false }\n  oidc:\n    enabled: false\n    providers:\n      - { id: a, issuer: https://x, client_id: c }\n", nil, "nobody could sign in"},
-		"a secret that is not set":         {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, client_secret_env: NOT_SET_ANYWHERE }\n", nil, "NOT_SET_ANYWHERE is empty"},
-		"two providers of one id":          {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c }\n      - { id: a, issuer: https://y, client_id: c }\n", nil, "unique"},
-		"a provider without issuer":        {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, client_id: c }\n", nil, "issuer and client_id"},
-		"no address":                       {"", map[string]string{"PUBLIC_URL": "sync.example.org"}, "PUBLIC_URL"},
-		"half of TLS":                      {"", map[string]string{"TLS_CERT": "/cert.pem"}, "TLS_CERT and TLS_KEY"},
-		"a quota that is no number":        {"", map[string]string{"QUOTA_MB": "lots"}, "QUOTA_MB"},
-		"mail without a sender":            {"", map[string]string{"SMTP_HOST": "smtp.example.org"}, "SMTP_FROM"},
-		"mail with an unknown TLS":         {"", map[string]string{"SMTP_HOST": "smtp.example.org", "SMTP_FROM": "a@example.org", "SMTP_TLS": "maybe"}, "SMTP_TLS"},
-		"a lifetime that is no number":     {"", map[string]string{"SESSION_MAX_DAYS": "-1"}, "SESSION_MAX_DAYS"},
-		"a rate that is no number":         {"", map[string]string{"RATE_LIMIT": "many"}, "RATE_LIMIT"},
-		"a proxy that is no address":       {"", map[string]string{"TRUSTED_PROXY": "10.0.0.1, proxy.local"}, "TRUSTED_PROXY"},
-		"member writes that are no number": {"", map[string]string{"MEMBER_WRITES_PER_MINUTE": "-5"}, "MEMBER_WRITES_PER_MINUTE"},
-		"member bytes that are no number":  {"", map[string]string{"MEMBER_MB_PER_DAY": "a lot"}, "MEMBER_MB_PER_DAY"},
-		"member bytes below one upload":    {"", map[string]string{"MEMBER_MB_PER_DAY": "10", "MAX_UPLOAD_MB": "64"}, "at least MAX_UPLOAD_MB"},
-		"an allowed address, not a domain": {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, allowed_domains: [ada@example.org] }\n", nil, "allowed_domains"},
-		"a claim without a value":          {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, required_claim: { name: groups } }\n", nil, "required_claim"},
-		"broken yaml":                      {"auth: [", nil, "config.yaml"},
+		"nobody can sign in":                {"auth:\n  local: { enabled: false }\n", nil, "nobody could sign in"},
+		"oidc off hides providers":          {"auth:\n  local: { enabled: false }\n  oidc:\n    enabled: false\n    providers:\n      - { id: a, issuer: https://x, client_id: c }\n", nil, "nobody could sign in"},
+		"a secret that is not set":          {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, client_secret_env: NOT_SET_ANYWHERE }\n", nil, "NOT_SET_ANYWHERE is empty"},
+		"two providers of one id":           {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c }\n      - { id: a, issuer: https://y, client_id: c }\n", nil, "unique"},
+		"a provider without issuer":         {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, client_id: c }\n", nil, "issuer and client_id"},
+		"no address":                        {"", map[string]string{"PUBLIC_URL": "sync.example.org"}, "PUBLIC_URL"},
+		"half of TLS":                       {"", map[string]string{"TLS_CERT": "/cert.pem"}, "TLS_CERT and TLS_KEY"},
+		"a quota that is no number":         {"", map[string]string{"QUOTA_MB": "lots"}, "QUOTA_MB"},
+		"mail without a sender":             {"", map[string]string{"SMTP_HOST": "smtp.example.org"}, "SMTP_FROM"},
+		"mail with an unknown TLS":          {"", map[string]string{"SMTP_HOST": "smtp.example.org", "SMTP_FROM": "a@example.org", "SMTP_TLS": "maybe"}, "SMTP_TLS"},
+		"a lifetime that is no number":      {"", map[string]string{"SESSION_MAX_DAYS": "-1"}, "SESSION_MAX_DAYS"},
+		"a rate that is no number":          {"", map[string]string{"RATE_LIMIT": "many"}, "RATE_LIMIT"},
+		"a proxy that is no address":        {"", map[string]string{"TRUSTED_PROXY": "10.0.0.1, proxy.local"}, "TRUSTED_PROXY"},
+		"an origin with a path":             {"", map[string]string{"CORS_ORIGINS": "https://app.example.org/app"}, "CORS_ORIGINS"},
+		"every origin":                      {"", map[string]string{"CORS_ORIGINS": "*"}, "CORS_ORIGINS"},
+		"a wildcard origin":                 {"", map[string]string{"CORS_ORIGINS": "https://*.example.org"}, "CORS_ORIGINS"},
+		"invitations neither way":           {"", map[string]string{"INVITATIONS": "sometimes"}, "INVITATIONS"},
+		"an invitation limit below 0":       {"", map[string]string{"INVITE_LIMIT": "-1"}, "INVITE_LIMIT"},
+		"member writes that are no number":  {"", map[string]string{"MEMBER_WRITES_PER_MINUTE": "-5"}, "MEMBER_WRITES_PER_MINUTE"},
+		"member bytes that are no number":   {"", map[string]string{"MEMBER_MB_PER_DAY": "a lot"}, "MEMBER_MB_PER_DAY"},
+		"member bytes below one upload":     {"", map[string]string{"MEMBER_MB_PER_DAY": "10", "MAX_UPLOAD_MB": "64"}, "at least MAX_UPLOAD_MB"},
+		"an allowed address, not a domain":  {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, allowed_domains: [ada@example.org] }\n", nil, "allowed_domains"},
+		"a claim without a value":           {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, required_claim: { name: groups } }\n", nil, "required_claim"},
+		"an admin claim without a value":    {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, admin_claim: { name: groups } }\n", nil, "admin_claim"},
+		"two providers with an admin claim": {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, admin_claim: { name: g, value: v } }\n      - { id: b, issuer: https://y, client_id: c, admin_claim: { name: g, value: v } }\n", nil, "only one provider"},
+		"two providers with a quota claim":  {"auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: a, issuer: https://x, client_id: c, quota_claim: q }\n      - { id: b, issuer: https://y, client_id: c, quota_claim: q }\n", nil, "only one provider"},
+		"broken yaml":                       {"auth: [", nil, "config.yaml"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -139,5 +147,73 @@ func TestMemberLimits(t *testing.T) {
 	c, err = load(t, "", map[string]string{"MAX_UPLOAD_MB": "1024"})
 	if err != nil || c.MemberBytesPerDay != 1024<<20 {
 		t.Fatalf("the default with large uploads: %+v %v", c, err)
+	}
+}
+func TestInvitationSettings(t *testing.T) {
+	c, err := load(t, "", nil)
+	if err != nil || c.InvitationsRequired || c.InviteLimit != 30 {
+		t.Fatalf("defaults: %+v %v", c, err)
+	}
+	c, err = load(t, "", map[string]string{"INVITATIONS": "required", "INVITE_LIMIT": "0"})
+	if err != nil || !c.InvitationsRequired || c.InviteLimit != 0 {
+		t.Fatalf("set: %+v %v", c, err)
+	}
+}
+
+func TestClients(t *testing.T) {
+	c, err := load(t, "clients:\n  - { id: web, redirect_uris: [\"https://sync.example.org/app/callback\", \"http://localhost:5173/callback\"] }\n", nil)
+	if err != nil || len(c.Clients) != 1 || len(c.Clients[0].RedirectURIs) != 2 {
+		t.Fatalf("clients: %+v %v", c, err)
+	}
+	for _, bad := range []string{
+		`[{ id: brainspace, redirect_uris: ["https://a.example/cb"] }]`,
+		`[{ id: web, redirect_uris: ["https://a.example/cb"] }, { id: web, redirect_uris: ["https://b.example/cb"] }]`,
+		`[{ id: Web, redirect_uris: ["https://a.example/cb"] }]`,
+		`[{ id: web, redirect_uris: [] }]`,
+		`[{ id: web, redirect_uris: ["https://a.example/cb#x"] }]`,
+		`[{ id: web, redirect_uris: ["/relative"] }]`,
+		`[{ id: web, redirect_uris: ["https://a.example;img-src:443/cb"] }]`,
+		`[{ id: web, redirect_uris: ["https://a.example:99999/cb"] }]`,
+		`[{ id: web, redirect_uris: ["https://[2001:db8::1]/cb"] }]`,
+		`[{ id: web, redirect_uris: ["https://[fe80::1%25;img-src]/cb"] }]`,
+	} {
+		if _, err := load(t, "clients: "+bad+"\n", nil); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}
+
+func TestProviderSessionAndPrompt(t *testing.T) {
+	c, err := load(t, `
+auth:
+  oidc:
+    enabled: true
+    providers:
+      - { id: one, issuer: https://one.example, client_id: a, session_days: 7 }
+      - { id: two, issuer: https://two.example, client_id: b, prompt: "login consent" }
+      - { id: three, issuer: https://three.example, client_id: c, prompt: "", admin_claim: { name: groups, value: admins }, quota_claim: quota_mb }
+`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := c.Auth.OIDC.Providers
+	if p[0].SessionDays != 7 || p[0].PromptValue() != "select_account" || p[1].PromptValue() != "login consent" || p[2].PromptValue() != "" ||
+		p[0].AdminClaim != nil || p[2].AdminClaim.Value != "admins" || p[2].QuotaClaim != "quota_mb" {
+		t.Fatalf("providers: %+v", p)
+	}
+	for _, bad := range []string{"session_days: -1", `prompt: "always"`, `prompt: "none"`, `prompt: "none login"`} {
+		if _, err := load(t, "auth:\n  oidc:\n    enabled: true\n    providers:\n      - { id: one, issuer: https://one.example, client_id: a, "+bad+" }\n", nil); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}
+
+func TestCORSOrigins(t *testing.T) {
+	c, err := load(t, "", map[string]string{"CORS_ORIGINS": "https://App.example.org:443/, capacitor://localhost"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(c.CORSOrigins, " ") != "https://app.example.org capacitor://localhost" {
+		t.Fatalf("origins: %v", c.CORSOrigins)
 	}
 }

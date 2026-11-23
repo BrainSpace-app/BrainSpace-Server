@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -32,10 +33,12 @@ func (s *Server) info(w http.ResponseWriter, _ *http.Request) {
 	type provider struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
+		// Available is false while the provider could not be looked up; signing in through it is tried again then.
+		Available bool `json:"available"`
 	}
 	providers := []provider{}
 	for _, p := range s.cfg.Auth.OIDC.Providers {
-		providers = append(providers, provider{ID: p.ID, Name: p.Name})
+		providers = append(providers, provider{ID: p.ID, Name: p.Name, Available: s.oidc[p.ID].available()})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"name":     "brainspace-sync",
@@ -57,7 +60,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request, user *store.User) {
 		s.failStore(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"name": user.Name, "email": user.Email, "usedBytes": used, "quotaBytes": s.cfg.QuotaBytes})
+	writeJSON(w, http.StatusOK, map[string]any{"name": user.Name, "email": user.Email, "role": user.Role, "usedBytes": used, "quotaBytes": s.quotaOf(user.Quota)})
 }
 
 // --- the user's keys ---
@@ -98,18 +101,67 @@ func (s *Server) putKeys(w http.ResponseWriter, r *http.Request, user *store.Use
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) userKey(w http.ResponseWriter, r *http.Request, _ *store.User) {
+// noSuchUser is the answer for a user who does not exist, is blocked, has no key yet or blocked the caller, the same
+// for all so the API does not tell which names have an account.
+func noSuchUser(w http.ResponseWriter) {
+	fail(w, http.StatusNotFound, "there is no such user, or they have not set up sync yet")
+}
+
+// lookUp finds the user named in the path, nil when there is none. Naming another user counts against the
+// account's lookup limit, since the answers tell whether a name has an account.
+func (s *Server) lookUp(w http.ResponseWriter, r *http.Request, user *store.User) (*store.User, bool) {
+	if store.CleanName(r.PathValue("name")) == user.Name {
+		return user, true
+	}
+	if !s.allowLookup(w, user) {
+		return nil, false
+	}
 	other, err := s.store.UserByName(r.Context(), r.PathValue("name"))
-	if err != nil || other.Disabled {
-		fail(w, http.StatusNotFound, "there is no such user")
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, true
+	}
+	if err != nil {
+		s.failStore(w, err)
+		return nil, false
+	}
+	return other, true
+}
+
+// shareable finds the user named in the path whom the caller can share a deck with; it answers itself when there is
+// none.
+func (s *Server) shareable(w http.ResponseWriter, r *http.Request, caller *store.User) *store.User {
+	other, ok := s.lookUp(w, r, caller)
+	if !ok {
+		return nil
+	}
+	if other == nil || other.Disabled || other.PublicKey == "" {
+		noSuchUser(w)
+		return nil
+	}
+	return other
+}
+
+// refused answers like for an unknown name when the other user's block applies.
+func (s *Server) refused(w http.ResponseWriter, blocked bool, err error) bool {
+	if err != nil {
+		s.failStore(w, err)
+		return true
+	}
+	if blocked {
+		noSuchUser(w)
+	}
+	return blocked
+}
+
+func (s *Server) userKey(w http.ResponseWriter, r *http.Request, user *store.User) {
+	other := s.shareable(w, r, user)
+	if other == nil {
 		return
 	}
-	// an account that never connected an app: it has no key to share with yet
-	if other.PublicKey == "" {
-		fail(w, http.StatusConflict, "this user has not set up sync yet")
+	if hidden, err := s.store.HidesKey(r.Context(), other.ID, user); s.refused(w, hidden, err) {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"name": other.Name, "publicKey": other.PublicKey})
+	writeJSON(w, http.StatusOK, map[string]any{"name": other.Name, "publicKey": other.PublicKey, "keyVersion": other.KeyVersion})
 }
 
 // --- documents ---
@@ -145,6 +197,14 @@ func (s *Server) writable(w http.ResponseWriter, r *http.Request, user *store.Us
 	return doc
 }
 
+// quotaOf is what an account with its own quota (or nil) may hold in bytes, 0 for no limit.
+func (s *Server) quotaOf(own *int64) int64 {
+	if own != nil {
+		return *own
+	}
+	return s.cfg.QuotaBytes
+}
+
 // room tells whether the document's owner may store size more bytes; it answers itself when not. It refuses early,
 // before a body is read; the store checks again as it stores.
 func (s *Server) room(w http.ResponseWriter, r *http.Request, doc *store.Doc, size int64) bool {
@@ -160,12 +220,17 @@ func (s *Server) room(w http.ResponseWriter, r *http.Request, doc *store.Doc, si
 	return true
 }
 
+// full tells whether the document's owner may not store size more bytes: their own quota, or the server's when
+// they have none, and what their documents hold, in one query.
 func (s *Server) full(ctx context.Context, doc *store.Doc, size int64) (bool, error) {
-	if s.cfg.QuotaBytes == 0 {
-		return false, nil
+	own, used, err := s.store.QuotaAndUsage(ctx, doc.OwnerID)
+	if err != nil {
+		return false, err
 	}
-	used, err := s.store.Usage(ctx, doc.OwnerID)
-	return used+size > s.cfg.QuotaBytes, err
+	if quota := s.quotaOf(own); quota != 0 && used+size > quota {
+		return true, nil
+	}
+	return false, nil
 }
 
 func storageFull(w http.ResponseWriter) {
@@ -341,7 +406,27 @@ func (s *Server) deleteUpdate(w http.ResponseWriter, r *http.Request, user *stor
 // --- images ---
 
 func (s *Server) mediaPath(doc *store.Doc, id string) string {
-	return filepath.Join(s.cfg.DataDir, "media", strconv.FormatInt(doc.PK, 10), id)
+	return filepath.Join(mediaDir(s.cfg.DataDir, doc.PK), id)
+}
+
+func mediaDir(dataDir string, docPK int64) string {
+	return filepath.Join(dataDir, "media", strconv.FormatInt(docPK, 10))
+}
+
+// DeleteAccount deletes an account, its documents and their images. It refuses (store.ErrShared) while the account
+// owns a document shared with others: that would delete it for them too.
+func DeleteAccount(ctx context.Context, st *store.Store, dataDir string, userID int64) error {
+	docs, err := st.DeleteUser(ctx, userID)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, pk := range docs {
+		if err := os.RemoveAll(mediaDir(dataDir, pk)); err != nil {
+			errs = append(errs, fmt.Errorf("the account is deleted, but not all its images: %w", err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // queryMedia tells which of the ids in the body the document has.
@@ -461,9 +546,7 @@ func (s *Server) putMedia(w http.ResponseWriter, r *http.Request, user *store.Us
 	}
 	added, err := s.store.AddMedia(r.Context(), doc, id, size, s.cfg.QuotaBytes)
 	if err != nil {
-		if errors.Is(err, store.ErrQuota) {
-			_ = os.Remove(path)
-		}
+		s.dropUnlisted(r.Context(), doc, path)
 		s.failStore(w, err)
 		return
 	}
@@ -487,6 +570,17 @@ func (s *Server) storedAlready(w http.ResponseWriter, err error) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// dropUnlisted removes an image file the database does not list, so an upload that ran while its document was
+// deleted leaves nothing behind. One that another upload stored meanwhile stays, and so does one the database cannot
+// tell about.
+func (s *Server) dropUnlisted(ctx context.Context, doc *store.Doc, path string) {
+	if have, err := s.store.MediaIDs(ctx, doc); err != nil || have[filepath.Base(path)] {
+		return
+	}
+	_ = os.Remove(path)
+	_ = os.Remove(filepath.Dir(path))
+}
+
 // receive writes the request's body, of at most MaxUploadBytes, to a new file next to path; it answers itself when
 // that fails.
 func (s *Server) receive(w http.ResponseWriter, r *http.Request, path string) (string, int64, bool) {
@@ -501,12 +595,7 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request, path string) (s
 	}
 	if err != nil {
 		_ = os.Remove(file.Name())
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			fail(w, http.StatusRequestEntityTooLarge, "too large")
-		} else {
-			fail(w, http.StatusBadRequest, "the request could not be read")
-		}
+		failBody(w, err)
 		return "", 0, false
 	}
 	return file.Name(), size, true
@@ -597,19 +686,31 @@ func (s *Server) getMembers(w http.ResponseWriter, r *http.Request, user *store.
 		s.failStore(w, err)
 		return
 	}
+	invited := []store.Member{}
+	if doc.Role == "owner" {
+		if invited, err = s.store.Invited(r.Context(), doc); err != nil {
+			s.failStore(w, err)
+			return
+		}
+	}
 	type entry struct {
-		Name string `json:"name"`
-		Role string `json:"role"`
+		Name  string `json:"name"`
+		Role  string `json:"role"`
+		State string `json:"state"`
 	}
 	out := []entry{}
 	for _, m := range members {
-		out = append(out, entry{Name: m.Name, Role: m.Role})
+		out = append(out, entry{Name: m.Name, Role: m.Role, State: "member"})
+	}
+	for _, m := range invited {
+		out = append(out, entry{Name: m.Name, Role: m.Role, State: "invited"})
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
 // putMember shares the document with a user, or changes their role. The body carries the role and the document's
-// keys wrapped for that user.
+// keys wrapped for that user. Someone who is not a member yet is invited when the app asks with ?invite=1 or the
+// server requires invitations.
 func (s *Server) putMember(w http.ResponseWriter, r *http.Request, user *store.User) {
 	doc := s.doc(w, r, user, false)
 	if doc == nil {
@@ -631,9 +732,12 @@ func (s *Server) putMember(w http.ResponseWriter, r *http.Request, user *store.U
 		fail(w, http.StatusBadRequest, "the role must be read or write")
 		return
 	}
-	other, err := s.store.UserByName(r.Context(), r.PathValue("name"))
-	if err != nil || other.Disabled || other.ID == user.ID {
-		fail(w, http.StatusNotFound, "there is no such user")
+	other := s.shareable(w, r, user)
+	if other == nil {
+		return
+	}
+	if other.ID == user.ID {
+		fail(w, http.StatusBadRequest, "a deck cannot be shared with its owner")
 		return
 	}
 	keys := []store.DocKey{}
@@ -645,13 +749,38 @@ func (s *Server) putMember(w http.ResponseWriter, r *http.Request, user *store.U
 		}
 		keys = append(keys, store.DocKey{ID: k.ID, Wrapped: raw})
 	}
-	if err := s.store.Share(r.Context(), doc, other.ID, body.Role, keys); err != nil {
+	member, err := s.store.IsMember(r.Context(), doc, other.ID)
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	if !member {
+		if blocked, err := s.store.Blocks(r.Context(), other.ID, user); s.refused(w, blocked, err) {
+			return
+		}
+	}
+	invited, err := s.store.IsInvited(r.Context(), doc, other.ID)
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	if !member && (invited || r.URL.Query().Get("invite") == "1" || s.cfg.InvitationsRequired) {
+		s.invite(w, r, user, doc, other, body.Role, keys, invited)
+		return
+	}
+	added, err := s.store.Share(r.Context(), doc, other.ID, body.Role, keys)
+	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			fail(w, http.StatusConflict, "this user has a deck of their own with the same origin")
 			return
 		}
 		s.failStore(w, err)
 		return
+	}
+	if added {
+		s.log.Info("shared", "owner", user.Name, "doc", doc.ID, "with", other.Name, "role", body.Role)
+	} else {
+		s.log.Info("role changed", "owner", user.Name, "doc", doc.ID, "member", other.Name, "role", body.Role)
 	}
 	s.hub.tell([]int64{other.ID}, doc.ID)
 	w.WriteHeader(http.StatusNoContent)
@@ -663,19 +792,174 @@ func (s *Server) deleteMember(w http.ResponseWriter, r *http.Request, user *stor
 	if doc == nil {
 		return
 	}
-	other, err := s.store.UserByName(r.Context(), r.PathValue("name"))
+	if doc.Role != "owner" && store.CleanName(r.PathValue("name")) != user.Name {
+		fail(w, http.StatusForbidden, "only the owner can end sharing with others")
+		return
+	}
+	other, ok := s.lookUp(w, r, user)
+	if !ok {
+		return
+	}
+	if other == nil {
+		fail(w, http.StatusNotFound, "not found")
+		return
+	}
+	err := s.store.Unshare(r.Context(), doc, other.ID)
+	if errors.Is(err, store.ErrNotFound) && doc.Role == "owner" {
+		if err = s.store.Uninvite(r.Context(), doc.PK, other.ID); err == nil {
+			s.hub.invited(other.ID)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	}
 	if err != nil {
 		s.failStore(w, err)
 		return
 	}
-	if doc.Role != "owner" && other.ID != user.ID {
-		fail(w, http.StatusForbidden, "only the owner can end sharing with others")
+	s.log.Info("sharing ended", "doc", doc.ID, "owner", doc.Owner, "member", other.Name, "by", user.Name)
+	s.hub.tell([]int64{other.ID}, doc.ID)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) invite(w http.ResponseWriter, r *http.Request, user *store.User, doc *store.Doc, other *store.User, role string, keys []store.DocKey, again bool) {
+	limiterKey := strconv.FormatInt(user.ID, 10)
+	counted := s.invites != nil && !again
+	if counted {
+		if ok, wait := s.invites.allow(limiterKey); !ok {
+			setRetryAfter(w, wait)
+			fail(w, http.StatusTooManyRequests, "too many invitations; try again later")
+			return
+		}
+	}
+	invited, err := s.store.Invite(r.Context(), doc, other.ID, role, keys)
+	if counted && (err != nil || !invited) {
+		s.invites.giveBack(limiterKey, 1)
+	}
+	if errors.Is(err, store.ErrConflict) {
+		fail(w, http.StatusConflict, "this user has a deck of their own with the same origin")
 		return
 	}
-	if err := s.store.Unshare(r.Context(), doc, other.ID); err != nil {
+	if err != nil {
 		s.failStore(w, err)
 		return
 	}
-	s.hub.tell([]int64{other.ID}, doc.ID)
+	if !invited {
+		s.hub.tell([]int64{other.ID}, doc.ID)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	s.hub.invited(other.ID)
+	writeJSON(w, http.StatusAccepted, map[string]string{"state": "invited"})
+}
+
+// --- invitations and blocks ---
+
+func (s *Server) listInvitations(w http.ResponseWriter, r *http.Request, user *store.User) {
+	invitations, err := s.store.Invitations(r.Context(), user.ID)
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	type entry struct {
+		Doc       string `json:"doc"`
+		Owner     string `json:"owner"`
+		Role      string `json:"role"`
+		InvitedAt int64  `json:"invitedAt"`
+	}
+	out := []entry{}
+	for _, i := range invitations {
+		out = append(out, entry{Doc: i.DocID, Owner: i.Owner, Role: i.Role, InvitedAt: i.At})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// invitation finds the caller's invitation named in the path; it answers itself when there is none.
+func (s *Server) invitation(w http.ResponseWriter, r *http.Request, user *store.User) *store.Invitation {
+	if !docPattern.MatchString(r.PathValue("doc")) {
+		fail(w, http.StatusBadRequest, "not a document id")
+		return nil
+	}
+	i, err := s.store.Invitation(r.Context(), user.ID, r.PathValue("owner"), r.PathValue("doc"))
+	if err != nil {
+		s.failStore(w, err)
+		return nil
+	}
+	return i
+}
+
+func (s *Server) acceptInvitation(w http.ResponseWriter, r *http.Request, user *store.User) {
+	i := s.invitation(w, r, user)
+	if i == nil {
+		return
+	}
+	if err := s.store.Accept(r.Context(), i, user.ID); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			fail(w, http.StatusConflict, "you have a deck of your own with the same origin")
+			return
+		}
+		s.failStore(w, err)
+		return
+	}
+	if doc, err := s.store.Doc(r.Context(), user.ID, i.DocID); err == nil {
+		s.changed(r, doc)
+	}
+	s.hub.invited(user.ID)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) declineInvitation(w http.ResponseWriter, r *http.Request, user *store.User) {
+	i := s.invitation(w, r, user)
+	if i == nil {
+		return
+	}
+	if err := s.store.Uninvite(r.Context(), i.DocPK, user.ID); err != nil {
+		s.failStore(w, err)
+		return
+	}
+	s.hub.invited(user.ID)
+	s.hub.tell([]int64{i.OwnerID}, i.DocID)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) listBlocked(w http.ResponseWriter, r *http.Request, user *store.User) {
+	names, err := s.store.Blocked(r.Context(), user.ID)
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, names)
+}
+
+// block keeps a user from finding, inviting or sharing with the caller. A name without an account is blocked the
+// same way, for whoever takes it, so neither the answer nor the list tells which names have one.
+func (s *Server) block(w http.ResponseWriter, r *http.Request, user *store.User) {
+	name := store.CleanName(r.PathValue("name"))
+	if !ValidName(name) {
+		fail(w, http.StatusBadRequest, "not a user name")
+		return
+	}
+	if name == user.Name {
+		fail(w, http.StatusBadRequest, "you cannot block yourself")
+		return
+	}
+	dropped, err := s.store.Block(r.Context(), user.ID, name)
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	if len(dropped) > 0 {
+		s.hub.invited(user.ID)
+	}
+	for _, i := range dropped {
+		s.hub.tell([]int64{i.OwnerID}, i.DocID)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) unblock(w http.ResponseWriter, r *http.Request, user *store.User) {
+	if err := s.store.Unblock(r.Context(), user.ID, r.PathValue("name")); err != nil {
+		s.failStore(w, err)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }

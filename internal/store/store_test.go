@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 )
 
 func TestTheUniqueAddressMigrationKeepsOneAccountPerAddress(t *testing.T) {
@@ -42,12 +43,43 @@ func TestTheUniqueAddressMigrationKeepsOneAccountPerAddress(t *testing.T) {
 	}
 }
 
+func TestKeysFromBeforeVersionsStartAtOne(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	all := migrations
+	defer func() { migrations = all }()
+	migrations = all[:len(all)-2] // without the key version and the snapshot column
+	s, err := Open(ctx, "", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		`INSERT INTO users (name, email, password_hash, created_at, public_key) VALUES ('ada', '', '', 1, 'ada-public')`,
+		`INSERT INTO users (name, email, password_hash, created_at) VALUES ('bob', '', '', 2)`,
+	} {
+		if _, err := s.Exec(ctx, statement); err != nil {
+			t.Fatal(statement, err)
+		}
+	}
+	s.Close()
+	migrations = all
+	if s, err = Open(ctx, "", dir); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for name, want := range map[string]int64{"ada": 1, "bob": 0} {
+		if u, err := s.UserByName(ctx, name); err != nil || u.KeyVersion != want {
+			t.Errorf("%s: %+v %v, want the key version %d", name, u, err, want)
+		}
+	}
+}
+
 func TestTheSnapshotMigrationFindsTheSnapshots(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	all := migrations
 	defer func() { migrations = all }()
-	migrations = all[:len(all)-1]
+	migrations = all[:len(all)-1] // without the snapshot column
 	s, err := Open(ctx, "", dir)
 	if err != nil {
 		t.Fatal(err)
@@ -75,5 +107,39 @@ func TestTheSnapshotMigrationFindsTheSnapshots(t *testing.T) {
 		if err := s.DeleteUpdate(ctx, doc, seq); err != nil {
 			t.Errorf("update %d of %d: %v", seq, doc.PK, err)
 		}
+	}
+}
+
+func TestANewAddressEndsTheLinksToTheOldOne(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, "", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ada, err := s.CreateUser(ctx, "ada", "ada@example.org", "hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddMailToken(ctx, "reset", ada.ID, "reset", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddEmailChange(ctx, "change", ada.ID, "new@example.org", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.ConfirmEmailChange(ctx, "change"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.MailTokenUser(ctx, "reset", "reset"); err != ErrNotFound {
+		t.Fatalf("the old address's reset link: %v", err)
+	}
+	if err := s.AddEmailChange(ctx, "again", ada.ID, "other@example.org", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetDisabled(ctx, ada.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.ConfirmEmailChange(ctx, "again"); err != ErrNotFound {
+		t.Fatalf("a blocked account's address changed: %v", err)
 	}
 }
