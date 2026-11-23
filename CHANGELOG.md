@@ -3,6 +3,8 @@
 ## Unreleased
 
 - The quota is checked as an upload is stored, so parallel uploads cannot overshoot it.
+- A snapshot that carries `X-Seq`, the last update the app had read, is refused (409) when it would replace a later
+  update.
 
 ## 0.1.0 (2026-11-21)
 

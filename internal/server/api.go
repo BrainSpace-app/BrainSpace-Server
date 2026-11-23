@@ -267,11 +267,33 @@ func (s *Server) putSnapshot(w http.ResponseWriter, r *http.Request, user *store
 		fail(w, http.StatusBadRequest, "upto must be the number of an update the snapshot includes")
 		return
 	}
+	if !coversWhatWasRead(w, r, doc, upto) {
+		return
+	}
 	if err := s.store.Snapshot(r.Context(), doc, upto, data); err != nil {
 		s.failStore(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// coversWhatWasRead checks X-Seq, the last update the app had read as it built the snapshot: the snapshot must not
+// replace an update after it. It answers itself when it refuses. Apps from before X-Seq send none and are not checked.
+func coversWhatWasRead(w http.ResponseWriter, r *http.Request, doc *store.Doc, upto int64) bool {
+	header := r.Header.Get("X-Seq")
+	if header == "" {
+		return true
+	}
+	read, err := strconv.ParseInt(header, 10, 64)
+	if err != nil || read < 1 || read > doc.LastSeq {
+		fail(w, http.StatusBadRequest, "X-Seq must be the number of the last update the app had read")
+		return false
+	}
+	if read < upto {
+		fail(w, http.StatusConflict, "the snapshot would replace updates the app has not read")
+		return false
+	}
+	return true
 }
 
 // --- images ---

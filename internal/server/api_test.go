@@ -118,3 +118,37 @@ func TestParallelUploadsDoNotOvershootTheQuota(t *testing.T) {
 		})
 	}
 }
+
+func TestSnapshotsReplaceOnlyWhatTheAppRead(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			f.addUser("ada", "password of ada")
+			ada := f.signIn("ada", "password of ada")
+			for _, update := range []string{"one", "two", "three"} {
+				ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte(update))
+			}
+			snapshot := "/docs/" + deck + "/snapshot?upto=3"
+
+			ada.expect(409, "PUT", snapshot, []byte("one+two"), "X-Seq", "2")
+			if got := ada.updates(deck, 0); len(got) != 3 || got[3] != "three" {
+				t.Fatalf("after the refused snapshot: %v", got)
+			}
+			for _, invalid := range []string{"none", "0", "-1", "4"} {
+				ada.expect(400, "PUT", snapshot, []byte("x"), "X-Seq", invalid)
+			}
+
+			ada.expect(204, "PUT", "/docs/"+deck+"/snapshot?upto=2", []byte("one+two"), "X-Seq", "3")
+			if got := ada.updates(deck, 0); len(got) != 2 || got[2] != "one+two" || got[3] != "three" {
+				t.Fatalf("after the snapshot: %v", got)
+			}
+
+			// an app from before X-Seq is not checked
+			ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("four"))
+			ada.expect(204, "PUT", "/docs/"+deck+"/snapshot?upto=4", []byte("one+two+three+four"))
+			if got := ada.updates(deck, 0); len(got) != 1 || got[4] != "one+two+three+four" {
+				t.Fatalf("after the old app's snapshot: %v", got)
+			}
+		})
+	}
+}

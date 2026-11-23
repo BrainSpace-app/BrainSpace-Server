@@ -219,13 +219,20 @@ paths:
       - { $ref: "#/components/parameters/doc" }
     put:
       summary: Replace the updates up to a number by one that holds them all
-      description: Only the document's owner may, since it deletes what every member wrote.
+      description: |
+        Only the document's owner may, since it deletes what every member wrote. With `write-limits`, the app sends
+        `X-Seq`, the number of the last update it had read when it built the snapshot, and the server refuses a
+        snapshot that would replace an update after it. Without `X-Seq` (an app from before it) the snapshot is not
+        checked.
       parameters:
         - { name: upto, in: query, required: true, schema: { type: integer } }
+        - { name: X-Seq, in: header, required: false, schema: { type: integer, minimum: 1 }, description: The last update the app had read; at least `upto`. }
       requestBody: { content: { application/octet-stream: {} } }
       responses:
         "204": { description: Replaced; the snapshot has the number `upto`. }
+        "400": { description: "`upto` or `X-Seq` is not the number of an update the document has." }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { description: "`X-Seq` is lower than `upto`: the snapshot would replace updates the app has not read." }
   /api/v1/docs/{doc}/media/query:
     parameters:
       - { $ref: "#/components/parameters/doc" }
