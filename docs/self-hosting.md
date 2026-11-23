@@ -144,8 +144,10 @@ tries for that name from the same address wait, up to five minutes; the name sti
 
 ## The log
 
-The server logs sign-ins (with the way and the address), wrong passwords, new accounts, confirmed addresses,
-passwords set through a mail, and the start and end of sharing.
+The server logs sign-ins (with the way and the address), wrong passwords and the tries it refuses after them,
+refused sign-ins through a provider, new accounts (registered or made through a provider), confirmed addresses,
+passwords set through a mail, and the start, role changes and end of sharing. What `brainspace-sync` changes from the
+command line is not in the server's log.
 
 ## Backup
 

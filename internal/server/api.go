@@ -543,7 +543,8 @@ func (s *Server) putMember(w http.ResponseWriter, r *http.Request, user *store.U
 		}
 		keys = append(keys, store.DocKey{ID: k.ID, Wrapped: raw})
 	}
-	if err := s.store.Share(r.Context(), doc, other.ID, body.Role, keys); err != nil {
+	added, err := s.store.Share(r.Context(), doc, other.ID, body.Role, keys)
+	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			fail(w, http.StatusConflict, "this user has a deck of their own with the same origin")
 			return
@@ -551,7 +552,11 @@ func (s *Server) putMember(w http.ResponseWriter, r *http.Request, user *store.U
 		s.failStore(w, err)
 		return
 	}
-	s.log.Info("shared", "owner", user.Name, "doc", doc.ID, "with", other.Name, "role", body.Role)
+	if added {
+		s.log.Info("shared", "owner", user.Name, "doc", doc.ID, "with", other.Name, "role", body.Role)
+	} else {
+		s.log.Info("role changed", "owner", user.Name, "doc", doc.ID, "member", other.Name, "role", body.Role)
+	}
 	s.hub.tell([]int64{other.ID}, doc.ID)
 	w.WriteHeader(http.StatusNoContent)
 }
