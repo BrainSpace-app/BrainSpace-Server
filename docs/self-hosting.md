@@ -32,7 +32,11 @@ docker compose -f docker-compose.yml -f docker-compose.postgres.yml up -d
 
 Accounts and documents then go to Postgres (volume `db`); images stay in `data`. The server waits for Postgres to be
 ready. Use the same two `-f` options for every later `docker compose` command. SQLite is enough for a household, a
-study group or a school; Postgres is for those who run it anyway or want several server instances.
+study group or a school; Postgres is for those who run it anyway.
+
+Run one instance of the server, with either database. It keeps a few things in memory that several instances
+behind a load balancer would not share: who is told about changes (`/api/v1/events`), the rate limits, the count
+of wrong passwords and the pause between mails to one address.
 
 ## HTTPS
 
@@ -48,6 +52,14 @@ sync.example.org {
 ```
 
 (`flush_interval -1` passes the server's change notifications on at once; with nginx use `proxy_buffering off`.)
+A client that opens the notifications with a ticket has it in the address, so it can appear in the proxy's access
+log; a ticket works once and for a minute only. Tickets and notifications live in the server's memory: run one
+server process per database.
+
+A web page served from another address than the server (a web app of your own, a web view) may call `/token` and the
+API only when its origin is in `CORS_ORIGINS` in `.env`, for example `CORS_ORIGINS=https://app.example.org`. List
+exact origins; `*` is refused. The origins of registered clients' `redirect_uris` (below) need no entry, and
+neither does the desktop app, which sends its requests from its own process.
 Behind a proxy, set `TRUSTED_PROXY` in `.env` to its address (for example `TRUSTED_PROXY=172.16.0.0/12` for a proxy
 in another container, or `127.0.0.1` on the same host without Docker), so the server limits sign-ins per client and
 not for all of them at once. Without it, the server ignores `X-Forwarded-For`. Or
@@ -172,24 +184,59 @@ Not tested with each provider; from their documentation. Register a confidential
 - **Google**: `issuer: https://accounts.google.com`. Google refuses to sign in inside an app window: "Sign in with
   the browser" in the app works. Anyone has a Google account, so with `create_users: true` set `allowed_domains`.
 
+### Other clients
+
+The BrainSpace apps sign in as the client `brainspace`, which may send the window back only to a port on the same
+computer or to the mobile app (`brainspace:`). Another app, such as a web app, needs an entry in `config.yaml`:
+
+```yaml
+clients:
+  - id: web
+    redirect_uris: [https://sync.example.org/app/callback]
+```
+
+It may then sign in with `client_id: web` and be sent back to one of its `redirect_uris`, exactly. Codes and refresh
+tokens belong to the client they were issued to: another client cannot use them. Clients have no secret, so they
+sign in with PKCE like the apps. A redirect is `https://`, or `http://` to `localhost` or `127.0.0.1`; its host is a
+name or an IPv4 address. A web page on the origin of one of the `redirect_uris` may call `/token` and the API
+from the browser (CORS); the sign-in pages stay closed to other origins. Removing a client from `config.yaml` signs
+it out everywhere at the next start, so every instance on one database needs the same `clients`, also during an
+update.
+
 ### Mail: confirming addresses and forgotten passwords
 
 Set the `SMTP_…` values in `.env` (see [`.env.example`](../.env.example)) and the server can send mail. Then:
 
 - The sign-in page has "Forgot your password?": the server sends a link to the account's address that sets a new
   password. The link works once, for an hour; setting the password signs the account out on all devices. An account
-  made through a provider has no password and gets no link: it signs in through the provider.
+  that has no password (it signs in only through a provider) gets no link, and a new address ends the links sent
+  to the old one.
 - Someone who creates an account themselves (with `registration: true`) gets a link to confirm their address and can
   sign in after opening it. An address you give with `user add` or `user email` needs no confirming.
+- An account that was never confirmed does not hold its address: someone else who creates an account with it
+  replaces it, and whoever opens the newest link the address gets owns the account (the mail names it). Once its link
+  no longer works (48 hours, longer when a new link was asked for), such an account is deleted the next time someone
+  registers, and its name is free again. Only accounts that hold nothing yet and never signed in are deleted or
+  replaced.
 - The pages say the same whether or not an address has an account, and send at most one mail a minute to an address.
 
 Without SMTP the server sends nothing: you set forgotten passwords with `user passwd`, and addresses are taken as
-given. With open registration, set up mail.
+given, unconfirmed. With open registration, set up mail: without it anyone can create an account with someone else's
+address, and the server says so in its log when it starts. An address that is confirmed later (by `user add`,
+`user email`, or an OpenID Connect provider that has checked it) is taken from an account that has it unconfirmed.
 
 The app shows the server's sign-in page in a window of its own. Some providers (Google, for one) refuse to work
 inside an app window: "Sign in with the browser" in the app does the same in the system's browser.
 
 ## Accounts
+
+Everyone can manage their own account at `<PUBLIC_URL>/account` in a browser, signed in with the same sign-in page
+as the apps: change the user name, the email address (with the current password, confirmed by a link to the new
+address, with a notice to the old one) and the password (which signs out the other devices and cancels links sent
+by mail), and sign out, at the provider too where it supports that. The page keeps its own session in a cookie for 12 hours and checks a CSRF token on every form. To sign out at a
+provider, register `<PUBLIC_URL>/account/signed-out` there as a redirect address after sign-out.
+
+For administrators, on the command line:
 
 ```sh
 docker compose exec server brainspace-sync user list
@@ -198,6 +245,8 @@ docker compose exec server brainspace-sync user email <name> <email>   # the add
 docker compose exec server brainspace-sync user passwd <name>
 docker compose exec server brainspace-sync user disable <name>    # blocks the account and signs it out everywhere
 docker compose exec server brainspace-sync user enable <name>
+docker compose exec server brainspace-sync user signout <name>    # signs the account out on every device, e.g. after a lost phone
+docker compose exec server brainspace-sync user delete <name>     # asks for the name again, then deletes the account and its decks; refused while it shares decks
 docker compose exec server brainspace-sync user admin <name> [off]   # make the account an administrator, or a user again
 docker compose exec server brainspace-sync user quota <name> <MB>    # this account's quota, 0 for no limit
 docker compose exec server brainspace-sync user quota <name> default # back to QUOTA_MB
@@ -222,7 +271,45 @@ period for a lost answer) signs that device out, since someone else may have a c
 
 `RATE_LIMIT` (default 30, 0 for none) is how many requests one address may send per minute to the sign-in routes
 (`/authorize`, `/login`, `/register`, `/forgot`, `/reset`, `/token`). After five wrong passwords for a name, further
-tries for that name from the same address wait, up to five minutes; the name still signs in from anywhere else.
+tries for that name from the same address wait, up to five minutes; the name still signs in from anywhere else. The
+same number limits how often a signed-in account may name other users per minute (looking up a user to share with,
+adding or removing a member; naming yourself does not count). This slows down guessing which names have an account,
+but the limit is per account: with open registration, more accounts give more lookups.
+
+Requests have 10 minutes to send their body, and longer when `MAX_UPLOAD_MB` is raised above 64 (10 minutes per
+64 MB), so an upload of that size gets through a slow connection; a body that takes longer gets `408`. Idle
+connections close after 2 minutes.
+
+## Lost devices
+
+`user signout <name>` signs an account out on every device without blocking it, and an app can do the same for its
+own account (`POST /api/v1/logout/all`). An event stream the lost device holds open closes within a minute.
+
+## Deleting an account
+
+An account that owns a deck shared with others is not deleted (`user delete` refuses): its decks would be deleted
+for the others too. The owner ends the sharing first.
+
+## The log
+
+The server logs sign-ins (with the way and the address), wrong passwords and the tries it refuses after them,
+refused sign-ins through a provider, new accounts (registered or made through a provider), confirmed addresses,
+passwords set through a mail, and the start, role changes and end of sharing. What `brainspace-sync` changes from the
+command line is not in the server's log.
+
+## Sharing
+
+The owner of a deck shares it with another user by their user name. That user must have connected an app and set a
+sync password first, since the app needs their public key; then they are a member at once and see the deck in their
+app. There is no invitation to accept yet, and nothing to block a person who shares with you
+([#11](https://github.com/BrainSpace-app/BrainSpace-Server/issues/11)); a member can always leave a deck. Anyone with
+an account on the server, made by the administrator, through open registration or through a provider, can put a deck
+on anyone whose user name they know; open registration and provider accounts only widen who that is.
+
+Presence (who else has a shared deck open, encrypted like everything else) is passed on to the other members and
+never stored. Each member may send up to 120 a minute per deck and 600 requests a minute over all decks, refused ones
+included; these limits are
+fixed and do not depend on `RATE_LIMIT`.
 
 ## Backup
 

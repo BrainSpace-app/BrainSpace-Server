@@ -60,15 +60,22 @@ components:
     Forbidden:
       description: The caller may not do this, e.g. write to a document shared for reading.
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    TooSlow:
+      description: The body did not arrive in time (see the self-hosting guide); sending it again may work.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    TooManyLookups:
+      description: "The account named too many other users within a minute (RATE_LIMIT per account); Retry-After tells when to try again."
+      headers: { Retry-After: { schema: { type: integer } } }
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
 paths:
   /authorize:
     get:
       summary: The sign-in page
       security: []
       parameters:
-        - { name: client_id, in: query, required: true, schema: { const: brainspace } }
+        - { name: client_id, in: query, required: true, description: "`brainspace` for the BrainSpace apps, or a client registered in the server's config.yaml (`clients`).", schema: { type: string } }
         - { name: response_type, in: query, required: true, schema: { const: code } }
-        - { name: redirect_uri, in: query, required: true, description: "An address on the user's computer (http://127.0.0.1:<port>/…, http://localhost:<port>/…) or brainspace://…", schema: { type: string } }
+        - { name: redirect_uri, in: query, required: true, description: "For `brainspace`: an address on the user's computer (http://127.0.0.1:<port>/…, http://localhost:<port>/…) or brainspace://…. For a registered client: one of its redirect_uris, exactly.", schema: { type: string } }
         - { name: state, in: query, required: true, schema: { type: string } }
         - { name: code_challenge, in: query, required: true, description: "BASE64URL(SHA-256(code_verifier))", schema: { type: string } }
         - { name: code_challenge_method, in: query, required: true, schema: { const: S256 } }
@@ -87,7 +94,7 @@ paths:
               type: object
               required: [grant_type, client_id]
               properties:
-                client_id: { const: brainspace }
+                client_id: { type: string, description: "The client the code or the refresh token was issued to; another client's is refused; a code is used up by that try, a refresh token stays as it is." }
                 grant_type: { enum: [authorization_code, refresh_token] }
                 code: { type: string }
                 code_verifier: { type: string }
@@ -97,6 +104,7 @@ paths:
         "200": { description: Tokens, content: { application/json: { schema: { $ref: "#/components/schemas/Tokens" } } } }
         "400": { description: "`invalid_grant`: the code or refresh token is wrong, used or too old. `invalid_client`: the client_id is not the app's." }
         "429": { description: Too many requests from this address; `Retry-After` says when to try again. }
+        "500": { description: "The server could not store the tokens, e.g. a database error. A refresh token is not used up and the sign-in stays: try again later. A code is used up: sign in again." }
   /api/v1/info:
     get:
       summary: What the server is and how one signs in
@@ -119,11 +127,19 @@ paths:
                       it does not know. `share`: documents with several members, their keys and roles (`/keys`,
                       `/members`). `events`: `/api/v1/events` tells about new updates as they come. `snapshot-owner`:
                       only a document's owner writes its snapshot. `oidc-pkce`: sign-in through OpenID Connect
-                      providers uses PKCE. `login-hint`: `/authorize` takes `login_hint`. `oidc-available`: each provider
-                      in `auth.oidc` has `available`; without the feature, treat every provider as available.
+                      providers uses PKCE. `logout-all`: `/api/v1/logout/all` signs the account out everywhere.
+                      `clients`: clients registered in the server's configuration sign in with their own `client_id`
+                      and may call `/token` and the API from their redirect addresses' origins (CORS).
+                      `events-ticket`: `/api/v1/events` also opens with a ticket from `/api/v1/events/ticket`, for
+                      clients that cannot send the Authorization header.
+                      `presence`: `/api/v1/docs/{doc}/presence` passes a member's presence on to the other members'
+                      event streams.
+                      `account`: `/api/v1/account/name` and `/api/v1/account/email`, and the account page at `/account`.
+                      `login-hint`: `/authorize` takes `login_hint`. `oidc-available`: each provider in `auth.oidc` has
+                      `available`; without the feature, treat every provider as available.
                       `identities`: `/api/v1/account/identities`, `/api/v1/account/password` and its `/link`. `roles`:
                       `/api/v1/me` has `role`, and `quotaBytes` is the account's own quota.
-                    examples: [[share, events, snapshot-owner, oidc-pkce, login-hint, oidc-available, identities, roles]]
+                    examples: [[share, events, snapshot-owner, oidc-pkce, logout-all, clients, events-ticket, presence, account, login-hint, oidc-available, identities, roles]]
                   maxUploadBytes: { type: integer }
                   auth:
                     type: object
@@ -147,10 +163,36 @@ paths:
                   email: { type: string }
                   role: { type: string, enum: [user, admin], description: With the feature `roles`. }
                   usedBytes: { type: integer }
-                  quotaBytes: { type: integer, description: "What the account's own documents may hold, 0 for no limit." }
+                  quotaBytes: { type: integer, description: "What the account's own documents may hold, 0 for no limit; with the feature `roles` the account's own quota, else the server's." }
+  /api/v1/account/name:
+    put:
+      summary: Change the account's user name (feature `account`)
+      description: Others share decks with the user name; decks shared already stay shared.
+      requestBody: { content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string } } } } } }
+      responses:
+        "204": { description: Changed }
+        "400": { description: "Not a valid user name, or another account has it." }
+  /api/v1/account/email:
+    put:
+      summary: Change the account's email address (feature `account`)
+      description: |
+        An account with a password sends it as `current`: the address can set a new password, so a token alone does
+        not change it. With mail, a link goes to the new address and changes it once opened (for a day), and the old
+        address gets a notice; the answer is the same whether or not another account has the address. The current
+        address cancels a change under way, and changing the password cancels it too. Without mail, the address is
+        set at once, unconfirmed. Counts toward RATE_LIMIT like the sign-in routes.
+      requestBody: { content: { application/json: { schema: { type: object, required: [email], properties: { email: { type: string }, current: { type: string } } } } } }
+      responses:
+        "200": { description: "Done or under way", content: { application/json: { schema: { type: object, properties: { confirming: { type: boolean, description: "true: a link went to the new address." } } } } } }
+        "400": { description: "Not an email address, the current password is wrong, or (without mail) another account has the address." }
   /api/v1/logout:
     post:
       summary: End this sign-in; its tokens stop working
+      responses:
+        "204": { description: Done }
+  /api/v1/logout/all:
+    post:
+      summary: "End every sign-in of the account, this one too, e.g. after a device was lost (feature `logout-all`)"
       responses:
         "204": { description: Done }
   /api/v1/account/identities:
@@ -255,13 +297,52 @@ paths:
         - { name: name, in: path, required: true, schema: { type: string } }
       responses:
         "200": { description: The key, content: { application/json: { schema: { type: object, properties: { name: { type: string }, publicKey: { type: string } } } } } }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409": { description: The user has an account but has not set up sync in an app yet, so there is no key. }
+        "404": { description: "There is no such user, the account is blocked, or it has not set up sync in an app yet, so there is no key. The three are not told apart.", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "429": { $ref: "#/components/responses/TooManyLookups" }
   /api/v1/events:
     get:
       summary: Be told when a document changes (server-sent events)
+      description: |
+        Opens with the access token in the Authorization header, or, with the feature `events-ticket`, with a ticket
+        from `/api/v1/events/ticket` in the query and no header, as `EventSource` does. A client that can stream a
+        response body (`fetch` with `response.body.getReader()`) needs no ticket: it sends the header and reads the
+        stream itself. A ticket counts for the sign-in it was issued to, not for the access token: it works while that
+        sign-in lasts, also when the access token expires in between. The stream ends within a minute after its
+        sign-in ends (signing out, a blocked account); a page of another origin needs it in the server's
+        `CORS_ORIGINS`.
+      security:
+        - bearer: []
+        - {}
+      parameters:
+        - { name: ticket, in: query, required: false, schema: { type: string }, description: "A ticket from `/api/v1/events/ticket`, used instead of the Authorization header. It works once." }
       responses:
-        "200": { description: "A stream: `event: doc` with the document's id as data whenever a document of the user got an update, a member or a key.", content: { text/event-stream: {} } }
+        "200":
+          description: |
+            A stream of events; an app ignores kinds it does not know.
+            `event: doc` with the document's id as data whenever a document of the user got an update, a member or a key.
+            `event: presence` (feature `presence`) when another member sent presence for a document of the user; the
+            data is JSON on one line, `{"doc":"<id>","from":"<user name>","data":"<the bytes, base64>"}`. Presence
+            that would fill more than half of a slow stream's buffer is dropped.
+          content: { text/event-stream: {} }
+        "401": { description: No valid access token, or a ticket that is unknown, used, expired or of a sign-in that ended. }
+  /api/v1/events/ticket:
+    post:
+      summary: A ticket to open the event stream without the Authorization header (feature `events-ticket`)
+      description: |
+        The ticket works once and for 60 seconds. Get a new one for each connection, also when `EventSource`
+        reconnects after the stream broke: a reconnect with the old ticket gets 401, so close the `EventSource` on an
+        error and open a new one with a new ticket. A sign-in may have five open tickets at a time.
+      responses:
+        "200":
+          description: The ticket
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ticket: { type: string }
+                  expiresIn: { type: integer, description: Seconds until the ticket expires. }
+        "429": { description: "The sign-in has five open tickets; `Retry-After` says the seconds until one expires." }
   /api/v1/docs:
     get:
       summary: The user's documents, their own and those shared with them
@@ -297,6 +378,7 @@ paths:
       responses:
         "200": { description: The update's number, content: { application/json: { schema: { type: object, properties: { seq: { type: integer } } } } } }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "408": { $ref: "#/components/responses/TooSlow" }
         "413": { description: Larger than the server allows for one upload. }
         "507": { description: The storage of the document's owner is full. }
   /api/v1/docs/{doc}/snapshot:
@@ -311,6 +393,28 @@ paths:
       responses:
         "204": { description: Replaced; the snapshot has the number `upto`. }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "408": { $ref: "#/components/responses/TooSlow" }
+  /api/v1/docs/{doc}/presence:
+    parameters:
+      - { $ref: "#/components/parameters/doc" }
+    post:
+      summary: Tell the document's other members' apps about the caller, e.g. where they are (feature `presence`)
+      description: |
+        The body is up to 4 KiB of bytes, encrypted by the app; the server does not store them. It passes them on as
+        `event: presence` to the event streams of the document's other members, not to the caller's own devices. Any
+        member may send presence, readers too, up to 120 a minute per document and 600 a minute over all
+        documents. A request that is refused for its body does not count against the limit per document; every request,
+        refused ones too, counts against the 600.
+      requestBody: { content: { application/octet-stream: {} } }
+      responses:
+        "204": { description: Passed on to the streams that are open now. }
+        "400": { description: Not a document id, or the body is empty or could not be read. }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "408": { $ref: "#/components/responses/TooSlow" }
+        "413": { description: Larger than 4 KiB. }
+        "429":
+          description: Too many from this member for this document, or from this user over all documents; `Retry-After` tells the seconds to wait.
+          headers: { Retry-After: { schema: { type: integer } } }
   /api/v1/docs/{doc}/media/query:
     parameters:
       - { $ref: "#/components/parameters/doc" }
@@ -330,10 +434,18 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
     put:
       summary: Store an image; storing one that is there changes nothing
+      description: |
+        The server treats the id as opaque. The BrainSpace app uses a keyed MAC of the image's hash, made with one of
+        the document's keys, so it may look an image up under several ids, one per key. The server cannot check an id
+        against the bytes: it stores ciphertext. Any member who may write can store other bytes under an id, and a
+        later upload of the real image under that id changes nothing. The app checks the hash after decrypting; on a
+        mismatch it does not keep the image and goes on waiting for it, so such an image stays missing.
       requestBody: { content: { application/octet-stream: {} } }
       responses:
         "204": { description: Stored }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "408": { $ref: "#/components/responses/TooSlow" }
+        "507": { description: The storage of the document's owner is full. }
   /api/v1/docs/{doc}/keys:
     parameters:
       - { $ref: "#/components/parameters/doc" }
@@ -365,6 +477,7 @@ paths:
       - { name: name, in: path, required: true, schema: { type: string } }
     put:
       summary: Share the document with a user, or change their role (owner only)
+      description: The user is a member at once; there is no invitation to accept yet. A member can leave with DELETE.
       requestBody:
         content:
           application/json:
@@ -376,9 +489,13 @@ paths:
       responses:
         "204": { description: Shared }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: "The document, or a user to share with (as for the user's key).", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "409": { description: The user has a document of the same id already, e.g. their own copy of the deck. }
+        "429": { $ref: "#/components/responses/TooManyLookups" }
     delete:
       summary: End sharing with a user; a member can leave by naming themselves
       responses:
         "204": { description: Ended }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: "The document, no such user, or the user is not a member.", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "429": { $ref: "#/components/responses/TooManyLookups" }
