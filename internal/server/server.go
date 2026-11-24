@@ -32,7 +32,7 @@ const APIVersion = 1
 
 // Features names the optional abilities of this server, which /api/v1/info lists. An app uses one only when the
 // server lists it; openapi.yaml says what each one means.
-var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients", "events-ticket", "presence", "account", "sessions", "collab", "write-limits", "login-hint", "oidc-available", "identities", "roles"}
+var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients", "events-ticket", "presence", "account", "sessions", "collab", "write-limits", "login-hint", "oidc-available", "identities", "roles", "registration-mode"}
 
 // Server serves the sign-in pages and the API.
 type Server struct {
@@ -145,7 +145,7 @@ func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Log
 	}
 	if cfg.Mail.Enabled() {
 		s.mail = smtpMailer{cfg: cfg.Mail}
-	} else if cfg.Auth.Local.Registration {
+	} else if cfg.Auth.Local.Registration.Form() {
 		log.Warn("registration is open but the server cannot send mail: anyone can create an account with any email address, unconfirmed; set SMTP_HOST")
 	}
 	if err := s.setupOIDC(ctx); err != nil {

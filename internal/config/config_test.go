@@ -33,7 +33,7 @@ func TestDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !c.Auth.Local.Enabled || c.Auth.Local.Registration || len(c.Auth.OIDC.Providers) != 0 || c.Listen != ":8080" || c.DatabaseURL != "" || c.QuotaBytes != 2048<<20 || c.RateLimit != 30 || c.SessionLifetime != 365*24*time.Hour || len(c.TrustedProxies) != 0 ||
+	if !c.Auth.Local.Enabled || c.Auth.Local.Registration != RegistrationClosed || len(c.Auth.OIDC.Providers) != 0 || c.Listen != ":8080" || c.DatabaseURL != "" || c.QuotaBytes != 2048<<20 || c.RateLimit != 30 || c.SessionLifetime != 365*24*time.Hour || len(c.TrustedProxies) != 0 ||
 		c.MemberWritesPerMinute != 120 || c.MemberBytesPerDay != 512<<20 {
 		t.Fatalf("defaults: %+v", c)
 	}
@@ -215,5 +215,32 @@ func TestCORSOrigins(t *testing.T) {
 	}
 	if strings.Join(c.CORSOrigins, " ") != "https://app.example.org capacitor://localhost" {
 		t.Fatalf("origins: %v", c.CORSOrigins)
+	}
+}
+
+func TestRegistrationModes(t *testing.T) {
+	for value, want := range map[string]Registration{"false": RegistrationClosed, "true": RegistrationOpen, "invite": RegistrationInvite,
+		"approval": RegistrationApproval, "closed": RegistrationClosed, "open": RegistrationOpen} {
+		c, err := load(t, "auth:\n  local: { enabled: true, registration: "+value+" }\n", nil)
+		if err != nil {
+			t.Fatalf("registration: %s: %v", value, err)
+		}
+		if c.Auth.Local.Registration != want {
+			t.Errorf("registration: %s is %q, want %q", value, c.Auth.Local.Registration, want)
+		}
+	}
+	if _, err := load(t, "auth:\n  local: { enabled: true, registration: everyone }\n", nil); err == nil || !strings.Contains(err.Error(), "invite or approval") {
+		t.Fatalf("an unknown mode: %v", err)
+	}
+	c, err := load(t, "auth:\n  local: { enabled: true }\n", nil)
+	if err != nil || c.Auth.Local.Registration != RegistrationClosed {
+		t.Fatalf("no mode: %q %v", c.Auth.Local.Registration, err)
+	}
+	c, err = load(t, "auth:\n  local: { enabled: false, registration: invite }\n  oidc:\n    enabled: true\n    providers: [{ id: one, issuer: https://one.example, client_id: a }]\n", nil)
+	if err != nil || c.Auth.Local.Registration != RegistrationClosed {
+		t.Fatalf("a mode without password sign-in: %q %v", c.Auth.Local.Registration, err)
+	}
+	if !RegistrationApproval.Form() || RegistrationInvite.Form() || !RegistrationInvite.InviteLinks() || RegistrationClosed.InviteLinks() || Registration("").InviteLinks() {
+		t.Fatal("what the modes allow")
 	}
 }

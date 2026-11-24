@@ -430,7 +430,7 @@ func TestSwitchingSignInWaysOff(t *testing.T) {
 		t.Fatalf("registering while switched off: %d", res.StatusCode)
 	}
 
-	f = start(t, "", func(c *config.Config) { c.Auth.Local.Registration = true })
+	f = start(t, "", func(c *config.Config) { c.Auth.Local.Registration = config.RegistrationOpen })
 	window, page, verifier := f.authorize()
 	if !strings.Contains(page, "Create an account") || strings.Contains(page, "Forgot your password") {
 		t.Fatal("no link to create an account")
@@ -922,7 +922,7 @@ func get(t *testing.T, window *http.Client, address string) (int, string) {
 func TestEmailAccounts(t *testing.T) {
 	for name, database := range databases(t) {
 		t.Run(name, func(t *testing.T) {
-			f := start(t, database, func(c *config.Config) { c.Auth.Local.Registration = true })
+			f := start(t, database, func(c *config.Config) { c.Auth.Local.Registration = config.RegistrationOpen })
 			box := f.withMail()
 			base := f.server.URL
 
@@ -1034,7 +1034,7 @@ func TestEmailAccounts(t *testing.T) {
 
 func TestWithoutMail(t *testing.T) {
 	// a server that cannot send mail: no reset, and a new account is signed in at once
-	f := start(t, "", func(c *config.Config) { c.Auth.Local.Registration = true })
+	f := start(t, "", func(c *config.Config) { c.Auth.Local.Registration = config.RegistrationOpen })
 	window, page, verifier := f.authorize()
 	if strings.Contains(page, "Forgot your password") {
 		t.Fatal("a reset link without mail")

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/BrainSpace-app/BrainSpace-Server/internal/config"
 	"github.com/BrainSpace-app/BrainSpace-Server/internal/store"
 )
 
@@ -55,7 +56,7 @@ var _ = must(pages.Parse(`
 <dl class="settings">
 <dt>Public URL</dt><dd>{{.Admin.PublicURL}}</dd>
 <dt>Password sign-in</dt><dd>{{if .Admin.Local}}on{{else}}off{{end}}</dd>
-<dt>Registration</dt><dd>{{if .Admin.Registration}}open{{else}}closed{{end}}</dd>
+<dt>Registration</dt><dd>{{.Admin.Registration}}</dd>
 <dt>Mail</dt><dd>{{if .Admin.Mail}}on ({{.Admin.MailHost}}){{else}}off{{end}}</dd>
 {{range .Admin.Providers}}<dt>Provider {{.Name}}</dt><dd>{{if .Available}}reachable{{else}}not reached{{end}}</dd>{{end}}
 <dt>Max upload</dt><dd>{{.Admin.MaxUpload}}</dd>
@@ -100,8 +101,8 @@ type adminPage struct {
 	Self                                                                                int64
 	SelfEmail                                                                           string
 	PublicURL                                                                           string
-	Local, Registration, Mail                                                           bool
-	MailHost                                                                            string
+	Local, Mail                                                                         bool
+	Registration, MailHost                                                              string
 	Providers                                                                           []adminProvider
 	MaxUpload, DefaultQuota, RateLimit, Session, MemberWrites, MemberBytes, Invitations string
 }
@@ -161,7 +162,7 @@ func (s *Server) showAdmin(w http.ResponseWriter, r *http.Request, status int, u
 	}
 	data := pageData{Title: "Administration", Wide: true, IsAdmin: true, Error: problem, Info: adminNotices[done],
 		Admin: &adminPage{CSRF: csrfToken(cookie), Self: user.ID, SelfEmail: user.Email, PublicURL: s.cfg.PublicURL,
-			Local: s.cfg.Auth.Local.Enabled, Registration: s.cfg.Auth.Local.Registration, Mail: s.cfg.Mail.Enabled(), MailHost: s.cfg.Mail.Host}}
+			Local: s.cfg.Auth.Local.Enabled, Registration: registrationText(s.cfg.Auth.Local.Registration), Mail: s.cfg.Mail.Enabled(), MailHost: s.cfg.Mail.Host}}
 	for _, p := range s.cfg.Auth.OIDC.Providers {
 		data.Admin.Providers = append(data.Admin.Providers, adminProvider{Name: p.Name, Available: s.oidc[p.ID].available()})
 	}
@@ -337,6 +338,18 @@ func (s *Server) adminMail(w http.ResponseWriter, r *http.Request) {
 		s.log.Info("test mail sent from the administration page", "to", to, "by", user.Name)
 		http.Redirect(w, r, "/admin?done=mail", http.StatusSeeOther)
 	}
+}
+
+func registrationText(mode config.Registration) string {
+	switch mode {
+	case config.RegistrationOpen:
+		return "open"
+	case config.RegistrationInvite:
+		return "with an invite link"
+	case config.RegistrationApproval:
+		return "open, approved by an administrator"
+	}
+	return "closed"
 }
 
 // humanBytes writes a byte count as people read it, e.g. "512 MB" or "1.5 KB".

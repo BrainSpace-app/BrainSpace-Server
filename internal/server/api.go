@@ -45,10 +45,11 @@ func (s *Server) info(w http.ResponseWriter, _ *http.Request) {
 		"api":      APIVersion,
 		"features": Features,
 		"auth": map[string]any{
-			"local":         s.cfg.Auth.Local.Enabled,
-			"registration":  s.cfg.Auth.Local.Registration,
-			"passwordReset": s.cfg.Auth.Local.Enabled && s.mail != nil,
-			"oidc":          providers,
+			"local":            s.cfg.Auth.Local.Enabled,
+			"registration":     s.cfg.Auth.Local.Registration.Form(),
+			"registrationMode": s.cfg.Auth.Local.Registration.String(),
+			"passwordReset":    s.cfg.Auth.Local.Enabled && s.mail != nil,
+			"oidc":             providers,
 		},
 		"maxUploadBytes": s.cfg.MaxUploadBytes,
 	})

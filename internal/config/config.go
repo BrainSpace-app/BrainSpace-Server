@@ -68,14 +68,67 @@ type Claim struct {
 type Auth struct {
 	Local struct {
 		Enabled bool `yaml:"enabled"`
-		// Registration lets anyone who reaches the server make an account. Without it an administrator adds
+		// Registration is who may make an account with a password themselves. Closed, an administrator adds
 		// users with `brainspace-sync user add`.
-		Registration bool `yaml:"registration"`
+		Registration Registration `yaml:"registration"`
 	} `yaml:"local"`
 	OIDC struct {
 		Enabled   bool           `yaml:"enabled"`
 		Providers []OIDCProvider `yaml:"providers"`
 	} `yaml:"oidc"`
+}
+
+// Registration is who may make an account with a password on the sign-in pages.
+type Registration string
+
+const (
+	// RegistrationClosed: nobody; an administrator adds accounts.
+	RegistrationClosed Registration = "closed"
+	// RegistrationOpen: anyone who reaches the server.
+	RegistrationOpen Registration = "open"
+	// RegistrationInvite: only someone with an invite link from an administrator.
+	RegistrationInvite Registration = "invite"
+	// RegistrationApproval: anyone, but the account signs in only once an administrator approves it; an invite
+	// link needs no approval.
+	RegistrationApproval Registration = "approval"
+)
+
+// UnmarshalYAML reads true and false as before, or the name of a mode.
+func (r *Registration) UnmarshalYAML(node *yaml.Node) error {
+	var open bool
+	if err := node.Decode(&open); err == nil {
+		*r = RegistrationClosed
+		if open {
+			*r = RegistrationOpen
+		}
+		return nil
+	}
+	var mode string
+	if err := node.Decode(&mode); err != nil {
+		return err
+	}
+	switch value := Registration(mode); value {
+	case RegistrationClosed, RegistrationOpen, RegistrationInvite, RegistrationApproval:
+		*r = value
+		return nil
+	}
+	return fmt.Errorf("auth.local.registration must be false, true, invite or approval, not %q", mode)
+}
+
+// String is the mode's name; an unset mode is closed.
+func (r Registration) String() string {
+	if r == "" {
+		return string(RegistrationClosed)
+	}
+	return string(r)
+}
+
+// Form tells whether the sign-in page offers to create an account without an invite link.
+func (r Registration) Form() bool { return r == RegistrationOpen || r == RegistrationApproval }
+
+// InviteLinks tells whether an administrator's invite links make accounts.
+func (r Registration) InviteLinks() bool {
+	return r == RegistrationOpen || r == RegistrationInvite || r == RegistrationApproval
 }
 
 // Client is an app other than BrainSpace's own that signs in to the server, such as a web app: it may send
@@ -366,8 +419,8 @@ func (c *Config) validate() error {
 	if !c.Auth.Local.Enabled && len(c.Auth.OIDC.Providers) == 0 {
 		return errors.New("nobody could sign in: enable auth.local or auth.oidc with at least one provider")
 	}
-	if !c.Auth.Local.Enabled {
-		c.Auth.Local.Registration = false
+	if !c.Auth.Local.Enabled || c.Auth.Local.Registration == "" {
+		c.Auth.Local.Registration = RegistrationClosed
 	}
 	return nil
 }

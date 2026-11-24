@@ -333,7 +333,7 @@ func (s *Server) page(w http.ResponseWriter, status int, name string, data pageD
 		data.Host = u.Host
 	}
 	data.Local = s.cfg.Auth.Local.Enabled
-	data.Registration = s.cfg.Auth.Local.Registration
+	data.Registration = s.cfg.Auth.Local.Registration.Form()
 	data.Reset = s.cfg.Auth.Local.Enabled && s.mail != nil
 	data.Providers = s.cfg.Auth.OIDC.Providers
 	data.Look = look
@@ -622,7 +622,7 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) registerPage(w http.ResponseWriter, r *http.Request) {
 	request, err := s.pending(r)
-	if !s.cfg.Auth.Local.Registration || err != nil || request.LinkUserID != 0 {
+	if !s.cfg.Auth.Local.Registration.Form() || err != nil || request.LinkUserID != 0 {
 		s.expired(w)
 		return
 	}
@@ -678,7 +678,7 @@ func (s *Server) sendVerification(ctx context.Context, user *store.User) {
 }
 
 func (s *Server) register(w http.ResponseWriter, r *http.Request) {
-	if !s.cfg.Auth.Local.Registration {
+	if !s.cfg.Auth.Local.Registration.Form() {
 		s.message(w, http.StatusForbidden, "Not possible", "Creating accounts is switched off on this server.")
 		return
 	}
