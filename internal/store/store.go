@@ -350,6 +350,8 @@ CREATE TABLE invite_links (
 -- an account made while registration needs approval and not approved yet. It is disabled too, so whatever checks
 -- that keeps it out.
 ALTER TABLE users ADD COLUMN pending INTEGER NOT NULL DEFAULT 0;
+-- an account made with an invite link, which used the link up: it is kept while its address is unconfirmed
+ALTER TABLE users ADD COLUMN invited INTEGER NOT NULL DEFAULT 0;
 `}
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -518,12 +520,15 @@ func (s *Store) Register(ctx context.Context, r Registration) (*User, error) {
 				return err
 			}
 		}
-		pending := 0
+		pending, invited := 0, 0
 		if r.Pending {
 			pending = 1
 		}
-		return s.row(ctx, tx, `INSERT INTO users (name, email, password_hash, quota_bytes, pending, disabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
-			CleanName(r.Name), CleanName(r.Email), r.PasswordHash, quota, pending, pending, now()).Scan(&id)
+		if r.InviteLink != "" {
+			invited = 1
+		}
+		return s.row(ctx, tx, `INSERT INTO users (name, email, password_hash, quota_bytes, pending, disabled, invited, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+			CleanName(r.Name), CleanName(r.Email), r.PasswordHash, quota, pending, pending, invited, now()).Scan(&id)
 	})
 	if err != nil {
 		return nil, userConflict(err)
@@ -607,8 +612,9 @@ func (s *Store) releaseEmail(ctx context.Context, db queryer, email string) erro
 }
 
 // unused is an account made with a password whose address was never confirmed and that holds nothing yet: no keys,
-// no documents, no identity, no sign-in. Accounts made while the server had no mail signed in at once, so they stay.
-const unused = `email <> '' AND email_verified = 0 AND password_hash <> '' AND public_key = '' AND keys = ''
+// no documents, no identity, no sign-in. Accounts made while the server had no mail signed in at once, so they stay,
+// and so do accounts made with an invite link, which cannot be used again.
+const unused = `email <> '' AND email_verified = 0 AND password_hash <> '' AND public_key = '' AND keys = '' AND invited = 0
   AND NOT EXISTS (SELECT 1 FROM doc_members m WHERE m.user_id = users.id)
   AND NOT EXISTS (SELECT 1 FROM identities i WHERE i.user_id = users.id)
   AND NOT EXISTS (SELECT 1 FROM tokens t WHERE t.user_id = users.id)`
@@ -782,8 +788,8 @@ func (s *Store) SetPassword(ctx context.Context, id int64, hash string) error {
 	})
 }
 
-// SetDisabled blocks or unblocks an account; blocking also signs it out everywhere. Either way the account no longer
-// waits for approval: unblocking approves it.
+// SetDisabled blocks or unblocks an account; blocking also signs it out everywhere. Unblocking an account that waits
+// for approval approves it.
 func (s *Store) SetDisabled(ctx context.Context, id int64, disabled bool) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		v := 0
@@ -793,7 +799,7 @@ func (s *Store) SetDisabled(ctx context.Context, id int64, disabled bool) error 
 				return err
 			}
 		}
-		_, err := s.exec(ctx, tx, `UPDATE users SET disabled = ?, pending = 0 WHERE id = ?`, v, id)
+		_, err := s.exec(ctx, tx, `UPDATE users SET disabled = ?, pending = pending * ? WHERE id = ?`, v, v, id)
 		return err
 	})
 }

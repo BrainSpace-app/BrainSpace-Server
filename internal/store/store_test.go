@@ -186,6 +186,13 @@ func TestAnInviteLinkMakesOneAccount(t *testing.T) {
 	if _, err := s.Register(ctx, Registration{Name: "bob", PasswordHash: "hash", InviteLink: "link"}); !errors.Is(err, ErrInviteLinkUsed) {
 		t.Fatalf("a link used twice: %v", err)
 	}
+	// the invited account is kept while its address waits for confirming: the link is gone
+	if n, err := s.DeleteUnconfirmed(ctx, time.Now().Add(time.Hour)); err != nil || n != 0 {
+		t.Fatalf("deleting unconfirmed accounts: %d %v", n, err)
+	}
+	if _, err := s.Register(ctx, Registration{Name: "other", Email: "ada@example.org", PasswordHash: "hash", ReplaceUnconfirmed: true}); !errors.Is(err, ErrEmailTaken) {
+		t.Fatalf("an account replacing the invited one: %v", err)
+	}
 	if links, _ := s.InviteLinks(ctx); len(links) != 0 {
 		t.Fatalf("a used link is listed: %+v", links)
 	}
@@ -224,7 +231,7 @@ func TestAPendingAccountWaitsForApproval(t *testing.T) {
 	if err := s.Approve(ctx, ada.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("approving twice: %v", err)
 	}
-	// unblocking a pending account approves it, and blocking it makes it a blocked account
+	// unblocking a pending account approves it, and blocking it leaves it waiting
 	bob, _ := s.Register(ctx, Registration{Name: "bob", PasswordHash: "hash", Pending: true})
 	if err := s.SetDisabled(ctx, bob.ID, false); err != nil {
 		t.Fatal(err)
@@ -236,7 +243,7 @@ func TestAPendingAccountWaitsForApproval(t *testing.T) {
 	if err := s.SetDisabled(ctx, carol.ID, true); err != nil {
 		t.Fatal(err)
 	}
-	if u, _ := s.User(ctx, carol.ID); u.Pending || !u.Disabled {
+	if u, _ := s.User(ctx, carol.ID); !u.Pending || !u.Disabled {
 		t.Fatalf("the blocked account: %+v", u)
 	}
 }
