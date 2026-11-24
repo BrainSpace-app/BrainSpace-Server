@@ -256,8 +256,28 @@ docker compose exec server brainspace-sync user quota <name> <MB>    # this acco
 docker compose exec server brainspace-sync user quota <name> default # back to QUOTA_MB
 ```
 
-An account is a user or an administrator. The role is stored and shown in `user list` and `/api/v1/me`; it does
-not give any rights yet. Administration on the web, which will use it, is planned.
+An account is a user or an administrator. The role is stored and shown in `user list` and `/api/v1/me`; it opens the
+administration page on the web (below), and the command line above keeps working.
+
+## The administration page
+
+An administrator signs in at `<PUBLIC_URL>/account` as usual and opens `<PUBLIC_URL>/admin` (the account page links
+there). A window without a session is sent to sign in first, and an account that is not an administrator gets 403.
+The pages need no JavaScript; every form carries a CSRF token of the browser session.
+
+The user list shows each account's name, email address, role, quota, storage used and whether it is blocked, and can:
+
+- block or unblock an account, like `user disable` and `user enable`: blocking signs the account out on every device
+  at once;
+- set its quota in megabytes (`0` for no limit, `default` for the server's `QUOTA_MB`), like `user quota`;
+- mail the account a link to set a new password, the same link "Forgot your password?" sends, only to an address the
+  account has confirmed, so the link cannot go to someone else;
+- send a test mail through the configured mailer, to the address in the form or the administrator's own.
+
+Below the list, the page shows the server's settings read-only: the public URL, whether password sign-in and
+registration are on, mail, the OpenID Connect providers and whether they can be reached, and the limits
+(`MAX_UPLOAD_MB`, `QUOTA_MB`, `RATE_LIMIT`, `SESSION_MAX_DAYS`, the member write limits, `INVITATIONS` and
+`INVITE_LIMIT`). Those still come from `.env` or `config.yaml` and a restart.
 
 The account's password is not the sync password. A new account password, set by you or through the link in a mail,
 lets the user sign in again; it does not open their data. If a user loses both their sync password and their recovery key, what the server holds for them
