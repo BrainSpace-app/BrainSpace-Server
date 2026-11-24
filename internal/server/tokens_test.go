@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"sync"
@@ -224,6 +225,37 @@ func TestSigningOutEverywhereEndsRefreshesAndCodes(t *testing.T) {
 			}
 			if _, err := f.store.TakeAuthCode(ctx, "code"); !errors.Is(err, store.ErrNotFound) {
 				t.Fatalf("a code after signing out: %v", err)
+			}
+		})
+	}
+}
+
+func TestARefreshDuringAPasswordChangeEndsToo(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			f := start(t, database, nil)
+			f.addUser("ada", "correct horse battery")
+			user, _ := f.store.UserByName(ctx, "ada")
+			hash := user.PasswordHash
+			for round := range 30 {
+				laptop := f.signIn("ada", "correct horse battery")
+				phone := f.signIn("ada", "correct horse battery")
+				_, current, _ := f.store.TokenUser(ctx, hashToken(laptop.access), "access")
+				fresh := store.NewToken{Hash: hashToken(fmt.Sprint("fresh ", round)), Kind: "refresh", TTL: time.Hour}
+				var wg sync.WaitGroup
+				wg.Go(func() {
+					_, _ = f.store.UseRefreshToken(ctx, "brainspace", hashToken(phone.refresh), refreshGrace, time.Now().Add(time.Hour), fresh)
+				})
+				wg.Go(func() {
+					if err := f.store.ChangePassword(ctx, user.ID, hash, current); err != nil {
+						t.Error(err)
+					}
+				})
+				wg.Wait()
+				if _, err := f.store.UseRefreshToken(ctx, "brainspace", fresh.Hash, refreshGrace, time.Now().Add(time.Hour)); !errors.Is(err, store.ErrNotFound) {
+					t.Fatalf("round %d: a refresh token issued during the password change works: %v", round, err)
+				}
 			}
 		})
 	}
