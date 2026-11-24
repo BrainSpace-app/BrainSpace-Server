@@ -61,6 +61,10 @@ var _ = must(pages.Parse(`
 <p class="muted small">This account signs in through a provider and has no password here.</p>
 {{end}}
 
+<h2>Your data</h2>
+<p class="small"><a href="/account/export">Download everything the server holds for your account</a> — still encrypted, as one zip archive.</p>
+<p class="small"><a href="/account/delete">Delete your account</a> — asks for the account password, and deletes your decks also for those you share them with.</p>
+
 <form method="post" action="/account/logout" class="row">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <button name="at" value="">Sign out</button>
