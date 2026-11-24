@@ -3,12 +3,10 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strings"
 	"testing"
 
 	"github.com/BrainSpace-app/BrainSpace-Server/internal/config"
-	"github.com/BrainSpace-app/BrainSpace-Server/internal/store"
 )
 
 // ownerOf returns the document's owner id and the roles of its members, as the store sees them.
@@ -44,9 +42,6 @@ func TestTransferOwnership(t *testing.T) {
 			ada.expect(204, "PUT", "/docs/"+deck+"/members/bob", shareBody("write", keyID))
 			adaUser, _ := p.f.store.UserByName(ctx, "ada")
 			bobUser, _ := p.f.store.UserByName(ctx, "bob")
-			if err := DeleteAccount(ctx, p.f.store, p.f.cfg.DataDir, adaUser.ID); !errors.Is(err, store.ErrShared) {
-				t.Fatalf("before the transfer ada's account is deletable: %v", err)
-			}
 
 			if got := string(ada.expect(202, "POST", "/docs/"+deck+"/owner", []byte(`{"name":"bob"}`))); !strings.Contains(got, `"state":"invited"`) {
 				t.Fatalf("an invitation: %s", got)
@@ -79,8 +74,12 @@ func TestTransferOwnership(t *testing.T) {
 
 			// the old owner is a member with write now and can no longer offer the deck
 			ada.expect(403, "POST", "/docs/"+deck+"/owner", []byte(`{"name":"carol"}`))
-			if err := DeleteAccount(ctx, p.f.store, p.f.cfg.DataDir, adaUser.ID); err != nil {
-				t.Fatalf("after the transfer ada's account is not deletable: %v", err)
+			// deleting the old owner's account no longer takes the deck from the new owner
+			if _, err := DeleteAccount(ctx, p.f.store, p.f.cfg.DataDir, adaUser.ID); err != nil {
+				t.Fatal(err)
+			}
+			if got := bob.updates(deck, 0); got[1] != "one" {
+				t.Fatalf("the new owner's deck after the old owner's account is deleted: %v", got)
 			}
 		})
 	}

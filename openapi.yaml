@@ -228,6 +228,10 @@ paths:
                       account pages at `/account` (profile), `/account/devices` (sign-ins, end one), `/account/methods`
                       (sign-in methods), `/account/storage` (used and quota, per deck) and `/account/decks` (shared decks,
                       leave or end sharing).
+                      `account-data`: `GET /api/v1/account/export` downloads everything the server holds for the
+                      account as a zip archive (still encrypted), and `DELETE /api/v1/account` deletes the account
+                      after its password, with its decks also for those they are shared with; the account page at
+                      `/account` has the same download and deletion.
                       `sessions`: `/api/v1/sessions` lists and ends sign-ins, and `/token` takes `device_name`.
                       `collab`: invitations (`?invite=1` on `PUT /members/{name}`,
                       `/api/v1/invitations`), blocking other users (`/api/v1/users/me/blocked`), `state` in the member
@@ -247,7 +251,7 @@ paths:
                       with the redirect `<PUBLIC_URL>/app/callback` (POST `/app/callback` completes it), its refresh
                       token is kept in an HttpOnly, Secure, SameSite=Strict cookie scoped to `/token`, and its event
                       stream opens with an `events-ticket` ticket.
-                    examples: [[share, events, snapshot-owner, oidc-pkce, logout-all, clients, events-ticket, presence, account, sessions, collab, write-limits, login-hint, oidc-available, identities, roles, transfer-ownership, backchannel-logout, web]]
+                    examples: [[share, events, snapshot-owner, oidc-pkce, logout-all, clients, events-ticket, presence, account, sessions, collab, write-limits, login-hint, oidc-available, identities, roles, transfer-ownership, backchannel-logout, account-data, web]]
                   maxUploadBytes: { type: integer }
                   auth:
                     type: object
@@ -315,6 +319,36 @@ paths:
                       properties:
                         id: { type: string }
                         bytes: { type: integer }
+  /api/v1/account/export:
+    get:
+      summary: Download everything the server holds for the account (feature `account-data`)
+      description: |
+        A zip archive, still end-to-end encrypted: `account.json` names the account, its linked provider identities
+        and its sign-ins, and every document the account has (its own and those shared with it) has a folder of its
+        own with its updates, the keys wrapped for the account and its images exactly as the server stores them,
+        plus a `doc.json` that says what each file is. The account page at `/account` serves the same download at
+        `/account/export` to a browser session.
+      responses:
+        "200":
+          description: The archive
+          content: { application/zip: {} }
+  /api/v1/account:
+    delete:
+      summary: Delete the account (feature `account-data`)
+      description: |
+        The account's password in the body; wrong ones are counted and waited on like wrong sign-in passwords
+        (429 with `Retry-After`). An account without a password (one that signs in through a provider only) is
+        refused until one is set. Done (204): the account and the decks it owns, with their updates and images, are
+        gone, also for the members of its shared decks, whose apps get `event: doc` for each of them (and invitees
+        `event: invitations`), and every sign-in of the account ends. To keep a deck for the others, hand it over first
+        (`POST /api/v1/docs/{doc}/owner`). The account page at `/account` has the same deletion at
+        `/account/delete`, which names the shared decks first.
+      requestBody: { content: { application/json: { schema: { type: object, required: [password], properties: { password: { type: string } } } } } }
+      responses:
+        "204": { description: Deleted; the tokens stop working }
+        "400": { description: The body is not JSON }
+        "403": { description: "The password is wrong, or the account has none." }
+        "429": { description: Too many wrong passwords; Retry-After tells when to try again. }
   /api/v1/logout:
     post:
       summary: End this sign-in; its tokens stop working

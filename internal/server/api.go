@@ -441,17 +441,47 @@ func mediaDir(dataDir string, docPK int64) string {
 	return filepath.Join(dataDir, "media", strconv.FormatInt(docPK, 10))
 }
 
-// DeleteAccount deletes an account, its documents and their images. It refuses (store.ErrShared) while the account
-// owns a document shared with others: that would delete it for them too.
-func DeleteAccount(ctx context.Context, st *store.Store, dataDir string, userID int64) error {
+// DeleteAccount deletes an account, its documents and their images, also for the others the documents are shared
+// with, and returns the documents. An image folder that cannot be removed stays noted in the database
+// (store.MediaCleanups) for RemoveLeftImages to try again; the error tells which.
+func DeleteAccount(ctx context.Context, st *store.Store, dataDir string, userID int64) ([]store.DeletedDoc, error) {
 	docs, err := st.DeleteUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	pks := make([]int64, len(docs))
+	for i, d := range docs {
+		pks[i] = d.PK
+	}
+	return docs, removeImageFolders(ctx, st, dataDir, pks)
+}
+
+// RemoveLeftImages tries again to remove the image folders of deleted documents that are still on the disk.
+func RemoveLeftImages(ctx context.Context, st *store.Store, dataDir string) error {
+	left, err := st.MediaCleanups(ctx)
 	if err != nil {
 		return err
 	}
+	pks := make([]int64, len(left))
+	for i, c := range left {
+		pks[i] = c.DocPK
+	}
+	return removeImageFolders(ctx, st, dataDir, pks)
+}
+
+func removeImageFolders(ctx context.Context, st *store.Store, dataDir string, pks []int64) error {
 	var errs []error
-	for _, pk := range docs {
-		if err := os.RemoveAll(mediaDir(dataDir, pk)); err != nil {
-			errs = append(errs, fmt.Errorf("the account is deleted, but not all its images: %w", err))
+	for _, pk := range pks {
+		dir := mediaDir(dataDir, pk)
+		if err := os.RemoveAll(dir); err != nil {
+			errs = append(errs, fmt.Errorf("the images of a deleted document are left in %s: %w", dir, err))
+			if err := st.MediaCleanupFailed(ctx, pk, err.Error()); err != nil {
+				errs = append(errs, err)
+			}
+			continue
+		}
+		if err := st.MediaCleaned(ctx, pk); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)

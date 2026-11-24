@@ -1,0 +1,338 @@
+package server
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"time"
+
+	"github.com/BrainSpace-app/BrainSpace-Server/internal/store"
+)
+
+// Downloading and deleting the account's data, on the account page and as JSON for the apps. Everything in a
+// download is still encrypted: the server stores bytes and cannot read them.
+
+var _ = must(pages.Parse(`
+{{define "accountDelete"}}{{template "head" .}}
+<h1>Delete your account</h1>
+<p class="muted small host">{{.Name}} on {{.Host}}</p>
+{{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{end}}
+{{if .HasPassword}}
+<p>This deletes the account, every deck it owns with all their updates and images, and ends every sign-in of it, in
+the apps and here. The account is deleted as soon as the password is right; wrong passwords are counted as at
+sign-in, with a wait after too many.</p>
+{{if .Shared}}<div class="notice error" role="alert"><p>These decks of yours are shared with others and are deleted for
+them too:</p><ul>{{range .Shared}}<li>{{.}}</li>{{end}}</ul><p>To keep one for them, hand it over to a member with
+write first.</p></div>{{end}}
+<form method="post" action="/account/delete" class="form-grid">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <label>Password of {{.Name}}<input name="password" type="password" autocomplete="current-password" required autofocus></label>
+  <button class="danger">Delete the account</button>
+</form>
+{{else}}
+<p class="notice info" role="status">This account signs in through a provider and has no password here. Set one first,
+in an app or on the account page, to delete the account.</p>
+{{end}}
+<p class="muted small">The account password is not the sync password that encrypts the decks.</p>
+{{template "foot" .}}{{end}}
+`))
+
+// The download is a zip archive: account.json names the account and its sign-ins and linked providers, and every
+// document has a folder of its own with its updates, wrapped keys and images exactly as the server stores them,
+// plus a doc.json that says what each file is. The ids in the paths match their patterns, so they are safe as file
+// names.
+
+type exportAccount struct {
+	Name       string           `json:"name"`
+	Email      string           `json:"email"`
+	Keys       string           `json:"keys"`
+	ExportedAt time.Time        `json:"exportedAt"`
+	Identities []exportIdentity `json:"identities"`
+	Sessions   []exportSession  `json:"sessions"`
+}
+
+type exportDoc struct {
+	ID      string         `json:"id"`
+	Owner   string         `json:"owner"`
+	Role    string         `json:"role"`
+	Seq     int64          `json:"seq"`
+	Bytes   int64          `json:"bytes"`
+	Updates []exportUpdate `json:"updates"`
+	Keys    []exportKey    `json:"keys"`
+	Media   []exportMedia  `json:"media"`
+}
+
+type exportUpdate struct {
+	Seq  int64  `json:"seq"`
+	File string `json:"file"`
+}
+
+type exportKey struct {
+	ID   string `json:"id"`
+	File string `json:"file"`
+}
+
+type exportMedia struct {
+	ID   string `json:"id"`
+	File string `json:"file"`
+}
+
+type exportIdentity struct {
+	Issuer  string `json:"issuer"`
+	Subject string `json:"subject"`
+}
+
+type exportSession struct {
+	ID         string     `json:"id"`
+	Name       string     `json:"name"`
+	CreatedAt  *time.Time `json:"createdAt"`
+	LastUsedAt *time.Time `json:"lastUsedAt"`
+	EndsAt     time.Time  `json:"endsAt"`
+}
+
+// exportArchive builds the account's download: everything the server holds for it, still encrypted, as a zip. The
+// sign-ins are named by their API ids, not by the sessions themselves, which are secrets.
+func (s *Server) exportArchive(user *store.User, data *store.AccountData) ([]byte, error) {
+	known := func(t time.Time) *time.Time {
+		if t.IsZero() {
+			return nil
+		}
+		return &t
+	}
+	account := exportAccount{Name: data.Name, Email: data.Email, Keys: data.Keys, ExportedAt: time.Now().UTC(),
+		Identities: []exportIdentity{}, Sessions: []exportSession{}}
+	for _, i := range data.Identities {
+		account.Identities = append(account.Identities, exportIdentity{Issuer: i.Issuer, Subject: i.Subject})
+	}
+	for _, x := range data.Sessions {
+		account.Sessions = append(account.Sessions, exportSession{ID: sessionID(x.ID), Name: x.Name,
+			CreatedAt: known(x.CreatedAt), LastUsedAt: known(x.LastUsedAt), EndsAt: x.EndsAt})
+	}
+
+	buf := &bytes.Buffer{}
+	archive := zip.NewWriter(buf)
+	writeJSON := func(name string, value any) error {
+		entry, err := archive.Create(name)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(entry).Encode(value)
+	}
+	writeBytes := func(name string, raw []byte) error {
+		entry, err := archive.Create(name)
+		if err != nil {
+			return err
+		}
+		_, err = entry.Write(raw)
+		return err
+	}
+	for _, doc := range data.Docs {
+		dir := "docs/" + doc.ID + "/"
+		manifest := exportDoc{ID: doc.ID, Owner: doc.Owner, Role: doc.Role, Seq: doc.LastSeq, Bytes: doc.Bytes,
+			Updates: []exportUpdate{}, Keys: []exportKey{}, Media: []exportMedia{}}
+		for _, u := range doc.Updates {
+			file := "updates/" + strconv.FormatInt(u.Seq, 10)
+			if err := writeBytes(dir+file, u.Data); err != nil {
+				return nil, err
+			}
+			manifest.Updates = append(manifest.Updates, exportUpdate{Seq: u.Seq, File: file})
+		}
+		for _, k := range doc.Keys {
+			file := "keys/" + k.ID
+			if err := writeBytes(dir+file, k.Wrapped); err != nil {
+				return nil, err
+			}
+			manifest.Keys = append(manifest.Keys, exportKey{ID: k.ID, File: file})
+		}
+		for _, id := range doc.Media {
+			raw, err := os.ReadFile(filepath.Join(mediaDir(s.cfg.DataDir, doc.PK), id))
+			if errors.Is(err, os.ErrNotExist) {
+				continue // an image row whose file is gone is left out
+			}
+			if err != nil {
+				return nil, err
+			}
+			file := "media/" + id
+			if err := writeBytes(dir+file, raw); err != nil {
+				return nil, err
+			}
+			manifest.Media = append(manifest.Media, exportMedia{ID: id, File: file})
+		}
+		if err := writeJSON(dir+"doc.json", manifest); err != nil {
+			return nil, err
+		}
+	}
+	if err := writeJSON("account.json", account); err != nil {
+		return nil, err
+	}
+	if err := archive.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// accountExport answers with everything the server holds for the account, still encrypted, as a zip file to
+// download.
+func (s *Server) accountExport(w http.ResponseWriter, r *http.Request, user *store.User) {
+	data, err := s.store.Export(r.Context(), user.ID)
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	archive, err := s.exportArchive(user, data)
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", `attachment; filename="brainspace-`+user.Name+`-`+time.Now().UTC().Format("20060102")+`.zip"`)
+	w.Header().Set("Content-Length", strconv.Itoa(len(archive)))
+	_, _ = w.Write(archive)
+}
+
+// accountExportPage is the download on the account page; without a browser session it sends the window to sign in.
+func (s *Server) accountExportPage(w http.ResponseWriter, r *http.Request) {
+	user, _, ok := s.accountUser(r)
+	if !ok {
+		http.Redirect(w, r, "/account", http.StatusSeeOther)
+		return
+	}
+	s.accountExport(w, r, user)
+}
+
+// accountDeletePage shows the form that deletes the account, with the shared decks it deletes for others too.
+func (s *Server) accountDeletePage(w http.ResponseWriter, r *http.Request) {
+	user, cookie, ok := s.accountUser(r)
+	if !ok {
+		http.Redirect(w, r, "/account", http.StatusSeeOther)
+		return
+	}
+	s.deletePage(w, r, http.StatusOK, user, cookie, "")
+}
+
+func (s *Server) deletePage(w http.ResponseWriter, r *http.Request, status int, user *store.User, cookie, problem string) {
+	shared, err := s.store.SharedDocs(r.Context(), user.ID)
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	s.page(w, status, "accountDelete", pageData{Title: "Delete your account", Name: user.Name, Error: problem,
+		CSRF: csrfToken(cookie), HasPassword: user.PasswordHash != "", Shared: shared})
+}
+
+// accountDelete deletes the account once its password is right, and ends the browser session with it: the account's
+// row takes its tokens with it.
+func (s *Server) accountDelete(w http.ResponseWriter, r *http.Request) {
+	user, cookie := s.accountForm(w, r)
+	if user == nil {
+		return
+	}
+	again := func(status int, problem string) { s.deletePage(w, r, status, user, cookie, problem) }
+	wait, problem := s.checkDeletePassword(r, user, r.PostFormValue("password"))
+	switch {
+	case wait > 0:
+		again(http.StatusTooManyRequests, problem)
+	case problem != "":
+		again(http.StatusForbidden, problem)
+	default:
+		if err := s.deleteTheAccount(r.Context(), user); err != nil {
+			s.failStore(w, err)
+			return
+		}
+		s.log.Info("account deleted on the account page", "user", user.Name, "address", s.clientIP(r))
+		http.SetCookie(w, &http.Cookie{Name: accountCookie, Path: "/", MaxAge: -1})
+		http.Redirect(w, r, "/account/signed-out", http.StatusSeeOther)
+	}
+}
+
+// apiDeleteAccount deletes the account through the API, after the account's password in the body.
+func (s *Server) apiDeleteAccount(w http.ResponseWriter, r *http.Request, user *store.User) {
+	var body struct {
+		Password string `json:"password"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	wait, problem := s.checkDeletePassword(r, user, body.Password)
+	switch {
+	case wait > 0:
+		setRetryAfter(w, wait)
+		fail(w, http.StatusTooManyRequests, "too many wrong passwords")
+	case problem != "":
+		fail(w, http.StatusForbidden, problem)
+	default:
+		if err := s.deleteTheAccount(r.Context(), user); err != nil {
+			s.failStore(w, err)
+			return
+		}
+		s.log.Info("account deleted through the API", "user", user.Name, "address", s.clientIP(r))
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// checkDeletePassword checks the account's password for a deletion, as the sign-in checks it: wrong ones are counted
+// per user name and address. It returns how long to wait before another try, and what is wrong, empty when the
+// password is right.
+func (s *Server) checkDeletePassword(r *http.Request, user *store.User, password string) (time.Duration, string) {
+	if user.PasswordHash == "" {
+		return 0, "This account has no password. Set one first, in an app or on the account page, to delete the account."
+	}
+	client := s.clientIP(r)
+	if wait := s.failures.wait(user.Name, client); wait > 0 {
+		return wait, "Too many wrong passwords. Try again in " + strconv.Itoa(int(wait.Seconds())+1) + " seconds."
+	}
+	if !CheckPassword(user.PasswordHash, password) {
+		s.failures.add(user.Name, client)
+		s.log.Warn("account deletion with a wrong password", "user", user.Name, "address", client)
+		return 0, "The password is wrong."
+	}
+	s.failures.clear(user.Name, client)
+	return 0, ""
+}
+
+// deleteTheAccount deletes the account with its documents and their images, also for the members of its shared
+// decks, and tells their apps; the account's sign-ins end with its row (ON DELETE CASCADE). Images left on disk do
+// not fail it, since the account is gone by then: they stay noted in the database and are removed later.
+func (s *Server) deleteTheAccount(ctx context.Context, user *store.User) error {
+	docs, err := DeleteAccount(ctx, s.store, s.cfg.DataDir, user.ID)
+	if docs == nil && err != nil {
+		return err
+	}
+	for _, d := range docs {
+		if len(d.Members) > 0 {
+			s.log.Info("shared deck deleted with its owner's account", "doc", d.ID, "owner", user.Name, "members", len(d.Members))
+		}
+		s.hub.tell(d.Members, d.ID)
+		for _, id := range d.Invited {
+			s.hub.invited(id)
+		}
+	}
+	if err != nil {
+		s.log.Error("images of a deleted account are left on the disk; they are noted in media_cleanup and removed later",
+			"user", user.Name, "err", err)
+	}
+	return nil
+}
+
+// RemoveLeftImages tries to remove the image folders of deleted documents left on the disk now and then every
+// hour, until ctx ends. What is still left is logged as an error each time.
+func (s *Server) RemoveLeftImages(ctx context.Context) {
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		if err := RemoveLeftImages(ctx, s.store, s.cfg.DataDir); err != nil && ctx.Err() == nil {
+			s.log.Error("images of deleted documents are left on the disk; trying again in an hour", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
