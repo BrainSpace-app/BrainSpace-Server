@@ -336,6 +336,11 @@ UPDATE users SET key_version = 1 WHERE public_key <> '';
 ALTER TABLE doc_updates ADD COLUMN snapshot INTEGER NOT NULL DEFAULT 0;
 -- before updates could be deleted one by one, a first update after a gap could only be a snapshot
 UPDATE doc_updates SET snapshot = 1 WHERE seq > 1 AND seq = (SELECT MIN(u.seq) FROM doc_updates u WHERE u.doc_pk = doc_updates.doc_pk);
+`, `
+-- the session id the provider gave a sign-in through it, so its back-channel logout can end that sign-in
+ALTER TABLE auth_requests ADD COLUMN sid TEXT NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN sid TEXT NOT NULL DEFAULT '';
+CREATE INDEX sessions_sid ON sessions (sid) WHERE sid <> '';
 `}
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -966,6 +971,8 @@ type AuthRequest struct {
 	LinkProven bool
 	// ForAccount tells that the sign-in is for the account page in the browser, not for an app.
 	ForAccount bool
+	// SID is the session id the provider gave this sign-in through it, empty for a password or one from before it.
+	SID string
 }
 
 // What a link request does.
@@ -987,13 +994,13 @@ func (s *Store) CreateAuthRequest(ctx context.Context, r AuthRequest, ttl time.D
 	return err
 }
 
-const authColumns = `id, client_id, redirect_uri, challenge, state, provider, nonce, provider_verifier, login_hint, COALESCE(user_id, 0), for_account, link_user_id, link_purpose, link_provider, link_proven`
+const authColumns = `id, client_id, redirect_uri, challenge, state, provider, nonce, provider_verifier, login_hint, COALESCE(user_id, 0), for_account, link_user_id, link_purpose, link_provider, link_proven, sid`
 
 func scanAuth(row *sql.Row) (*AuthRequest, error) {
 	var r AuthRequest
 	var forAccount, proven int
 	if err := row.Scan(&r.ID, &r.ClientID, &r.RedirectURI, &r.Challenge, &r.State, &r.Provider, &r.Nonce, &r.ProviderVerifier, &r.LoginHint, &r.UserID, &forAccount,
-		&r.LinkUserID, &r.LinkPurpose, &r.LinkProvider, &proven); err != nil {
+		&r.LinkUserID, &r.LinkPurpose, &r.LinkProvider, &proven, &r.SID); err != nil {
 		return nil, notFound(err)
 	}
 	r.ForAccount = forAccount != 0
@@ -1013,11 +1020,11 @@ func (s *Store) SetAuthProvider(ctx context.Context, id, provider, nonce, verifi
 	return err
 }
 
-// CompleteAuthRequest notes who signed in, through which provider (empty for a password), and the code (hashed)
-// the app will exchange.
-func (s *Store) CompleteAuthRequest(ctx context.Context, id string, userID int64, provider, codeHash string, ttl time.Duration) error {
-	n, err := s.exec(ctx, s.db, `UPDATE auth_requests SET user_id = ?, provider = ?, code_hash = ?, expires_at = ? WHERE id = ? AND code_hash = ''`,
-		userID, provider, codeHash, time.Now().Add(ttl).UnixMilli(), id)
+// CompleteAuthRequest notes who signed in, through which provider (empty for a password), the session id the provider
+// gave the sign-in (empty for a password), and the code (hashed) the app will exchange.
+func (s *Store) CompleteAuthRequest(ctx context.Context, id string, userID int64, provider, sid, codeHash string, ttl time.Duration) error {
+	n, err := s.exec(ctx, s.db, `UPDATE auth_requests SET user_id = ?, provider = ?, sid = ?, code_hash = ?, expires_at = ? WHERE id = ? AND code_hash = ''`,
+		userID, provider, sid, codeHash, time.Now().Add(ttl).UnixMilli(), id)
 	if err == nil && n == 0 {
 		return ErrNotFound
 	}
@@ -1087,7 +1094,8 @@ type NewToken struct {
 }
 
 // Grant is what tokens are issued for: a sign-in (session) of a user, which ends at SessionEnds however often it is
-// renewed, and the refresh token whose use issued them, if any. DeviceName, when not empty, names the device.
+// renewed, and the refresh token whose use issued them, if any. DeviceName, when not empty, names the device. SID is
+// the session id the provider gave the sign-in, empty for one without a provider.
 type Grant struct {
 	ClientID    string
 	UserID      int64
@@ -1095,6 +1103,7 @@ type Grant struct {
 	SessionEnds time.Time
 	Parent      string
 	DeviceName  string
+	SID         string
 }
 
 // AddTokens stores tokens of a grant by their hashes; none works past the end of the session. It notes the session
@@ -1119,10 +1128,10 @@ func (s *Store) AddTokens(ctx context.Context, grant Grant, tokens ...NewToken) 
 			// a sign-in from before sessions were noted gets no made-up beginning
 			created = 0
 		}
-		if _, err := s.exec(ctx, tx, `INSERT INTO sessions (id, user_id, name, created_at, last_used_at) VALUES (?, ?, ?, ?, ?)
+		if _, err := s.exec(ctx, tx, `INSERT INTO sessions (id, user_id, name, sid, created_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?)
 			ON CONFLICT (id) DO UPDATE SET last_used_at = excluded.last_used_at,
 			  name = CASE WHEN excluded.name <> '' THEN excluded.name ELSE sessions.name END`,
-			grant.Session, grant.UserID, grant.DeviceName, created, now()); err != nil {
+			grant.Session, grant.UserID, grant.DeviceName, grant.SID, created, now()); err != nil {
 			return err
 		}
 		return s.addTokens(ctx, tx, grant, tokens)
@@ -1413,6 +1422,56 @@ func (s *Store) DeleteSession(ctx context.Context, session string) error {
 		_, err := s.exec(ctx, tx, `DELETE FROM sessions WHERE id = ?`, session)
 		return err
 	})
+}
+
+// EndSessionsBySID ends every sign-in the provider's session id names (an OIDC back-channel logout): their tokens
+// stop working and their event streams close. It returns the accounts that had such a sign-in, for the log; an
+// unknown sid ends nothing.
+func (s *Store) EndSessionsBySID(ctx context.Context, sid string) ([]*User, error) {
+	var users []*User
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		users = nil
+		rows, err := tx.QueryContext(ctx, s.q(`SELECT DISTINCT user_id FROM sessions WHERE sid = ? ORDER BY user_id`), sid)
+		if err != nil {
+			return err
+		}
+		var ids []int64
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		for _, id := range ids {
+			// the accounts locked in id order, so two logouts whose sids share an account wait for each other
+			if err := s.lockUser(ctx, tx, id); err != nil {
+				return err
+			}
+			u, err := scanUser(s.row(ctx, tx, `SELECT `+userColumns+` FROM users WHERE id = ?`, id))
+			if err != nil {
+				return err
+			}
+			users = append(users, u)
+		}
+		for _, query := range []string{
+			`DELETE FROM tokens WHERE session IN (SELECT id FROM sessions WHERE sid = ?)`,
+			`DELETE FROM sessions WHERE sid = ?`,
+			`DELETE FROM auth_requests WHERE sid = ?`,
+		} {
+			if _, err := s.exec(ctx, tx, query, sid); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return users, err
 }
 
 // --- documents ---
