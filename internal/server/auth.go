@@ -582,13 +582,17 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if err == nil && user.PasswordHash != "" {
 		hash = user.PasswordHash
 	}
-	if !CheckPassword(hash, r.PostFormValue("password")) || err != nil || user.Disabled || user.PasswordHash == "" {
+	if !CheckPassword(hash, r.PostFormValue("password")) || err != nil || (user.Disabled && !user.Pending) || user.PasswordHash == "" {
 		s.failures.add(name, client)
 		s.log.Warn("sign-in failed", "login", loggedLogin(name), "address", client)
 		again(http.StatusUnauthorized, "Wrong email, user name or password.")
 		return
 	}
 	s.failures.clear(name, client)
+	if user.Pending {
+		again(http.StatusForbidden, "An administrator has yet to approve this account. Sign in once that is done.")
+		return
+	}
 	// an account someone created here themselves counts once its address is confirmed
 	if s.mail != nil && user.Email != "" && !user.EmailVerified {
 		s.page(w, http.StatusForbidden, "login", pageData{Title: "Sign in", Request: request.ID, ForAccount: request.ForAccount, Name: name, Unverified: true,
@@ -690,18 +694,8 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	again := func(status int, message string) {
 		s.page(w, status, "register", pageData{Title: "Create an account", Request: request.ID, ForAccount: request.ForAccount, Name: name, Email: email, Error: message})
 	}
-	switch {
-	case !validEmail(email):
-		again(http.StatusBadRequest, "Enter your email address. It signs you in and lets you set a new password.")
-		return
-	case !ValidName(name) || strings.Contains(name, "@"):
-		again(http.StatusBadRequest, "A user name has 2 to 63 letters, digits, dots, dashes or underscores.")
-		return
-	case len(password) < 10:
-		again(http.StatusBadRequest, "The password needs at least 10 characters.")
-		return
-	case password != r.PostFormValue("repeat"):
-		again(http.StatusBadRequest, "The two passwords differ.")
+	if problem := registrationProblem(name, email, password, r.PostFormValue("repeat")); problem != "" {
+		again(http.StatusBadRequest, problem)
 		return
 	}
 	emailTaken := func() {
@@ -713,7 +707,8 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		}
 		again(http.StatusConflict, "There is an account with this email address already.")
 	}
-	user, err := s.createAccount(r.Context(), name, email, HashPassword(password))
+	pending := s.cfg.Auth.Local.Registration == config.RegistrationApproval
+	user, err := s.createAccount(r.Context(), store.Registration{Name: name, Email: email, PasswordHash: HashPassword(password), Pending: pending})
 	if errors.Is(err, store.ErrEmailTaken) {
 		emailTaken()
 		return
@@ -724,6 +719,17 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		s.failStore(w, err)
+		return
+	}
+	if pending {
+		s.log.Info("account created, waiting for approval", "user", user.Name, "address", s.clientIP(r))
+		info := "An administrator approves new accounts on this server. Sign in here once that is done."
+		if s.mail != nil {
+			s.mailed.forget("verify " + user.Email)
+			s.sendVerification(r.Context(), user)
+			info = "Check your mail: we sent a link to " + email + ". Open it to confirm your address. An administrator approves new accounts on this server; sign in here once that is done."
+		}
+		s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID, ForAccount: request.ForAccount, Name: email, Info: info})
 		return
 	}
 	s.log.Info("account created", "user", user.Name, "address", s.clientIP(r))
@@ -739,11 +745,26 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		Info: "Check your mail: we sent a link to " + email + ". Open it, then sign in here."})
 }
 
-// createAccount adds an account made through the form. With mail, it replaces an unused account that has the address
+// registrationProblem tells what is wrong with the form to create an account, or nothing.
+func registrationProblem(name, email, password, repeat string) string {
+	switch {
+	case !validEmail(email):
+		return "Enter your email address. It signs you in and lets you set a new password."
+	case !ValidName(name) || strings.Contains(name, "@"):
+		return "A user name has 2 to 63 letters, digits, dots, dashes or underscores."
+	case len(password) < 10:
+		return "The password needs at least 10 characters."
+	case password != repeat:
+		return "The two passwords differ."
+	}
+	return ""
+}
+
+// createAccount adds an account made through a form. With mail, it replaces an unused account that has the address
 // unconfirmed, and accounts that were never confirmed give their names back once their links no longer work.
-func (s *Server) createAccount(ctx context.Context, name, email, passwordHash string) (*store.User, error) {
+func (s *Server) createAccount(ctx context.Context, registration store.Registration) (*store.User, error) {
 	if s.mail == nil {
-		return s.store.CreateUser(ctx, name, email, passwordHash)
+		return s.store.Register(ctx, registration)
 	}
 	if s.swept.once("unconfirmed", time.Hour) {
 		n, err := s.store.DeleteUnconfirmed(ctx, time.Now().Add(-verifyTTL))
@@ -755,7 +776,8 @@ func (s *Server) createAccount(ctx context.Context, name, email, passwordHash st
 			s.log.Info("deleted accounts whose address was never confirmed", "count", n)
 		}
 	}
-	return s.store.CreateUserReplacingUnconfirmed(ctx, name, email, passwordHash)
+	registration.ReplaceUnconfirmed = true
+	return s.store.Register(ctx, registration)
 }
 
 // resendVerification sends the confirmation link again to an account that has not confirmed its address.

@@ -482,20 +482,14 @@ func (s *Store) CreateConfirmedUser(ctx context.Context, name, email, passwordHa
 	return s.User(ctx, id)
 }
 
-// CreateUserReplacingUnconfirmed adds an account like CreateUser and, only if that succeeds, deletes the unused
-// account that has the address unconfirmed: whoever opens the link sent to the address confirms theirs.
-func (s *Store) CreateUserReplacingUnconfirmed(ctx context.Context, name, email, passwordHash string) (*User, error) {
-	return s.Register(ctx, Registration{Name: name, Email: email, PasswordHash: passwordHash, ReplaceUnconfirmed: true})
-}
-
 // ErrInviteLinkUsed is returned for an invite link that was used, deleted or has expired.
 var ErrInviteLinkUsed = errors.New("the invite link was used or has expired")
 
 // Registration is an account someone makes themselves on the sign-in pages.
 type Registration struct {
 	Name, Email, PasswordHash string
-	// ReplaceUnconfirmed deletes the unused account that has the address unconfirmed, as
-	// CreateUserReplacingUnconfirmed does.
+	// ReplaceUnconfirmed deletes the unused account that has the address unconfirmed, only if the new one can be
+	// made: whoever opens the link sent to the address confirms theirs.
 	ReplaceUnconfirmed bool
 	// Pending makes an account that waits for an administrator's approval.
 	Pending bool
@@ -535,6 +529,16 @@ func (s *Store) Register(ctx context.Context, r Registration) (*User, error) {
 		return nil, userConflict(err)
 	}
 	return s.User(ctx, id)
+}
+
+// DeletePending deletes an account that waits for approval; ErrNotFound when it waits for none. Such an account
+// never signed in, so it holds nothing.
+func (s *Store) DeletePending(ctx context.Context, id int64) error {
+	n, err := s.exec(ctx, s.db, `DELETE FROM users WHERE id = ? AND pending = 1`, id)
+	if err == nil && n == 0 {
+		return ErrNotFound
+	}
+	return err
 }
 
 // Approve lets an account that waits for approval sign in; ErrNotFound when it waits for none.
