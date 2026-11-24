@@ -32,7 +32,7 @@ const APIVersion = 1
 
 // Features names the optional abilities of this server, which /api/v1/info lists. An app uses one only when the
 // server lists it; openapi.yaml says what each one means.
-var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients", "events-ticket", "presence", "account", "sessions", "collab", "write-limits", "login-hint", "oidc-available", "identities", "roles"}
+var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients", "events-ticket", "presence", "account", "sessions", "collab", "write-limits", "login-hint", "oidc-available", "identities", "roles", "transfer-ownership"}
 
 // WebAppFeature is the ability the web app at /app/ needs, listed in /api/v1/info only while the server serves it.
 const WebAppFeature = "web"
@@ -350,6 +350,7 @@ func (s *Server) Handler() http.Handler {
 	api("GET /api/v1/docs/{doc}/members", s.getMembers)
 	api("PUT /api/v1/docs/{doc}/members/{name}", s.putMember)
 	api("DELETE /api/v1/docs/{doc}/members/{name}", s.deleteMember)
+	api("POST /api/v1/docs/{doc}/owner", s.offerOwner)
 	api("GET /api/v1/invitations", s.listInvitations)
 	api("POST /api/v1/invitations/{owner}/{doc}/accept", s.acceptInvitation)
 	api("POST /api/v1/invitations/{owner}/{doc}/decline", s.declineInvitation)

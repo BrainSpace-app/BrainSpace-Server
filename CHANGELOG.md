@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `POST /api/v1/docs/{doc}/owner` (feature `transfer-ownership`) offers a deck to a member with `write`; when they
+  accept the invitation, they become its owner, the old owner a member with `write`, and the deck's bytes count toward
+  the new owner's storage (refused with 507 when that is full). Until then nothing changes; sharing with the member
+  again or ending the sharing takes the offer back, and accepting one offer takes the other open offers back. An
+  account that is not the owner anymore can be deleted while its decks stay shared.
 - With `WEB_APP_DIR` (a directory of a built web app's static files, with an `index.html`) the server serves a web
   app at `<PUBLIC_URL>/app/`, and `WEB_APP=false` switches it off again (feature `web`). The app's answers carry
   their own strict Content-Security-Policy (no inline script unless hashed, `connect-src 'self'`, forms only to the

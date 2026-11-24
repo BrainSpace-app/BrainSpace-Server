@@ -862,6 +862,7 @@ func (s *Server) deleteMember(w http.ResponseWriter, r *http.Request, user *stor
 	}
 	s.log.Info("sharing ended", "doc", doc.ID, "owner", doc.Owner, "member", other.Name, "by", user.Name)
 	s.hub.tell([]int64{other.ID}, doc.ID)
+	s.hub.invited(other.ID) // an open offer to take the deck over may have ended with it
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -936,9 +937,23 @@ func (s *Server) acceptInvitation(w http.ResponseWriter, r *http.Request, user *
 	if i == nil {
 		return
 	}
-	if err := s.store.Accept(r.Context(), i, user.ID); err != nil {
+	// who else was offered the deck, to tell them when the offer is taken back by a transfer
+	var alsoOffered []store.Member
+	if i.Role == "owner" {
+		offered, err := s.store.Invited(r.Context(), &store.Doc{PK: i.DocPK})
+		if err != nil {
+			s.failStore(w, err)
+			return
+		}
+		alsoOffered = offered
+	}
+	if err := s.store.Accept(r.Context(), i, user.ID, s.cfg.QuotaBytes); err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			fail(w, http.StatusConflict, "you have a deck of your own with the same origin")
+			return
+		}
+		if errors.Is(err, store.ErrQuota) {
+			storageFull(w)
 			return
 		}
 		s.failStore(w, err)
@@ -947,8 +962,104 @@ func (s *Server) acceptInvitation(w http.ResponseWriter, r *http.Request, user *
 	if doc, err := s.store.Doc(r.Context(), user.ID, i.DocID); err == nil {
 		s.changed(r, doc)
 	}
+	if i.Role == "owner" {
+		s.log.Info("ownership transferred", "doc", i.DocID, "from", i.Owner, "to", user.Name)
+		for _, m := range alsoOffered {
+			if m.UserID != user.ID {
+				s.hub.invited(m.UserID)
+			}
+		}
+	}
 	s.hub.invited(user.ID)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// offerOwner invites a member with write to take over the document; they become its owner when they accept the
+// invitation, and the caller a member with write (feature transfer-ownership).
+func (s *Server) offerOwner(w http.ResponseWriter, r *http.Request, user *store.User) {
+	doc := s.doc(w, r, user, false)
+	if doc == nil {
+		return
+	}
+	if doc.Role != "owner" || doc.ID == "user" {
+		fail(w, http.StatusForbidden, "only the owner of a deck can offer it")
+		return
+	}
+	data, ok := readBody(w, r, 4<<10)
+	if !ok {
+		return
+	}
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(data, &body); err != nil || !ValidName(store.CleanName(body.Name)) {
+		fail(w, http.StatusBadRequest, "the body must name the new owner")
+		return
+	}
+	name := store.CleanName(body.Name)
+	if name == user.Name {
+		fail(w, http.StatusBadRequest, "the deck is already yours")
+		return
+	}
+	if !s.allowLookup(w, user) {
+		return
+	}
+	other, err := s.store.UserByName(r.Context(), name)
+	if errors.Is(err, store.ErrNotFound) {
+		noSuchUser(w)
+		return
+	}
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	if other.Disabled || other.PublicKey == "" {
+		noSuchUser(w)
+		return
+	}
+	// neither a block of the caller by the target nor one of the target by the caller allows the offer
+	blockedByTarget, err := s.store.Blocks(r.Context(), other.ID, user)
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	blockedByCaller, err := s.store.Blocks(r.Context(), user.ID, other)
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	if blockedByTarget || blockedByCaller {
+		noSuchUser(w)
+		return
+	}
+	limiterKey := strconv.FormatInt(user.ID, 10)
+	counted := s.invites != nil
+	if counted {
+		if ok, wait := s.invites.allow(limiterKey); !ok {
+			setRetryAfter(w, wait)
+			fail(w, http.StatusTooManyRequests, "too many invitations; try again later")
+			return
+		}
+	}
+	err = s.store.OfferOwner(r.Context(), doc, other.ID)
+	if counted && err != nil {
+		s.invites.giveBack(limiterKey, 1)
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		noSuchUser(w)
+		return
+	}
+	if errors.Is(err, store.ErrConflict) {
+		fail(w, http.StatusConflict, "only a member with write can take over a deck")
+		return
+	}
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	s.log.Info("ownership offered", "owner", user.Name, "doc", doc.ID, "to", other.Name)
+	s.hub.invited(other.ID)
+	writeJSON(w, http.StatusAccepted, map[string]string{"state": "invited"})
 }
 
 func (s *Server) declineInvitation(w http.ResponseWriter, r *http.Request, user *store.User) {
