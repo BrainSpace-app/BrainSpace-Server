@@ -103,7 +103,10 @@ auth:
 - `auth.local.enabled: false` removes the password form; `auth.oidc.enabled: false` removes all providers. At least
   one way must be enabled, or the server does not start.
 - Each provider gets a button on the sign-in page. At the provider, register a confidential client with the redirect
-  address `<PUBLIC_URL>/oidc/<id>/callback`. The server signs in there with PKCE (S256) as well as the secret.
+  address `<PUBLIC_URL>/oidc/<id>/callback`. The server signs in there with PKCE (S256) as well as the secret. To have
+  the provider sign someone out here at once, also register `<PUBLIC_URL>/oidc/<id>/logout` as the client's
+  `backchannel_logout_uri` (feature `backchannel-logout`): the provider then POSTs a signed `logout_token` there, and
+  the sign-ins its `sid` names (or, with only `sub`, every sign-in of that identity) end.
 - `create_users: true` lets anyone who can sign in at the provider get an account here. For a public provider
   (Google, GitHub, …) add `allowed_domains` (the address the provider has verified must be in one of them) and/or
   `required_claim` (the identity token must have the claim with the value, or a list holding it, like a group). Both
@@ -124,9 +127,10 @@ auth:
 The provider decides at sign-in. A device that is signed in renews its tokens with this server, not with the
 provider, so a person removed at the provider (or who lost the group in `required_claim`) keeps their devices
 signed in until the sign-in ends: after `session_days` of that provider, or `SESSION_MAX_DAYS` when that comes
-first. Then the device has to sign in at the provider again, which refuses them. To lock someone out at once, run
-`user disable <name>` as well. `session_days` counts for sign-ins made after it is set: one made before keeps the
-end it got then.
+first. Then the device has to sign in at the provider again, which refuses them. With `backchannel_logout_uri`
+registered (see above), the provider can also end the person's sign-ins here at once. Otherwise, to lock someone
+out at once, run `user disable <name>` as well. `session_days` counts for sign-ins made after it is set: one made
+before keeps the end it got then.
 
 #### Signing in to the right account
 
@@ -297,7 +301,8 @@ same number limits how often a signed-in account may name other users per minute
 adding or removing a member; naming yourself does not count). This slows down guessing which names have an account,
 but the limit is per account: with open registration, more accounts give more lookups.
 
-`INVITE_LIMIT` (default 30, 0 for none) is how many invitations one account may send per hour.
+`INVITE_LIMIT` (default 30, 0 for none) is how many invitations one account may send per hour, offers to take over a
+deck (`POST /api/v1/docs/{doc}/owner`) included.
 
 Requests have 10 minutes to send their body, and longer when `MAX_UPLOAD_MB` is raised above 64 (10 minutes per
 64 MB), so an upload of that size gets through a slow connection; a body that takes longer gets `408`. Idle
@@ -322,6 +327,13 @@ Presence (who else has a shared deck open, encrypted like everything else) is pa
 never stored. Each member may send up to 120 a minute per deck and 600 requests a minute over all decks, refused ones
 included; these limits are fixed and do not depend on `RATE_LIMIT`.
 
+The owner of a deck can offer it to a member with the role `write` to take it over (`POST /api/v1/docs/{doc}/owner`,
+feature `transfer-ownership`): the other person sees an invitation with the role `owner` and becomes the owner when
+they accept, while the old owner stays a member with `write` and the deck's bytes count toward the new owner's quota
+from then on. Until they accept, nothing changes; offering again replaces the open offer, and sharing with the
+member again or ending the sharing with them takes it back. Once the old owner is not the owner anymore, their
+account can be deleted even though the deck stays shared.
+
 ## Lost devices
 
 `user signout <name>` signs an account out on every device without blocking it, and an app can do the same for its
@@ -332,7 +344,8 @@ out from the laptop. An event stream the lost device holds open closes within 25
 ## Deleting an account
 
 An account that owns a deck shared with others is not deleted (`user delete` refuses): its decks would be deleted
-for the others too. The owner ends the sharing first.
+for the others too. The owner ends the sharing first, or offers the deck to a member with `write` and lets them take
+it over.
 
 ## The log
 

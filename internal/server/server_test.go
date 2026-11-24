@@ -461,7 +461,46 @@ type issuer struct {
 	// the PKCE challenge of the last sign-in
 	challenge         string
 	prompt, loginHint string
-	down              atomic.Bool
+	// the session id ("sid") of each sign-in, in the order they happened
+	sids []string
+	down atomic.Bool
+}
+
+func b64url(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
+
+// newSID is the session id the provider gives the next sign-in: each sign-in there gets its own.
+func (i *issuer) newSID() string {
+	i.sids = append(i.sids, fmt.Sprintf("sid-%d", len(i.sids)+1))
+	return i.sids[len(i.sids)-1]
+}
+
+// signToken signs claims as a JWT with the key (the issuer's own when nil), adding iss, aud, iat and exp unless the
+// claims have them.
+func (i *issuer) signToken(key *rsa.PrivateKey, claims map[string]any) string {
+	if key == nil {
+		key = i.key
+	}
+	fields := map[string]any{"iss": i.server.URL, "aud": "brainspace", "iat": time.Now().Unix(), "exp": time.Now().Add(time.Hour).Unix()}
+	for name, value := range claims {
+		fields[name] = value
+	}
+	encoded, _ := json.Marshal(fields)
+	unsigned := b64url([]byte(`{"alg":"RS256","kid":"k1"}`)) + "." + b64url(encoded)
+	sum := sha256.Sum256([]byte(unsigned))
+	signature, _ := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, sum[:])
+	return unsigned + "." + b64url(signature)
+}
+
+// logoutToken is a valid back-channel logout token, with the sid and sub given, each empty for none.
+func (i *issuer) logoutToken(sid, sub string) string {
+	claims := map[string]any{"jti": randomToken(), "events": map[string]any{backchannelLogoutEvent: map[string]any{}}}
+	if sid != "" {
+		claims["sid"] = sid
+	}
+	if sub != "" {
+		claims["sub"] = sub
+	}
+	return i.signToken(nil, claims)
 }
 
 func newIssuer(t *testing.T) *issuer {
@@ -470,7 +509,6 @@ func newIssuer(t *testing.T) *issuer {
 		t.Fatal(err)
 	}
 	i := &issuer{key: key, subject: "sub-1", username: "grace", email: "grace@example.org", verified: true}
-	b64 := func(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, 200, map[string]any{"issuer": i.server.URL, "authorization_endpoint": i.server.URL + "/auth", "token_endpoint": i.server.URL + "/token",
@@ -478,7 +516,7 @@ func newIssuer(t *testing.T) *issuer {
 	})
 	mux.HandleFunc("/keys", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, 200, map[string]any{"keys": []map[string]string{{"kty": "RSA", "alg": "RS256", "use": "sig", "kid": "k1",
-			"n": b64(key.N.Bytes()), "e": b64(big.NewInt(int64(key.E)).Bytes())}}})
+			"n": b64url(key.N.Bytes()), "e": b64url(big.NewInt(int64(key.E)).Bytes())}}})
 	})
 	// the user "signs in" at once and is sent back
 	mux.HandleFunc("/auth", func(w http.ResponseWriter, r *http.Request) {
@@ -494,21 +532,16 @@ func newIssuer(t *testing.T) *issuer {
 	})
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
 		sum := sha256.Sum256([]byte(r.PostFormValue("code_verifier")))
-		if i.challenge == "" || base64.RawURLEncoding.EncodeToString(sum[:]) != i.challenge {
+		if i.challenge == "" || b64url(sum[:]) != i.challenge {
 			writeJSON(w, 400, map[string]string{"error": "invalid_grant"})
 			return
 		}
-		header := b64([]byte(`{"alg":"RS256","kid":"k1"}`))
-		fields := map[string]any{"iss": i.server.URL, "sub": i.subject, "aud": "brainspace", "exp": time.Now().Add(time.Hour).Unix(),
-			"iat": time.Now().Unix(), "nonce": i.nonce, "preferred_username": i.username, "email": i.email, "email_verified": i.verified}
+		claims := map[string]any{"sub": i.subject, "nonce": i.nonce, "preferred_username": i.username, "email": i.email,
+			"email_verified": i.verified, "sid": i.newSID()}
 		for name, value := range i.extra {
-			fields[name] = value
+			claims[name] = value
 		}
-		claims, _ := json.Marshal(fields)
-		signed := header + "." + b64(claims)
-		sum = sha256.Sum256([]byte(signed))
-		signature, _ := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, sum[:])
-		writeJSON(w, 200, map[string]any{"access_token": "at", "token_type": "Bearer", "id_token": signed + "." + b64(signature)})
+		writeJSON(w, 200, map[string]any{"access_token": "at", "token_type": "Bearer", "id_token": i.signToken(nil, claims)})
 	})
 	i.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if i.down.Load() {

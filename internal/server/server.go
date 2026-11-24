@@ -32,7 +32,7 @@ const APIVersion = 1
 
 // Features names the optional abilities of this server, which /api/v1/info lists. An app uses one only when the
 // server lists it; openapi.yaml says what each one means.
-var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients", "events-ticket", "presence", "account", "sessions", "collab", "write-limits", "login-hint", "oidc-available", "identities", "roles"}
+var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients", "events-ticket", "presence", "account", "sessions", "collab", "write-limits", "login-hint", "oidc-available", "identities", "roles", "transfer-ownership", "backchannel-logout"}
 
 // Server serves the sign-in pages and the API.
 type Server struct {
@@ -260,6 +260,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /assets/{name}", s.asset)
 	mux.HandleFunc("GET /oidc/{provider}/start", s.oidcStart)
 	mux.HandleFunc("GET /oidc/{provider}/callback", s.oidcCallback)
+	mux.HandleFunc("POST /oidc/{provider}/logout", s.limited(s.oidcLogout))
 	mux.HandleFunc("POST /token", s.limited(s.token))
 	mux.HandleFunc("GET /account", s.limited(s.account))
 	mux.HandleFunc("POST /account/name", s.accountName)
@@ -319,6 +320,7 @@ func (s *Server) Handler() http.Handler {
 	api("GET /api/v1/docs/{doc}/members", s.getMembers)
 	api("PUT /api/v1/docs/{doc}/members/{name}", s.putMember)
 	api("DELETE /api/v1/docs/{doc}/members/{name}", s.deleteMember)
+	api("POST /api/v1/docs/{doc}/owner", s.offerOwner)
 	api("GET /api/v1/invitations", s.listInvitations)
 	api("POST /api/v1/invitations/{owner}/{doc}/accept", s.acceptInvitation)
 	api("POST /api/v1/invitations/{owner}/{doc}/decline", s.declineInvitation)

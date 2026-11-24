@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -48,7 +50,9 @@ func TestKeysFromBeforeVersionsStartAtOne(t *testing.T) {
 	dir := t.TempDir()
 	all := migrations
 	defer func() { migrations = all }()
-	migrations = all[:10] // without the key version and the snapshot column
+	// the schema from before the key version was kept
+	cut := slices.IndexFunc(all, func(m string) bool { return strings.Contains(m, "key_version") })
+	migrations = all[:cut]
 	s, err := Open(ctx, "", dir)
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +83,9 @@ func TestTheSnapshotMigrationFindsTheSnapshots(t *testing.T) {
 	dir := t.TempDir()
 	all := migrations
 	defer func() { migrations = all }()
-	migrations = all[:11] // without the snapshot column
+	// the schema from before updates could be told snapshots apart
+	cut := slices.IndexFunc(all, func(m string) bool { return strings.Contains(m, "ADD COLUMN snapshot") })
+	migrations = all[:cut]
 	s, err := Open(ctx, "", dir)
 	if err != nil {
 		t.Fatal(err)

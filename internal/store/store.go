@@ -337,6 +337,11 @@ ALTER TABLE doc_updates ADD COLUMN snapshot INTEGER NOT NULL DEFAULT 0;
 -- before updates could be deleted one by one, a first update after a gap could only be a snapshot
 UPDATE doc_updates SET snapshot = 1 WHERE seq > 1 AND seq = (SELECT MIN(u.seq) FROM doc_updates u WHERE u.doc_pk = doc_updates.doc_pk);
 `, `
+-- the session id the provider gave a sign-in through it, so its back-channel logout can end that sign-in
+ALTER TABLE auth_requests ADD COLUMN sid TEXT NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN sid TEXT NOT NULL DEFAULT '';
+CREATE INDEX sessions_sid ON sessions (sid) WHERE sid <> '';
+`, `
 --- the audit log: sign-ins, changes to accounts and sharing, kept for AUDIT_DAYS. details is a JSON list of
 --- key and value pairs, in the order they were logged.
 CREATE TABLE audit (
@@ -977,6 +982,8 @@ type AuthRequest struct {
 	LinkProven bool
 	// ForAccount tells that the sign-in is for the account page in the browser, not for an app.
 	ForAccount bool
+	// SID is the session id the provider gave this sign-in through it, empty for a password or one from before it.
+	SID string
 }
 
 // What a link request does.
@@ -998,13 +1005,13 @@ func (s *Store) CreateAuthRequest(ctx context.Context, r AuthRequest, ttl time.D
 	return err
 }
 
-const authColumns = `id, client_id, redirect_uri, challenge, state, provider, nonce, provider_verifier, login_hint, COALESCE(user_id, 0), for_account, link_user_id, link_purpose, link_provider, link_proven`
+const authColumns = `id, client_id, redirect_uri, challenge, state, provider, nonce, provider_verifier, login_hint, COALESCE(user_id, 0), for_account, link_user_id, link_purpose, link_provider, link_proven, sid`
 
 func scanAuth(row *sql.Row) (*AuthRequest, error) {
 	var r AuthRequest
 	var forAccount, proven int
 	if err := row.Scan(&r.ID, &r.ClientID, &r.RedirectURI, &r.Challenge, &r.State, &r.Provider, &r.Nonce, &r.ProviderVerifier, &r.LoginHint, &r.UserID, &forAccount,
-		&r.LinkUserID, &r.LinkPurpose, &r.LinkProvider, &proven); err != nil {
+		&r.LinkUserID, &r.LinkPurpose, &r.LinkProvider, &proven, &r.SID); err != nil {
 		return nil, notFound(err)
 	}
 	r.ForAccount = forAccount != 0
@@ -1024,11 +1031,11 @@ func (s *Store) SetAuthProvider(ctx context.Context, id, provider, nonce, verifi
 	return err
 }
 
-// CompleteAuthRequest notes who signed in, through which provider (empty for a password), and the code (hashed)
-// the app will exchange.
-func (s *Store) CompleteAuthRequest(ctx context.Context, id string, userID int64, provider, codeHash string, ttl time.Duration) error {
-	n, err := s.exec(ctx, s.db, `UPDATE auth_requests SET user_id = ?, provider = ?, code_hash = ?, expires_at = ? WHERE id = ? AND code_hash = ''`,
-		userID, provider, codeHash, time.Now().Add(ttl).UnixMilli(), id)
+// CompleteAuthRequest notes who signed in, through which provider (empty for a password), the session id the provider
+// gave the sign-in (empty for a password), and the code (hashed) the app will exchange.
+func (s *Store) CompleteAuthRequest(ctx context.Context, id string, userID int64, provider, sid, codeHash string, ttl time.Duration) error {
+	n, err := s.exec(ctx, s.db, `UPDATE auth_requests SET user_id = ?, provider = ?, sid = ?, code_hash = ?, expires_at = ? WHERE id = ? AND code_hash = ''`,
+		userID, provider, sid, codeHash, time.Now().Add(ttl).UnixMilli(), id)
 	if err == nil && n == 0 {
 		return ErrNotFound
 	}
@@ -1098,7 +1105,8 @@ type NewToken struct {
 }
 
 // Grant is what tokens are issued for: a sign-in (session) of a user, which ends at SessionEnds however often it is
-// renewed, and the refresh token whose use issued them, if any. DeviceName, when not empty, names the device.
+// renewed, and the refresh token whose use issued them, if any. DeviceName, when not empty, names the device. SID is
+// the session id the provider gave the sign-in, empty for one without a provider.
 type Grant struct {
 	ClientID    string
 	UserID      int64
@@ -1106,6 +1114,7 @@ type Grant struct {
 	SessionEnds time.Time
 	Parent      string
 	DeviceName  string
+	SID         string
 }
 
 // AddTokens stores tokens of a grant by their hashes; none works past the end of the session. It notes the session
@@ -1130,10 +1139,10 @@ func (s *Store) AddTokens(ctx context.Context, grant Grant, tokens ...NewToken) 
 			// a sign-in from before sessions were noted gets no made-up beginning
 			created = 0
 		}
-		if _, err := s.exec(ctx, tx, `INSERT INTO sessions (id, user_id, name, created_at, last_used_at) VALUES (?, ?, ?, ?, ?)
+		if _, err := s.exec(ctx, tx, `INSERT INTO sessions (id, user_id, name, sid, created_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?)
 			ON CONFLICT (id) DO UPDATE SET last_used_at = excluded.last_used_at,
 			  name = CASE WHEN excluded.name <> '' THEN excluded.name ELSE sessions.name END`,
-			grant.Session, grant.UserID, grant.DeviceName, created, now()); err != nil {
+			grant.Session, grant.UserID, grant.DeviceName, grant.SID, created, now()); err != nil {
 			return err
 		}
 		return s.addTokens(ctx, tx, grant, tokens)
@@ -1424,6 +1433,56 @@ func (s *Store) DeleteSession(ctx context.Context, session string) error {
 		_, err := s.exec(ctx, tx, `DELETE FROM sessions WHERE id = ?`, session)
 		return err
 	})
+}
+
+// EndSessionsBySID ends every sign-in the provider's session id names (an OIDC back-channel logout): their tokens
+// stop working and their event streams close. It returns the accounts that had such a sign-in, for the log; an
+// unknown sid ends nothing.
+func (s *Store) EndSessionsBySID(ctx context.Context, sid string) ([]*User, error) {
+	var users []*User
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		users = nil
+		rows, err := tx.QueryContext(ctx, s.q(`SELECT DISTINCT user_id FROM sessions WHERE sid = ? ORDER BY user_id`), sid)
+		if err != nil {
+			return err
+		}
+		var ids []int64
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		for _, id := range ids {
+			// the accounts locked in id order, so two logouts whose sids share an account wait for each other
+			if err := s.lockUser(ctx, tx, id); err != nil {
+				return err
+			}
+			u, err := scanUser(s.row(ctx, tx, `SELECT `+userColumns+` FROM users WHERE id = ?`, id))
+			if err != nil {
+				return err
+			}
+			users = append(users, u)
+		}
+		for _, query := range []string{
+			`DELETE FROM tokens WHERE session IN (SELECT id FROM sessions WHERE sid = ?)`,
+			`DELETE FROM sessions WHERE sid = ?`,
+			`DELETE FROM auth_requests WHERE sid = ?`,
+		} {
+			if _, err := s.exec(ctx, tx, query, sid); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return users, err
 }
 
 // --- documents ---
@@ -1882,6 +1941,10 @@ func (s *Store) Invite(ctx context.Context, doc *Doc, userID int64, role string,
 			return err
 		}
 		if member > 0 {
+			// sharing again takes back an open invitation, also one to take over the document
+			if _, err := s.exec(ctx, tx, `DELETE FROM doc_invitations WHERE doc_pk = ? AND user_id = ?`, doc.PK, userID); err != nil {
+				return err
+			}
 			return s.putDocKeys(ctx, tx, doc.PK, userID, keys)
 		}
 		invited = true
@@ -1942,12 +2005,41 @@ func (s *Store) Invitation(ctx context.Context, userID int64, owner, docID strin
 	return &i, nil
 }
 
-// Accept makes the user a member with the role they were invited with. ErrConflict when they have a document of
-// that id already.
-func (s *Store) Accept(ctx context.Context, i *Invitation, userID int64) error {
+// OfferOwner invites a member with write to take over the document as its owner; they become the owner when they
+// accept the invitation. ErrNotFound when they are not a member, ErrConflict when their role is not write.
+func (s *Store) OfferOwner(ctx context.Context, doc *Doc, userID int64) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		var role string
+		err := s.row(ctx, tx, `SELECT role FROM doc_members WHERE doc_pk = ? AND user_id = ?`, doc.PK, userID).Scan(&role)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if role != "write" {
+			return ErrConflict
+		}
+		_, err = s.exec(ctx, tx, `INSERT INTO doc_invitations (doc_pk, user_id, role, created_at) VALUES (?, ?, 'owner', ?)
+			ON CONFLICT (doc_pk, user_id) DO UPDATE SET role = 'owner', created_at = excluded.created_at`, doc.PK, userID, now())
+		return err
+	})
+}
+
+// Accept makes the user a member with the role they were invited with. An invitation with the role owner transfers
+// the document: the user becomes its owner and the old owner a member with write. ErrConflict when they have a
+// document of that id already, ErrQuota when it does not fit into the new owner's storage.
+func (s *Store) Accept(ctx context.Context, i *Invitation, userID int64, defaultQuota int64) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		var taken int
-		if err := s.row(ctx, tx, `SELECT COUNT(*) FROM doc_members WHERE user_id = ? AND doc_id = ?`, userID, i.DocID).Scan(&taken); err != nil {
+		query := `SELECT COUNT(*) FROM doc_members WHERE user_id = ? AND doc_id = ?`
+		args := []any{userID, i.DocID}
+		if i.Role == "owner" {
+			// the new owner may already be a member of this document
+			query += ` AND doc_pk <> ?`
+			args = append(args, i.DocPK)
+		}
+		if err := s.row(ctx, tx, query, args...).Scan(&taken); err != nil {
 			return err
 		}
 		if taken > 0 {
@@ -1960,12 +2052,65 @@ func (s *Store) Accept(ctx context.Context, i *Invitation, userID int64) error {
 		if n == 0 {
 			return ErrNotFound
 		}
+		if i.Role == "owner" {
+			return s.transferOwner(ctx, tx, i, userID, defaultQuota)
+		}
 		_, err = s.exec(ctx, tx, `INSERT INTO doc_members (doc_pk, user_id, doc_id, role) VALUES (?, ?, ?, ?)`, i.DocPK, userID, i.DocID, i.Role)
 		return err
 	})
 }
 
-// Uninvite takes an invitation back, or declines it, with the invitee's copies of the keys.
+// transferOwner makes the invited user the document's owner, in the transaction that took their invitation; the old
+// owner becomes a member with write. ErrQuota when the document does not fit into the new owner's storage.
+func (s *Store) transferOwner(ctx context.Context, tx *sql.Tx, i *Invitation, userID int64, defaultQuota int64) error {
+	if s.postgres {
+		// writes to one user's documents wait for each other, so two transfers cannot overshoot the quota; the
+		// document's row waits too, so an upload in flight cannot slip past the quota check
+		if _, err := s.exec(ctx, tx, `SELECT id FROM users WHERE id = ? FOR NO KEY UPDATE`, userID); err != nil {
+			return err
+		}
+		if _, err := s.exec(ctx, tx, `SELECT pk FROM docs WHERE pk = ? FOR NO KEY UPDATE`, i.DocPK); err != nil {
+			return err
+		}
+	}
+	var docBytes int64
+	if err := s.row(ctx, tx, `SELECT bytes FROM docs WHERE pk = ?`, i.DocPK).Scan(&docBytes); err != nil {
+		return err
+	}
+	var quota, used int64
+	if err := s.row(ctx, tx, `SELECT COALESCE(quota_bytes, ?), (SELECT COALESCE(SUM(bytes), 0) FROM docs WHERE owner_id = ?) FROM users WHERE id = ?`, defaultQuota, userID, userID).Scan(&quota, &used); err != nil {
+		return err
+	}
+	if quota != 0 && used+docBytes > quota {
+		return ErrQuota
+	}
+	// only while the offerer is still the owner: a transfer that another accept finished first ends this one
+	n0, err := s.exec(ctx, tx, `UPDATE docs SET owner_id = ? WHERE pk = ? AND owner_id = ?`, userID, i.DocPK, i.OwnerID)
+	if err != nil {
+		return err
+	}
+	if n0 == 0 {
+		return ErrNotFound
+	}
+	n, err := s.exec(ctx, tx, `UPDATE doc_members SET role = 'owner' WHERE doc_pk = ? AND user_id = ?`, i.DocPK, userID)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		if _, err := s.exec(ctx, tx, `INSERT INTO doc_members (doc_pk, user_id, doc_id, role) VALUES (?, ?, ?, 'owner')`, i.DocPK, userID, i.DocID); err != nil {
+			return err
+		}
+	}
+	if _, err := s.exec(ctx, tx, `UPDATE doc_members SET role = 'write' WHERE doc_pk = ? AND role = 'owner' AND user_id <> ?`, i.DocPK, userID); err != nil {
+		return err
+	}
+	// the deck has a new owner now: no other offer to take it over stays open
+	_, err = s.exec(ctx, tx, `DELETE FROM doc_invitations WHERE doc_pk = ? AND role = 'owner' AND user_id <> ?`, i.DocPK, userID)
+	return err
+}
+
+// Uninvite takes an invitation back, or declines it, with the invitee's copies of the keys — unless they are a
+// member already, whose keys stay.
 func (s *Store) Uninvite(ctx context.Context, docPK, userID int64) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		n, err := s.exec(ctx, tx, `DELETE FROM doc_invitations WHERE doc_pk = ? AND user_id = ?`, docPK, userID)
@@ -1974,6 +2119,13 @@ func (s *Store) Uninvite(ctx context.Context, docPK, userID int64) error {
 		}
 		if n == 0 {
 			return ErrNotFound
+		}
+		var member int
+		if err := s.row(ctx, tx, `SELECT COUNT(*) FROM doc_members WHERE doc_pk = ? AND user_id = ?`, docPK, userID).Scan(&member); err != nil {
+			return err
+		}
+		if member > 0 {
+			return nil
 		}
 		_, err = s.exec(ctx, tx, `DELETE FROM doc_keys WHERE doc_pk = ? AND user_id = ?`, docPK, userID)
 		return err
@@ -2092,7 +2244,8 @@ func (s *Store) HidesKey(ctx context.Context, userID int64, other *User) (bool, 
 	return n > 0, err
 }
 
-// Unshare removes a member (never the owner) and their copies of the keys.
+// Unshare removes a member (never the owner), their copies of the keys and an open invitation, also one to take
+// over the document.
 func (s *Store) Unshare(ctx context.Context, doc *Doc, userID int64) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		n, err := s.exec(ctx, tx, `DELETE FROM doc_members WHERE doc_pk = ? AND user_id = ? AND role <> 'owner'`, doc.PK, userID)
@@ -2101,6 +2254,9 @@ func (s *Store) Unshare(ctx context.Context, doc *Doc, userID int64) error {
 		}
 		if n == 0 {
 			return ErrNotFound
+		}
+		if _, err := s.exec(ctx, tx, `DELETE FROM doc_invitations WHERE doc_pk = ? AND user_id = ?`, doc.PK, userID); err != nil {
+			return err
 		}
 		_, err = s.exec(ctx, tx, `DELETE FROM doc_keys WHERE doc_pk = ? AND user_id = ?`, doc.PK, userID)
 		return err
