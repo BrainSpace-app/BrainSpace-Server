@@ -572,7 +572,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	client := s.clientIP(r)
 	if wait := s.failures.wait(name, client); wait > 0 {
-		s.auditWarn(r.Context(), "sign-in refused after wrong passwords", "login", loggedLogin(name), "address", client, "wait", wait.Round(time.Second))
+		s.auditWarn(r.Context(), "sign-in refused after wrong passwords", "login", loggedLogin(name), "address", client, "wait", wait.Round(time.Second).String())
 		again(http.StatusTooManyRequests, fmt.Sprintf("Too many wrong passwords. Try again in %d seconds.", int(wait.Seconds())+1))
 		return
 	}
