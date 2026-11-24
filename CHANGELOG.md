@@ -12,6 +12,11 @@
   the sign-ins the token's `sid` names, or with only `sub` every sign-in of that identity. The token is checked
   against the provider's keys, issuer, audience and the back-channel-logout event; an unknown `sid` or `sub` ends
   nothing. The endpoint counts toward `RATE_LIMIT`.
+- The account pages under `/account` (feature `account`) go on from the profile page: `/account/devices` lists the
+  sign-ins and signs one out (as `DELETE /api/v1/sessions/{id}`), `/account/methods` lists the linked providers and
+  unlinks them or sets a first password, `/account/storage` shows the per-deck sizes against the quota (also as JSON
+  at `GET /api/v1/account/storage`), and `/account/decks` lists the own and shared decks and leaves a deck or ends
+  sharing with a member (as `DELETE /api/v1/docs/{doc}/members/{name}`). Every form carries a CSRF token.
 - `GET /api/v1/account/export` (feature `account-data`) downloads everything the server holds for an account as a
   zip archive — its documents with all their updates, the keys wrapped for it and their images, still
   end-to-end encrypted — and the account page at `/account` serves the same download at `/account/export`.

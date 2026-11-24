@@ -1572,6 +1572,31 @@ func (s *Store) Usage(ctx context.Context, userID int64) (int64, error) {
 	return n, err
 }
 
+// DeckSize is one of the account's own documents and what it holds.
+type DeckSize struct {
+	ID    string
+	Bytes int64
+}
+
+// DeckSizes lists what the account's own documents hold, the largest first. Documents shared with the account
+// belong to their owner and are not listed.
+func (s *Store) DeckSizes(ctx context.Context, userID int64) ([]DeckSize, error) {
+	rows, err := s.db.QueryContext(ctx, s.q(`SELECT id, bytes FROM docs WHERE owner_id = ? ORDER BY bytes DESC, id`), userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []DeckSize{}
+	for rows.Next() {
+		var d DeckSize
+		if err := rows.Scan(&d.ID, &d.Bytes); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
 // ErrQuota is returned when the document's owner may not store more.
 var ErrQuota = errors.New("the owner's storage is full")
 

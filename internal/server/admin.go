@@ -3,6 +3,7 @@ package server
 import (
 	"crypto/subtle"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -339,7 +340,7 @@ func (s *Server) adminMail(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// humanBytes writes a byte count as people read it, e.g. "512 MB" or "1.5 KB".
+// humanBytes writes a byte count as people read it, e.g. "512 MB", "1.5 GB" or "2 KB".
 func humanBytes(n int64) string {
 	switch {
 	case n <= 0:
@@ -348,9 +349,16 @@ func humanBytes(n int64) string {
 		return fmt.Sprintf("%d B", n)
 	case n < 1<<20:
 		return fmt.Sprintf("%d KB", (n+1<<10-1)>>10)
-	default:
-		return fmt.Sprintf("%g MB", float64(n)/(1<<20))
 	}
+	for _, unit := range []struct {
+		name  string
+		shift uint
+	}{{"TB", 40}, {"GB", 30}} {
+		if n >= 1<<unit.shift {
+			return fmt.Sprintf("%g %s", math.Round(float64(n)/float64(int64(1)<<unit.shift)*10)/10, unit.name)
+		}
+	}
+	return fmt.Sprintf("%g MB", math.Round(float64(n)/(1<<20)*10)/10)
 }
 
 // quotaText writes a limit of bytes, 0 for none.

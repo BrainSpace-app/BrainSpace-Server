@@ -250,6 +250,7 @@ var pages = template.Must(template.New("pages").Parse(`
 <h1>{{.Title}}</h1>
 <p>{{.Message}}</p>
 {{if .Back}}<p class="small"><a href="/login">Back to signing in</a></p>{{end}}
+{{if .Account}}<p class="small"><a href="/account">Back to your account</a></p>{{end}}
 {{template "foot" .}}{{end}}
 `))
 
@@ -322,8 +323,18 @@ type pageData struct {
 	ForAccount bool
 	// Next is where to send the window after signing in to the account page, a path on this server
 	Next string
-	// Wide makes the panel wider, for the administration page's user list
+	// Wide makes the panel wider, for the lists of the account pages under /account and the administration page
 	Wide bool
+	// the lists the account pages show: the account's sign-ins, its linked identities and the providers not linked
+	// yet, its own decks with their sizes, and its documents with their members
+	Sessions    []sessionRow
+	Identities  []identityRow
+	NotLinked   []config.OIDCProvider
+	Sizes       []sizeRow
+	Used, Quota string
+	Decks       []deckRow
+	// Account links back to the account page on a message page, when the window has its session there
+	Account bool
 	// Admin is the administration page's data; nil on the other pages
 	Admin *adminPage
 }
