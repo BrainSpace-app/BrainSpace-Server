@@ -214,7 +214,7 @@ paths:
         "204": { description: Done }
   /api/v1/sessions:
     get:
-      summary: The account's sign-ins, the most recently used first (feature `sessions`)
+      summary: The account's sign-ins, the most recently used first (feature `sessions`); a sign-in on the account page is named "Account page"
       responses:
         "200":
           description: The sign-ins
@@ -291,7 +291,7 @@ paths:
   /api/v1/account/password:
     put:
       summary: Change the account's password (feature `identities`)
-      description: The account's other sign-ins end. An account without a password gets one through `/api/v1/account/password/link`.
+      description: The account's other sign-ins end, and so do the links mailed to it (reset, confirmation, address change). An account without a password gets one through `/api/v1/account/password/link`.
       requestBody:
         content:
           application/json:
@@ -323,7 +323,11 @@ paths:
     get:
       summary: The user's key material, as the app stored it
       responses:
-        "200": { description: "JSON: the vault key wrapped with the sync password, and the key pair (docs/sync-format.md of the app repository)", content: { application/json: {} } }
+        "200":
+          description: "JSON: the vault key wrapped with the sync password, and the key pair (docs/sync-format.md of the app repository)"
+          headers:
+            ETag: { description: "The SHA-256 of the keys' bytes, quoted: the `If-Match` for replacing them", schema: { type: string } }
+          content: { application/json: {} }
         "404": { $ref: "#/components/responses/NotFound" }
     put:
       summary: Store the user's key material
@@ -332,7 +336,7 @@ paths:
         - { name: If-Match, in: header, schema: { type: string } }
       requestBody: { content: { application/json: {} } }
       responses:
-        "204": { description: Stored }
+        "204": { description: Stored, headers: { ETag: { description: The ETag of the stored keys, schema: { type: string } } } }
         "412": { description: The keys were changed meanwhile. }
   /api/v1/users/{name}/key:
     get:

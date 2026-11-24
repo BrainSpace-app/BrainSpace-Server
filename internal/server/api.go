@@ -71,6 +71,7 @@ func (s *Server) getKeys(w http.ResponseWriter, _ *http.Request, user *store.Use
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("ETag", keysETag(user.Keys))
 	_, _ = w.Write([]byte(user.Keys))
 }
 
@@ -89,16 +90,25 @@ func (s *Server) putKeys(w http.ResponseWriter, r *http.Request, user *store.Use
 	}
 	// the first keys can be set freely; replacing them needs If-Match, so two devices setting up at once do not
 	// overwrite each other's vault
-	if user.Keys != "" && r.Header.Get("If-Match") != `"`+hashToken(user.Keys)+`"` {
+	if user.Keys != "" && r.Header.Get("If-Match") != keysETag(user.Keys) {
 		fail(w, http.StatusPreconditionFailed, "the keys were changed meanwhile")
 		return
 	}
-	if err := s.store.SetKeys(r.Context(), user.ID, string(data), keys.PublicKey); err != nil {
+	err := s.store.SetKeys(r.Context(), user.ID, user.Keys, string(data), keys.PublicKey)
+	if errors.Is(err, store.ErrKeysChanged) {
+		fail(w, http.StatusPreconditionFailed, "the keys were changed meanwhile")
+		return
+	}
+	if err != nil {
 		s.failStore(w, err)
 		return
 	}
-	w.Header().Set("ETag", `"`+hashToken(string(data))+`"`)
+	w.Header().Set("ETag", keysETag(string(data)))
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func keysETag(keys string) string {
+	return `"` + hashToken(keys) + `"`
 }
 
 // noSuchUser is the answer for a user who does not exist, is blocked, has no key yet or blocked the caller, the same
@@ -343,6 +353,13 @@ func (s *Server) putSnapshot(w http.ResponseWriter, r *http.Request, user *store
 	if !coversWhatWasRead(w, r, doc, upto) {
 		return
 	}
+	if r.ContentLength > s.cfg.MaxUploadBytes {
+		fail(w, http.StatusRequestEntityTooLarge, "too large")
+		return
+	}
+	if r.ContentLength > 0 && !s.roomForSnapshot(w, r, doc, upto, r.ContentLength) {
+		return
+	}
 	data, ok := readBody(w, r, s.cfg.MaxUploadBytes)
 	if !ok {
 		return
@@ -351,11 +368,22 @@ func (s *Server) putSnapshot(w http.ResponseWriter, r *http.Request, user *store
 		fail(w, http.StatusBadRequest, "empty")
 		return
 	}
-	if err := s.store.Snapshot(r.Context(), doc, upto, data); err != nil {
+	if err := s.store.Snapshot(r.Context(), doc, upto, data, s.cfg.QuotaBytes); err != nil {
 		s.failStore(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// roomForSnapshot tells whether a snapshot of size bytes fits in place of the updates it replaces; it answers itself
+// when not.
+func (s *Server) roomForSnapshot(w http.ResponseWriter, r *http.Request, doc *store.Doc, upto, size int64) bool {
+	replaced, err := s.store.UpdatesSize(r.Context(), doc, upto)
+	if err != nil {
+		s.failStore(w, err)
+		return false
+	}
+	return size <= replaced || s.room(w, r, doc, size-replaced)
 }
 
 // coversWhatWasRead checks X-Seq, the last update the app had read as it built the snapshot: the snapshot must not
@@ -540,13 +568,8 @@ func (s *Server) putMedia(w http.ResponseWriter, r *http.Request, user *store.Us
 	if !allowance.takeUpTo(w, size) {
 		return
 	}
-	if err := os.Rename(temporary, path); err != nil {
-		s.failStore(w, err)
-		return
-	}
-	added, err := s.store.AddMedia(r.Context(), doc, id, size, s.cfg.QuotaBytes)
+	added, err := s.place(r.Context(), doc, id, temporary, size)
 	if err != nil {
-		s.dropUnlisted(r.Context(), doc, path)
 		s.failStore(w, err)
 		return
 	}
@@ -554,6 +577,25 @@ func (s *Server) putMedia(w http.ResponseWriter, r *http.Request, user *store.Us
 		allowance.keep()
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// place moves an uploaded image into its path and notes it; a failed one leaves no file the database does not list.
+// Uploads of one image take turns, so one that fails never removes the file a parallel one is about to note, and one
+// that comes second never replaces the file the first one noted.
+func (s *Server) place(ctx context.Context, doc *store.Doc, id, temporary string, size int64) (bool, error) {
+	path := s.mediaPath(doc, id)
+	defer s.placing.lock(path)()
+	if have, err := s.hasMedia(ctx, doc, id); err != nil || have {
+		return false, err
+	}
+	if err := os.Rename(temporary, path); err != nil {
+		return false, err
+	}
+	added, err := s.store.AddMedia(ctx, doc, id, size, s.cfg.QuotaBytes)
+	if err != nil {
+		s.dropUnlisted(ctx, doc, path)
+	}
+	return added, err
 }
 
 func (s *Server) hasMedia(ctx context.Context, doc *store.Doc, id string) (bool, error) {
@@ -572,13 +614,15 @@ func (s *Server) storedAlready(w http.ResponseWriter, err error) {
 
 // dropUnlisted removes an image file the database does not list, so an upload that ran while its document was
 // deleted leaves nothing behind. One that another upload stored meanwhile stays, and so does one the database cannot
-// tell about.
+// tell about. The folder goes only with its document: an upload of another image may be about to write into it.
 func (s *Server) dropUnlisted(ctx context.Context, doc *store.Doc, path string) {
 	if have, err := s.store.MediaIDs(ctx, doc); err != nil || have[filepath.Base(path)] {
 		return
 	}
 	_ = os.Remove(path)
-	_ = os.Remove(filepath.Dir(path))
+	if exists, err := s.store.DocExists(ctx, doc.PK); err == nil && !exists {
+		_ = os.Remove(filepath.Dir(path))
+	}
 }
 
 // receive writes the request's body, of at most MaxUploadBytes, to a new file next to path; it answers itself when

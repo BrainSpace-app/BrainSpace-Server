@@ -426,12 +426,8 @@ func (s *Server) setPassword(w http.ResponseWriter, r *http.Request, user *store
 		fail(w, http.StatusBadRequest, "the password needs at least 10 characters")
 		return
 	}
-	if err := s.store.SetPassword(r.Context(), user.ID, HashPassword(body.Password)); err != nil {
-		s.failStore(w, err)
-		return
-	}
 	session, _ := r.Context().Value(sessionKey{}).(string)
-	if err := s.store.DeleteOtherSessions(r.Context(), user.ID, session); err != nil {
+	if err := s.store.ChangePassword(r.Context(), user.ID, HashPassword(body.Password), session); err != nil {
 		s.failStore(w, err)
 		return
 	}
