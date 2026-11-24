@@ -273,7 +273,8 @@ The user list shows each account's name, email address, role, quota, storage use
 Below the list, the page shows the server's settings read-only: the public URL, whether password sign-in and
 registration are on, mail, the OpenID Connect providers and whether they can be reached, and the limits
 (`MAX_UPLOAD_MB`, `QUOTA_MB`, `RATE_LIMIT`, `SESSION_MAX_DAYS`, the member write limits, `INVITATIONS` and
-`INVITE_LIMIT`). Those still come from `.env` or `config.yaml` and a restart.
+`INVITE_LIMIT`). Those still come from `.env` or `config.yaml` and a restart. At the end, the page lists the audit log
+(see [The log](#the-log)).
 
 The account's password is not the sync password. A new account password, set by you or through the link in a mail,
 lets the user sign in again; it does not open their data. If a user loses both their sync password and their recovery key, what the server holds for them
@@ -337,8 +338,20 @@ for the others too. The owner ends the sharing first.
 
 The server logs sign-ins (with the way and the address), wrong passwords and the tries it refuses after them,
 refused sign-ins through a provider, new accounts (registered or made through a provider), confirmed addresses,
-passwords set through a mail, and the start, role changes and end of sharing. What `brainspace-sync` changes from the
-command line is not in the server's log.
+passwords set through a mail, and the start, role changes and end of sharing. It also logs the changes made on the
+account and administration pages, linked and unlinked sign-in methods, devices signed out, and refresh tokens that
+came back after they were used. What `brainspace-sync` changes from the command line is not in the server's log.
+
+These events are the audit log. Each one is a JSON line on stdout, with `time`, `level` (`INFO`, or `WARN` for wrong
+passwords and refused sign-ins), `msg` (what happened) and the details, for example
+`{"time":"2026-11-24T10:00:00Z","level":"INFO","msg":"signed in","user":"ada","with":"password","address":"203.0.113.7"}`.
+The server's other messages (start, errors) go to stderr as text. `docker compose logs` shows both; to collect the
+audit log apart, read the container's stdout.
+
+The server also keeps the events in its database for `AUDIT_DAYS` (default 90, 0 for not at all) and deletes older
+ones, at most once an hour. The administration page lists them, newest first, 50 at a time, with a link to older ones.
+They are part of the database's backup; they name users and their addresses, so keep `AUDIT_DAYS` no longer than
+needed.
 
 A member who may write to a deck someone else shared with them fills that owner's quota, so their writes are limited,
 per owner, across all of that owner's decks: `MEMBER_WRITES_PER_MINUTE` (default 120, 0 for none) updates and images per
