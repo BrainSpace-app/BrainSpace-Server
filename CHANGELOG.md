@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `POST /api/v1/docs/{doc}/owner` (feature `transfer-ownership`) offers a deck to a member with `write`; when they
+  accept the invitation, they become its owner, the old owner a member with `write`, and the deck's bytes count toward
+  the new owner's storage (refused with 507 when that is full). Until then nothing changes; sharing with the member
+  again or ending the sharing takes the offer back, and accepting one offer takes the other open offers back. An
+  account that is not the owner anymore can be deleted while its decks stay shared.
 - `GET /api/v1/account/export` (feature `account-data`) downloads everything the server holds for an account as a
   zip archive — its documents with all their updates, the keys wrapped for it and their images, still
   end-to-end encrypted — and the account page at `/account` serves the same download at `/account/export`.

@@ -1871,6 +1871,10 @@ func (s *Store) Invite(ctx context.Context, doc *Doc, userID int64, role string,
 			return err
 		}
 		if member > 0 {
+			// sharing again takes back an open invitation, also one to take over the document
+			if _, err := s.exec(ctx, tx, `DELETE FROM doc_invitations WHERE doc_pk = ? AND user_id = ?`, doc.PK, userID); err != nil {
+				return err
+			}
 			return s.putDocKeys(ctx, tx, doc.PK, userID, keys)
 		}
 		invited = true
@@ -1931,12 +1935,41 @@ func (s *Store) Invitation(ctx context.Context, userID int64, owner, docID strin
 	return &i, nil
 }
 
-// Accept makes the user a member with the role they were invited with. ErrConflict when they have a document of
-// that id already.
-func (s *Store) Accept(ctx context.Context, i *Invitation, userID int64) error {
+// OfferOwner invites a member with write to take over the document as its owner; they become the owner when they
+// accept the invitation. ErrNotFound when they are not a member, ErrConflict when their role is not write.
+func (s *Store) OfferOwner(ctx context.Context, doc *Doc, userID int64) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		var role string
+		err := s.row(ctx, tx, `SELECT role FROM doc_members WHERE doc_pk = ? AND user_id = ?`, doc.PK, userID).Scan(&role)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if role != "write" {
+			return ErrConflict
+		}
+		_, err = s.exec(ctx, tx, `INSERT INTO doc_invitations (doc_pk, user_id, role, created_at) VALUES (?, ?, 'owner', ?)
+			ON CONFLICT (doc_pk, user_id) DO UPDATE SET role = 'owner', created_at = excluded.created_at`, doc.PK, userID, now())
+		return err
+	})
+}
+
+// Accept makes the user a member with the role they were invited with. An invitation with the role owner transfers
+// the document: the user becomes its owner and the old owner a member with write. ErrConflict when they have a
+// document of that id already, ErrQuota when it does not fit into the new owner's storage.
+func (s *Store) Accept(ctx context.Context, i *Invitation, userID int64, defaultQuota int64) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		var taken int
-		if err := s.row(ctx, tx, `SELECT COUNT(*) FROM doc_members WHERE user_id = ? AND doc_id = ?`, userID, i.DocID).Scan(&taken); err != nil {
+		query := `SELECT COUNT(*) FROM doc_members WHERE user_id = ? AND doc_id = ?`
+		args := []any{userID, i.DocID}
+		if i.Role == "owner" {
+			// the new owner may already be a member of this document
+			query += ` AND doc_pk <> ?`
+			args = append(args, i.DocPK)
+		}
+		if err := s.row(ctx, tx, query, args...).Scan(&taken); err != nil {
 			return err
 		}
 		if taken > 0 {
@@ -1949,12 +1982,65 @@ func (s *Store) Accept(ctx context.Context, i *Invitation, userID int64) error {
 		if n == 0 {
 			return ErrNotFound
 		}
+		if i.Role == "owner" {
+			return s.transferOwner(ctx, tx, i, userID, defaultQuota)
+		}
 		_, err = s.exec(ctx, tx, `INSERT INTO doc_members (doc_pk, user_id, doc_id, role) VALUES (?, ?, ?, ?)`, i.DocPK, userID, i.DocID, i.Role)
 		return err
 	})
 }
 
-// Uninvite takes an invitation back, or declines it, with the invitee's copies of the keys.
+// transferOwner makes the invited user the document's owner, in the transaction that took their invitation; the old
+// owner becomes a member with write. ErrQuota when the document does not fit into the new owner's storage.
+func (s *Store) transferOwner(ctx context.Context, tx *sql.Tx, i *Invitation, userID int64, defaultQuota int64) error {
+	if s.postgres {
+		// writes to one user's documents wait for each other, so two transfers cannot overshoot the quota; the
+		// document's row waits too, so an upload in flight cannot slip past the quota check
+		if _, err := s.exec(ctx, tx, `SELECT id FROM users WHERE id = ? FOR NO KEY UPDATE`, userID); err != nil {
+			return err
+		}
+		if _, err := s.exec(ctx, tx, `SELECT pk FROM docs WHERE pk = ? FOR NO KEY UPDATE`, i.DocPK); err != nil {
+			return err
+		}
+	}
+	var docBytes int64
+	if err := s.row(ctx, tx, `SELECT bytes FROM docs WHERE pk = ?`, i.DocPK).Scan(&docBytes); err != nil {
+		return err
+	}
+	var quota, used int64
+	if err := s.row(ctx, tx, `SELECT COALESCE(quota_bytes, ?), (SELECT COALESCE(SUM(bytes), 0) FROM docs WHERE owner_id = ?) FROM users WHERE id = ?`, defaultQuota, userID, userID).Scan(&quota, &used); err != nil {
+		return err
+	}
+	if quota != 0 && used+docBytes > quota {
+		return ErrQuota
+	}
+	// only while the offerer is still the owner: a transfer that another accept finished first ends this one
+	n0, err := s.exec(ctx, tx, `UPDATE docs SET owner_id = ? WHERE pk = ? AND owner_id = ?`, userID, i.DocPK, i.OwnerID)
+	if err != nil {
+		return err
+	}
+	if n0 == 0 {
+		return ErrNotFound
+	}
+	n, err := s.exec(ctx, tx, `UPDATE doc_members SET role = 'owner' WHERE doc_pk = ? AND user_id = ?`, i.DocPK, userID)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		if _, err := s.exec(ctx, tx, `INSERT INTO doc_members (doc_pk, user_id, doc_id, role) VALUES (?, ?, ?, 'owner')`, i.DocPK, userID, i.DocID); err != nil {
+			return err
+		}
+	}
+	if _, err := s.exec(ctx, tx, `UPDATE doc_members SET role = 'write' WHERE doc_pk = ? AND role = 'owner' AND user_id <> ?`, i.DocPK, userID); err != nil {
+		return err
+	}
+	// the deck has a new owner now: no other offer to take it over stays open
+	_, err = s.exec(ctx, tx, `DELETE FROM doc_invitations WHERE doc_pk = ? AND role = 'owner' AND user_id <> ?`, i.DocPK, userID)
+	return err
+}
+
+// Uninvite takes an invitation back, or declines it, with the invitee's copies of the keys — unless they are a
+// member already, whose keys stay.
 func (s *Store) Uninvite(ctx context.Context, docPK, userID int64) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		n, err := s.exec(ctx, tx, `DELETE FROM doc_invitations WHERE doc_pk = ? AND user_id = ?`, docPK, userID)
@@ -1963,6 +2049,13 @@ func (s *Store) Uninvite(ctx context.Context, docPK, userID int64) error {
 		}
 		if n == 0 {
 			return ErrNotFound
+		}
+		var member int
+		if err := s.row(ctx, tx, `SELECT COUNT(*) FROM doc_members WHERE doc_pk = ? AND user_id = ?`, docPK, userID).Scan(&member); err != nil {
+			return err
+		}
+		if member > 0 {
+			return nil
 		}
 		_, err = s.exec(ctx, tx, `DELETE FROM doc_keys WHERE doc_pk = ? AND user_id = ?`, docPK, userID)
 		return err
@@ -2081,7 +2174,8 @@ func (s *Store) HidesKey(ctx context.Context, userID int64, other *User) (bool, 
 	return n > 0, err
 }
 
-// Unshare removes a member (never the owner) and their copies of the keys.
+// Unshare removes a member (never the owner), their copies of the keys and an open invitation, also one to take
+// over the document.
 func (s *Store) Unshare(ctx context.Context, doc *Doc, userID int64) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		n, err := s.exec(ctx, tx, `DELETE FROM doc_members WHERE doc_pk = ? AND user_id = ? AND role <> 'owner'`, doc.PK, userID)
@@ -2090,6 +2184,9 @@ func (s *Store) Unshare(ctx context.Context, doc *Doc, userID int64) error {
 		}
 		if n == 0 {
 			return ErrNotFound
+		}
+		if _, err := s.exec(ctx, tx, `DELETE FROM doc_invitations WHERE doc_pk = ? AND user_id = ?`, doc.PK, userID); err != nil {
+			return err
 		}
 		_, err = s.exec(ctx, tx, `DELETE FROM doc_keys WHERE doc_pk = ? AND user_id = ?`, doc.PK, userID)
 		return err
