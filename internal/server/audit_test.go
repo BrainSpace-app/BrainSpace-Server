@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -96,5 +98,59 @@ func TestOldAuditEventsArePruned(t *testing.T) {
 				t.Fatalf("after an event:\n%s", audited)
 			}
 		})
+	}
+}
+
+func TestTheAdminPageListsTheAuditLog(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			ctx := context.Background()
+			f.addUser("ada", "correct horse battery")
+			ada, _ := f.store.UserByName(ctx, "ada")
+			if err := f.store.SetRole(ctx, ada.ID, store.RoleAdmin); err != nil {
+				t.Fatal(err)
+			}
+			old := time.Now().Add(-time.Hour)
+			for i := range auditPageSize + 5 {
+				e := store.AuditEntry{At: old, Level: "INFO", Event: "event " + strconv.Itoa(i), Details: []store.AuditDetail{{Key: "user", Value: "<bob>"}}}
+				if i == 0 {
+					e.Level = "WARN"
+				}
+				if err := f.store.AddAudit(ctx, e); err != nil {
+					t.Fatal(err)
+				}
+			}
+			window, page := f.adminWindow("ada", "correct horse battery")
+			for _, want := range []string{"Audit log", "signed in to the account page", `<span class="muted">user</span> &lt;bob&gt;`, "event 54", "Older"} {
+				if !strings.Contains(page, want) {
+					t.Errorf("the newest page has no %q\n%s", want, page)
+				}
+			}
+			if strings.Contains(page, ">event 5<") || strings.Contains(page, ">Newest<") {
+				t.Errorf("the newest page goes too far back\n%s", page)
+			}
+			older := regexp.MustCompile(`href="(/admin\?before=\d+)#audit">Older`).FindStringSubmatch(page)
+			if older == nil {
+				t.Fatalf("no link to older events\n%s", page)
+			}
+			status, page := get(t, window, f.server.URL+older[1])
+			if status != 200 || !strings.Contains(page, `class="warning">event 0<`) || !strings.Contains(page, ">event 5<") ||
+				strings.Contains(page, ">event 6<") || !strings.Contains(page, ">Newest<") || strings.Contains(page, ">Older<") {
+				t.Fatalf("the older page: %d\n%s", status, page)
+			}
+		})
+	}
+}
+
+func TestTheAdminPageSaysWhenNoAuditEventsAreKept(t *testing.T) {
+	f := start(t, "", func(c *config.Config) { c.AuditRetention = 0 })
+	f.addUser("ada", "correct horse battery")
+	ada, _ := f.store.UserByName(context.Background(), "ada")
+	if err := f.store.SetRole(context.Background(), ada.ID, store.RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	if _, page := f.adminWindow("ada", "correct horse battery"); !strings.Contains(page, "AUDIT_DAYS is 0") {
+		t.Fatalf("no word on AUDIT_DAYS\n%s", page)
 	}
 }
