@@ -360,9 +360,10 @@ it over.
 
 The server logs sign-ins (with the way and the address), wrong passwords and the tries it refuses after them,
 refused sign-ins through a provider, new accounts (registered or made through a provider), confirmed addresses,
-passwords set through a mail, and the start, role changes and end of sharing. It also logs the changes made on the
-account and administration pages, linked and unlinked sign-in methods, devices signed out, and refresh tokens that
-came back after they were used. What `brainspace-sync` changes from the command line is not in the server's log.
+passwords set through a mail, the start, role changes and end of sharing, and offered and transferred ownership. It
+also logs the changes made on the account and administration pages, linked and unlinked sign-in methods, devices
+signed out (also by a provider's back-channel logout, and the logout tokens it refuses), and refresh tokens that came
+back after they were used. What `brainspace-sync` changes from the command line is not in the server's log.
 
 These events are the audit log. Each one is a JSON line on stdout, with `time`, `level` (`INFO`, or `WARN` for wrong
 passwords and refused sign-ins), `msg` (what happened) and the details, for example
