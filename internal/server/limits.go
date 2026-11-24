@@ -153,11 +153,11 @@ func (a *allowance) release() {
 	}
 }
 
-// limited answers 429 to an address that sends too many requests to the sign-in routes.
 func setRetryAfter(w http.ResponseWriter, wait time.Duration) {
 	w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
 }
 
+// limited answers 429 to an address that sends too many requests to the sign-in routes.
 func (s *Server) limited(next http.HandlerFunc) http.HandlerFunc {
 	if s.limiter == nil {
 		return next
@@ -173,7 +173,6 @@ func (s *Server) limited(next http.HandlerFunc) http.HandlerFunc {
 			fail(w, http.StatusTooManyRequests, "too many requests")
 			return
 		}
-		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
 		s.message(w, http.StatusTooManyRequests, "Too many attempts", "Wait a minute, then try again.")
 	}
 }
