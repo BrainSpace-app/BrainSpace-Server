@@ -60,7 +60,11 @@ func (s *Server) listSessions(w http.ResponseWriter, r *http.Request, user *stor
 	}
 	out := []entry{}
 	for _, x := range sessions {
-		out = append(out, entry{ID: sessionID(x.ID), Name: x.Name, CreatedAt: known(x.CreatedAt), LastUsedAt: known(x.LastUsedAt),
+		name := x.Name
+		if x.AccountPage {
+			name = "Account page"
+		}
+		out = append(out, entry{ID: sessionID(x.ID), Name: name, CreatedAt: known(x.CreatedAt), LastUsedAt: known(x.LastUsedAt),
 			EndsAt: x.EndsAt, Current: x.ID == current})
 	}
 	writeJSON(w, http.StatusOK, out)
