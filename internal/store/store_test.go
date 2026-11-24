@@ -205,3 +205,41 @@ func TestDeckSizes(t *testing.T) {
 		t.Fatalf("bob's deck sizes: %+v", sizes)
 	}
 }
+
+func TestTheAuditLogListsNewestFirstAndPrunes(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, "", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Now()
+	for i, event := range []string{"old", "first", "second", "third"} {
+		at := now.Add(time.Duration(i) * time.Second)
+		if event == "old" {
+			at = now.Add(-48 * time.Hour)
+		}
+		if err := s.AddAudit(ctx, AuditEntry{At: at, Level: "INFO", Event: event, Details: []AuditDetail{{"user", "ada"}, {"n", event}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	since := now.Add(-24 * time.Hour)
+	page, err := s.Audit(ctx, since, 0, 2)
+	if err != nil || len(page) != 2 || page[0].Event != "third" || page[1].Event != "second" {
+		t.Fatalf("the newest two: %+v %v", page, err)
+	}
+	if d := page[0].Details; len(d) != 2 || d[0] != (AuditDetail{"user", "ada"}) || d[1] != (AuditDetail{"n", "third"}) {
+		t.Fatalf("the details in their order: %+v", d)
+	}
+	older, err := s.Audit(ctx, since, page[1].ID, 10)
+	if err != nil || len(older) != 1 || older[0].Event != "first" {
+		t.Fatalf("older than the second, without the expired one: %+v %v", older, err)
+	}
+	if n, err := s.PruneAudit(ctx, since); err != nil || n != 1 {
+		t.Fatalf("pruned %d %v, want the old one", n, err)
+	}
+	all, err := s.Audit(ctx, time.Time{}, 0, 10)
+	if err != nil || len(all) != 3 {
+		t.Fatalf("after pruning: %+v %v", all, err)
+	}
+}

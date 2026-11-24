@@ -245,7 +245,7 @@ func (s *Server) accountDelete(w http.ResponseWriter, r *http.Request) {
 			s.failStore(w, err)
 			return
 		}
-		s.log.Info("account deleted on the account page", "user", user.Name, "address", s.clientIP(r))
+		s.auditInfo(r.Context(), "account deleted on the account page", "user", user.Name, "address", s.clientIP(r))
 		http.SetCookie(w, &http.Cookie{Name: accountCookie, Path: "/", MaxAge: -1})
 		http.Redirect(w, r, "/account/signed-out", http.StatusSeeOther)
 	}
@@ -271,7 +271,7 @@ func (s *Server) apiDeleteAccount(w http.ResponseWriter, r *http.Request, user *
 			s.failStore(w, err)
 			return
 		}
-		s.log.Info("account deleted through the API", "user", user.Name, "address", s.clientIP(r))
+		s.auditInfo(r.Context(), "account deleted through the API", "user", user.Name, "address", s.clientIP(r))
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
@@ -289,7 +289,7 @@ func (s *Server) checkDeletePassword(r *http.Request, user *store.User, password
 	}
 	if !CheckPassword(user.PasswordHash, password) {
 		s.failures.add(user.Name, client)
-		s.log.Warn("account deletion with a wrong password", "user", user.Name, "address", client)
+		s.auditWarn(r.Context(), "account deletion with a wrong password", "user", user.Name, "address", client)
 		return 0, "The password is wrong."
 	}
 	s.failures.clear(user.Name, client)
@@ -306,7 +306,7 @@ func (s *Server) deleteTheAccount(ctx context.Context, user *store.User) error {
 	}
 	for _, d := range docs {
 		if len(d.Members) > 0 {
-			s.log.Info("shared deck deleted with its owner's account", "doc", d.ID, "owner", user.Name, "members", len(d.Members))
+			s.auditInfo(ctx, "shared deck deleted with its owner's account", "doc", d.ID, "owner", user.Name, "members", len(d.Members))
 		}
 		s.hub.tell(d.Members, d.ID)
 		for _, id := range d.Invited {

@@ -852,9 +852,9 @@ func (s *Server) putMember(w http.ResponseWriter, r *http.Request, user *store.U
 		return
 	}
 	if added {
-		s.log.Info("shared", "owner", user.Name, "doc", doc.ID, "with", other.Name, "role", body.Role)
+		s.auditInfo(r.Context(), "shared", "owner", user.Name, "doc", doc.ID, "with", other.Name, "role", body.Role)
 	} else {
-		s.log.Info("role changed", "owner", user.Name, "doc", doc.ID, "member", other.Name, "role", body.Role)
+		s.auditInfo(r.Context(), "role changed", "owner", user.Name, "doc", doc.ID, "member", other.Name, "role", body.Role)
 	}
 	s.hub.tell([]int64{other.ID}, doc.ID)
 	w.WriteHeader(http.StatusNoContent)
@@ -898,7 +898,7 @@ func (s *Server) endSharing(ctx context.Context, doc *store.Doc, caller *store.U
 	if err != nil {
 		return err
 	}
-	s.log.Info("sharing ended", "doc", doc.ID, "owner", doc.Owner, "member", other.Name, "by", caller.Name)
+	s.auditInfo(ctx, "sharing ended", "doc", doc.ID, "owner", doc.Owner, "member", other.Name, "by", caller.Name)
 	s.hub.tell([]int64{other.ID}, doc.ID)
 	s.hub.invited(other.ID) // an open offer to take the deck over may have ended with it
 	return nil
@@ -1001,7 +1001,7 @@ func (s *Server) acceptInvitation(w http.ResponseWriter, r *http.Request, user *
 		s.changed(r, doc)
 	}
 	if i.Role == "owner" {
-		s.log.Info("ownership transferred", "doc", i.DocID, "from", i.Owner, "to", user.Name)
+		s.auditInfo(r.Context(), "ownership transferred", "doc", i.DocID, "from", i.Owner, "to", user.Name)
 		for _, m := range alsoOffered {
 			if m.UserID != user.ID {
 				s.hub.invited(m.UserID)
@@ -1095,7 +1095,7 @@ func (s *Server) offerOwner(w http.ResponseWriter, r *http.Request, user *store.
 		s.failStore(w, err)
 		return
 	}
-	s.log.Info("ownership offered", "owner", user.Name, "doc", doc.ID, "to", other.Name)
+	s.auditInfo(r.Context(), "ownership offered", "owner", user.Name, "doc", doc.ID, "to", other.Name)
 	s.hub.invited(other.ID)
 	writeJSON(w, http.StatusAccepted, map[string]string{"state": "invited"})
 }

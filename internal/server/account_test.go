@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -64,7 +65,7 @@ func TestTheAccountPageSession(t *testing.T) {
 			if status, _, _ := post(t, bobWindow, f.server.URL+"/account/name", url.Values{"csrf": {csrf}, "username": {"ada2"}}); status != http.StatusForbidden {
 				t.Fatalf("another session's CSRF token: %d", status)
 			}
-			if strings.Contains(bobPage, "ada") {
+			if regexp.MustCompile(`\bada\b`).MatchString(bobPage) { // a whole word: the random CSRF token may hold "ada"
 				t.Fatal("bob's page shows ada")
 			}
 

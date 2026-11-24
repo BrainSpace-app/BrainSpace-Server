@@ -247,7 +247,7 @@ func (s *Server) accountDeviceEnd(w http.ResponseWriter, r *http.Request) {
 			s.failStore(w, err)
 			return
 		}
-		s.log.Info("signed out one device from the account page", "user", user.Name, "device", x.Name)
+		s.auditInfo(r.Context(), "signed out one device from the account page", "user", user.Name, "device", x.Name)
 		if x.ID == hashToken(cookie) {
 			http.SetCookie(w, &http.Cookie{Name: accountCookie, Path: "/", MaxAge: -1})
 			http.Redirect(w, r, "/account", http.StatusSeeOther)
@@ -352,7 +352,7 @@ func (s *Server) openLink(w http.ResponseWriter, r *http.Request, user *store.Us
 		s.failStore(w, err)
 		return
 	}
-	s.log.Info("link request from the account page", "user", user.Name, "purpose", purpose)
+	s.auditInfo(r.Context(), "link request from the account page", "user", user.Name, "purpose", purpose)
 	http.Redirect(w, r, link, http.StatusSeeOther)
 }
 

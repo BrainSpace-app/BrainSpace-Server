@@ -416,26 +416,23 @@ func TestNewAccountsAreLogged(t *testing.T) {
 		withProvider(idp, nil)(c)
 		c.Auth.Local.Registration = true
 	})
-	var logged strings.Builder
-	f.srv.log = slog.New(slog.NewTextHandler(&logged, nil))
 	window, page, _ := f.authorize()
 	post(t, window, f.server.URL+"/register", url.Values{"request": {formValue(page, "request")}, "username": {"eve"},
 		"email": {"eve@example.org"}, "password": {"long enough pw"}, "repeat": {"long enough pw"}})
 	res, verifier := f.throughProvider("idp")
 	f.exchange(res, verifier)
 	res.Body.Close()
-	for _, line := range []string{`"account created" user=eve`, `"signed in" user=eve with=password`,
-		`"account created" user=grace provider=idp`, `"signed in" user=grace with=idp`} {
-		if !strings.Contains(logged.String(), line) {
-			t.Errorf("not in the log: %s\n%s", line, logged.String())
+	audited := f.audited()
+	for _, line := range []string{"account created user=eve", "signed in user=eve with=password",
+		"account created user=grace provider=idp", "signed in user=grace with=idp"} {
+		if !strings.Contains(audited, line) {
+			t.Errorf("not in the audit log: %s\n%s", line, audited)
 		}
 	}
 }
 
 func TestSignInsAndSharingAreLogged(t *testing.T) {
 	f := start(t, "", nil)
-	var logged strings.Builder
-	f.srv.log = slog.New(slog.NewTextHandler(&logged, nil))
 	f.addUser("ada", "password of ada")
 	f.addUser("bob", "password of bob")
 	window, page, _ := f.authorize()
@@ -446,10 +443,11 @@ func TestSignInsAndSharingAreLogged(t *testing.T) {
 	ada.expect(204, "PUT", "/docs/"+deck+"/members/bob", []byte(`{"role":"read","keys":[]}`))
 	ada.expect(204, "PUT", "/docs/"+deck+"/members/bob", []byte(`{"role":"write","keys":[]}`))
 	bob.expect(204, "DELETE", "/docs/"+deck+"/members/bob", nil)
-	for _, line := range []string{`"sign-in failed" login=ada`, `"signed in" user=ada with=password`, `msg=shared owner=ada doc=` + deck + ` with=bob role=read`,
-		`"role changed" owner=ada doc=` + deck + ` member=bob role=write`, `"sharing ended" doc=` + deck + ` owner=ada member=bob by=bob`} {
-		if !strings.Contains(logged.String(), line) {
-			t.Errorf("not in the log: %s\n%s", line, logged.String())
+	audited := f.audited()
+	for _, line := range []string{"WARN sign-in failed login=ada", "INFO signed in user=ada with=password", "INFO shared owner=ada doc=" + deck + " with=bob role=read",
+		"INFO role changed owner=ada doc=" + deck + " member=bob role=write", "INFO sharing ended doc=" + deck + " owner=ada member=bob by=bob"} {
+		if !strings.Contains(audited, line) {
+			t.Errorf("not in the audit log: %s\n%s", line, audited)
 		}
 	}
 }

@@ -130,6 +130,8 @@ type Config struct {
 	InvitationsRequired bool
 	// InviteLimit is how many invitations one account may send per hour; 0 for no limit.
 	InviteLimit int
+	// AuditRetention is how long the audit log keeps its events in the database; 0 keeps none there.
+	AuditRetention time.Duration
 	// TrustedProxies are the reverse proxies whose X-Forwarded-For names the client's address.
 	TrustedProxies []netip.Prefix
 	// CORSOrigins are the web origins, like https://app.example.org, whose pages may call the API.
@@ -217,6 +219,9 @@ func origins(list string) ([]string, error) {
 	return out, nil
 }
 
+// maxAuditDays is a hundred years, far below where the days would overflow a time.Duration.
+const maxAuditDays = 36500
+
 // Load reads the configuration. A missing config file means local accounts without registration.
 func Load() (*Config, error) {
 	c := &Config{
@@ -258,6 +263,11 @@ func Load() (*Config, error) {
 	if c.InviteLimit, err = strconv.Atoi(env("INVITE_LIMIT", "30")); err != nil || c.InviteLimit < 0 {
 		return nil, fmt.Errorf("INVITE_LIMIT must be a number of invitations per hour, not %q", os.Getenv("INVITE_LIMIT"))
 	}
+	auditDays, err := strconv.Atoi(env("AUDIT_DAYS", "90"))
+	if err != nil || auditDays < 0 || auditDays > maxAuditDays {
+		return nil, fmt.Errorf("AUDIT_DAYS must be a number of days up to %d, not %q", maxAuditDays, os.Getenv("AUDIT_DAYS"))
+	}
+	c.AuditRetention = time.Duration(auditDays) * 24 * time.Hour
 	if c.TrustedProxies, err = prefixes(env("TRUSTED_PROXY", "")); err != nil {
 		return nil, err
 	}

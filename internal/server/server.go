@@ -50,8 +50,10 @@ type Server struct {
 	cfg   *config.Config
 	store *store.Store
 	log   *slog.Logger
-	oidc  map[string]*oidcProvider
-	hub   *hub
+	// auditLines writes the audit log's events as JSON lines, on stdout
+	auditLines *slog.Logger
+	oidc       map[string]*oidcProvider
+	hub        *hub
 	// wrong passwords by user name and address, to slow guessing down
 	failures failures
 	// requests to the sign-in routes by address; nil without a limit
@@ -132,7 +134,7 @@ func bodyTimeoutFor(maxUploadBytes int64) time.Duration {
 // New makes a server. It looks the OIDC providers up; one that cannot be reached is tried again later,
 // one that is set up wrong is an error.
 func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Logger) (*Server, error) {
-	s := &Server{cfg: cfg, store: st, log: log, hub: newHub(), bodyTimeout: bodyTimeoutFor(cfg.MaxUploadBytes),
+	s := &Server{cfg: cfg, store: st, log: log, auditLines: slog.New(slog.NewJSONHandler(os.Stdout, nil)), hub: newHub(), bodyTimeout: bodyTimeoutFor(cfg.MaxUploadBytes),
 		formAction: formAction(cfg.Clients), corsOrigins: webAppOrigins(cfg, append(clientOrigins(cfg.Clients), cfg.CORSOrigins...)),
 		pingEvery: 25 * time.Second, presence: newLimiter(int64(presencePerMinute), time.Minute),
 		presenceSenders: newLimiter(int64(presencePerSenderMinute), time.Minute)}
@@ -161,6 +163,11 @@ func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Log
 		s.mail = smtpMailer{cfg: cfg.Mail}
 	} else if cfg.Auth.Local.Registration {
 		log.Warn("registration is open but the server cannot send mail: anyone can create an account with any email address, unconfirmed; set SMTP_HOST")
+	}
+	// with AUDIT_DAYS lowered or 0, the events stored before go now, not only once another event comes
+	s.swept.once("audit", time.Hour)
+	if _, err := st.PruneAudit(ctx, s.auditSince()); err != nil {
+		return nil, err
 	}
 	if err := s.setupOIDC(ctx); err != nil {
 		return nil, err
