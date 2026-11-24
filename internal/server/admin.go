@@ -241,10 +241,10 @@ func (s *Server) adminSetDisabled(w http.ResponseWriter, r *http.Request, disabl
 		return
 	}
 	if disabled {
-		s.log.Info("account blocked on the administration page", "user", target.Name, "by", user.Name)
+		s.auditInfo(r.Context(), "account blocked on the administration page", "user", target.Name, "by", user.Name)
 		http.Redirect(w, r, "/admin?done=disable", http.StatusSeeOther)
 	} else {
-		s.log.Info("account unblocked on the administration page", "user", target.Name, "by", user.Name)
+		s.auditInfo(r.Context(), "account unblocked on the administration page", "user", target.Name, "by", user.Name)
 		http.Redirect(w, r, "/admin?done=enable", http.StatusSeeOther)
 	}
 }
@@ -278,7 +278,7 @@ func (s *Server) adminQuota(w http.ResponseWriter, r *http.Request) {
 		s.failStore(w, err)
 		return
 	}
-	s.log.Info("quota set on the administration page", "user", target.Name, "by", user.Name, "quota", value)
+	s.auditInfo(r.Context(), "quota set on the administration page", "user", target.Name, "by", user.Name, "quota", value)
 	http.Redirect(w, r, "/admin?done=quota", http.StatusSeeOther)
 }
 
@@ -311,7 +311,7 @@ func (s *Server) adminPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mailTo(r.Context(), target, "reset", resetTTL, "Set a new password for BrainSpace sync",
 		"the administrator of this BrainSpace sync server asked for a link to set a new password for your account. This link works for an hour:", "/reset")
-	s.log.Info("password reset link mailed from the administration page", "user", target.Name, "by", user.Name)
+	s.auditInfo(r.Context(), "password reset link mailed from the administration page", "user", target.Name, "by", user.Name)
 	http.Redirect(w, r, "/admin?done=password", http.StatusSeeOther)
 }
 
@@ -334,7 +334,7 @@ func (s *Server) adminMail(w http.ResponseWriter, r *http.Request) {
 		s.showAdmin(w, r, http.StatusBadRequest, user, cookie, "", "A test mail went to "+to+" a moment ago already.")
 	default:
 		s.send(to, "A test mail from your BrainSpace sync server", "Hello,\n\nthis is a test mail from the BrainSpace sync server. Mail works.")
-		s.log.Info("test mail sent from the administration page", "to", to, "by", user.Name)
+		s.auditInfo(r.Context(), "test mail sent from the administration page", "to", to, "by", user.Name)
 		http.Redirect(w, r, "/admin?done=mail", http.StatusSeeOther)
 	}
 }

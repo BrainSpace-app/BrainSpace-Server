@@ -166,7 +166,7 @@ func (s *Server) unlink(w http.ResponseWriter, r *http.Request, request *store.A
 	case err != nil:
 		s.failStore(w, err)
 	default:
-		s.log.Info("identity unlinked", "user", user.Name, "issuer", identity.Issuer)
+		s.auditInfo(r.Context(), "identity unlinked", "user", user.Name, "issuer", identity.Issuer)
 		s.message(w, http.StatusOK, "Unlinked", "It no longer signs in to "+user.Name+". Go back to the app.")
 	}
 }
@@ -259,7 +259,7 @@ func (s *Server) proveWithPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.usablePassword(user) || !CheckPassword(user.PasswordHash, r.PostFormValue("password")) {
 		s.failures.add(user.Name, client)
-		s.log.Warn("link confirmation with a wrong password", "user", user.Name, "address", client)
+		s.auditWarn(r.Context(), "link confirmation with a wrong password", "user", user.Name, "address", client)
 		s.proofPage(w, r, request, http.StatusUnauthorized, "Wrong password.")
 		return
 	}
@@ -319,7 +319,7 @@ func (s *Server) finishLink(w http.ResponseWriter, r *http.Request, request *sto
 	if !request.LinkProven {
 		owner, err := s.store.UserByIdentity(r.Context(), idToken.Issuer, idToken.Subject)
 		if err != nil || owner.ID != user.ID {
-			s.log.Warn("link confirmation through a provider by someone else", "user", user.Name, "provider", provider.config.ID)
+			s.auditWarn(r.Context(), "link confirmation through a provider by someone else", "user", user.Name, "provider", provider.config.ID)
 			s.endLink(w, r, request)
 			s.message(w, http.StatusForbidden, "Not your account", "This "+provider.config.Name+" account does not sign in to "+user.Name+". Close this window.")
 			return
@@ -342,7 +342,7 @@ func (s *Server) finishLink(w http.ResponseWriter, r *http.Request, request *sto
 		s.failStore(w, err)
 		return
 	}
-	s.log.Info("identity linked", "user", user.Name, "provider", provider.config.ID)
+	s.auditInfo(r.Context(), "identity linked", "user", user.Name, "provider", provider.config.ID)
 	if err := s.followClaims(r.Context(), provider.config, user, claims); err != nil {
 		s.failStore(w, err)
 		return
@@ -383,7 +383,7 @@ func (s *Server) setFirstPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	s.endLink(w, r, request)
 	s.failures.forget(user.Name, user.Email)
-	s.log.Info("password added", "user", user.Name, "address", s.clientIP(r))
+	s.auditInfo(r.Context(), "password added", "user", user.Name, "address", s.clientIP(r))
 	s.message(w, http.StatusOK, "Password set", "The account "+user.Name+" signs in with this password too. Go back to the app.")
 }
 
@@ -418,7 +418,7 @@ func (s *Server) setPassword(w http.ResponseWriter, r *http.Request, user *store
 	}
 	if !CheckPassword(user.PasswordHash, body.Current) {
 		s.failures.add(user.Name, client)
-		s.log.Warn("password change with a wrong password", "user", user.Name, "address", client)
+		s.auditWarn(r.Context(), "password change with a wrong password", "user", user.Name, "address", client)
 		fail(w, http.StatusForbidden, "the current password is wrong")
 		return
 	}
@@ -432,6 +432,6 @@ func (s *Server) setPassword(w http.ResponseWriter, r *http.Request, user *store
 		return
 	}
 	s.failures.forget(user.Name, user.Email)
-	s.log.Info("password changed; other devices signed out", "user", user.Name, "address", client)
+	s.auditInfo(r.Context(), "password changed; other devices signed out", "user", user.Name, "address", client)
 	w.WriteHeader(http.StatusNoContent)
 }

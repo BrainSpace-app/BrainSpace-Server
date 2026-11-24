@@ -102,7 +102,7 @@ func (f *fixture) withMail() *outbox {
 func start(t *testing.T, database string, change func(*config.Config)) *fixture {
 	t.Helper()
 	ctx := context.Background()
-	cfg := &config.Config{DataDir: t.TempDir(), DatabaseURL: database, MaxUploadBytes: 1 << 20, QuotaBytes: 4 << 20}
+	cfg := &config.Config{DataDir: t.TempDir(), DatabaseURL: database, MaxUploadBytes: 1 << 20, QuotaBytes: 4 << 20, AuditRetention: 90 * 24 * time.Hour}
 	cfg.Auth.Local.Enabled = true
 	st, err := store.Open(ctx, database, cfg.DataDir)
 	if err != nil {
@@ -110,7 +110,7 @@ func start(t *testing.T, database string, change func(*config.Config)) *fixture 
 	}
 	if database != "" {
 		// every test starts with an empty Postgres
-		for _, table := range []string{"user_blocks", "doc_invitations", "mail_tokens", "media", "doc_keys", "doc_updates", "doc_members", "docs", "tokens", "sessions", "auth_requests", "identities", "users"} {
+		for _, table := range []string{"audit", "user_blocks", "doc_invitations", "mail_tokens", "media", "doc_keys", "doc_updates", "doc_members", "docs", "tokens", "sessions", "auth_requests", "identities", "users"} {
 			if _, err := st.Exec(ctx, "DELETE FROM "+table); err != nil {
 				t.Fatal(err)
 			}
@@ -128,6 +128,7 @@ func start(t *testing.T, database string, change func(*config.Config)) *fixture 
 	if err != nil {
 		t.Fatal(err)
 	}
+	srv.auditLines = slog.New(slog.NewJSONHandler(io.Discard, nil))
 	handler = srv.Handler()
 	f.srv = srv
 	t.Cleanup(func() {

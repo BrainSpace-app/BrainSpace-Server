@@ -822,9 +822,9 @@ func (s *Server) putMember(w http.ResponseWriter, r *http.Request, user *store.U
 		return
 	}
 	if added {
-		s.log.Info("shared", "owner", user.Name, "doc", doc.ID, "with", other.Name, "role", body.Role)
+		s.auditInfo(r.Context(), "shared", "owner", user.Name, "doc", doc.ID, "with", other.Name, "role", body.Role)
 	} else {
-		s.log.Info("role changed", "owner", user.Name, "doc", doc.ID, "member", other.Name, "role", body.Role)
+		s.auditInfo(r.Context(), "role changed", "owner", user.Name, "doc", doc.ID, "member", other.Name, "role", body.Role)
 	}
 	s.hub.tell([]int64{other.ID}, doc.ID)
 	w.WriteHeader(http.StatusNoContent)
@@ -860,7 +860,7 @@ func (s *Server) deleteMember(w http.ResponseWriter, r *http.Request, user *stor
 		s.failStore(w, err)
 		return
 	}
-	s.log.Info("sharing ended", "doc", doc.ID, "owner", doc.Owner, "member", other.Name, "by", user.Name)
+	s.auditInfo(r.Context(), "sharing ended", "doc", doc.ID, "owner", doc.Owner, "member", other.Name, "by", user.Name)
 	s.hub.tell([]int64{other.ID}, doc.ID)
 	w.WriteHeader(http.StatusNoContent)
 }

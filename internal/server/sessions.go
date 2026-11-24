@@ -82,7 +82,7 @@ func (s *Server) endSession(w http.ResponseWriter, r *http.Request, user *store.
 				s.failStore(w, err)
 				return
 			}
-			s.log.Info("signed out one device", "user", user.Name, "device", x.Name)
+			s.auditInfo(r.Context(), "signed out one device", "user", user.Name, "device", x.Name)
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}

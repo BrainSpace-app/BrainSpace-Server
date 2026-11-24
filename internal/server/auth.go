@@ -501,7 +501,7 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, request *store.A
 		s.expired(w)
 		return
 	}
-	s.log.Info("signed in", "user", user.Name, "with", with, "address", s.clientIP(r))
+	s.auditInfo(r.Context(), "signed in", "user", user.Name, "with", with, "address", s.clientIP(r))
 	back, _ := url.Parse(request.RedirectURI)
 	query := back.Query()
 	query.Set("code", code)
@@ -572,7 +572,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	client := s.clientIP(r)
 	if wait := s.failures.wait(name, client); wait > 0 {
-		s.log.Warn("sign-in refused after wrong passwords", "login", loggedLogin(name), "address", client, "wait", wait.Round(time.Second))
+		s.auditWarn(r.Context(), "sign-in refused after wrong passwords", "login", loggedLogin(name), "address", client, "wait", wait.Round(time.Second))
 		again(http.StatusTooManyRequests, fmt.Sprintf("Too many wrong passwords. Try again in %d seconds.", int(wait.Seconds())+1))
 		return
 	}
@@ -584,7 +584,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	if !CheckPassword(hash, r.PostFormValue("password")) || err != nil || user.Disabled || user.PasswordHash == "" {
 		s.failures.add(name, client)
-		s.log.Warn("sign-in failed", "login", loggedLogin(name), "address", client)
+		s.auditWarn(r.Context(), "sign-in failed", "login", loggedLogin(name), "address", client)
 		again(http.StatusUnauthorized, "Wrong email, user name or password.")
 		return
 	}
@@ -726,7 +726,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		s.failStore(w, err)
 		return
 	}
-	s.log.Info("account created", "user", user.Name, "address", s.clientIP(r))
+	s.auditInfo(r.Context(), "account created", "user", user.Name, "address", s.clientIP(r))
 	if s.mail == nil {
 		// a server that cannot send mail takes the address as given
 		s.finish(w, r, request, user, "password", safeNext(r.PostFormValue("next")))
@@ -752,7 +752,7 @@ func (s *Server) createAccount(ctx context.Context, name, email, passwordHash st
 			return nil, err
 		}
 		if n > 0 {
-			s.log.Info("deleted accounts whose address was never confirmed", "count", n)
+			s.auditInfo(ctx, "deleted accounts whose address was never confirmed", "count", n)
 		}
 	}
 	return s.store.CreateUserReplacingUnconfirmed(ctx, name, email, passwordHash)
@@ -779,7 +779,7 @@ func (s *Server) verify(w http.ResponseWriter, r *http.Request) {
 		s.messageBack(w, r, http.StatusBadRequest, "This link no longer works", "It was used already or is too old. Sign in from the app; if your address still needs confirming, you can have a new link sent there.")
 		return
 	}
-	s.log.Info("email address confirmed", "user", user.Name)
+	s.auditInfo(r.Context(), "email address confirmed", "user", user.Name)
 	s.messageBack(w, r, http.StatusOK, "Your email address is confirmed", "Go back to the app and sign in.")
 }
 
@@ -844,7 +844,7 @@ func (s *Server) reset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.failures.forget(user.Name, user.Email)
-	s.log.Info("password set through the mailed link; signed out everywhere", "user", user.Name, "address", s.clientIP(r))
+	s.auditInfo(r.Context(), "password set through the mailed link; signed out everywhere", "user", user.Name, "address", s.clientIP(r))
 	s.messageBack(w, r, http.StatusOK, "Your password is changed", "Your devices were signed out. Go back to the app and sign in with the new password. Your sync password is still the same.")
 }
 
@@ -1042,7 +1042,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	refused := func(why string) {
-		s.log.Warn("OIDC sign-in failed", "provider", provider.config.ID, "reason", why)
+		s.auditWarn(r.Context(), "OIDC sign-in failed", "provider", provider.config.ID, "reason", why)
 		title := "Signing in did not work"
 		if request.LinkUserID != 0 {
 			title = "That did not work"
@@ -1079,7 +1079,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		claims.Email = ""
 	}
 	if why := allowed(provider.config, store.CleanName(claims.Email), all); why != "" {
-		s.log.Warn("OIDC sign-in not allowed", "provider", provider.config.ID, "subject", idToken.Subject, "reason", why)
+		s.auditWarn(r.Context(), "OIDC sign-in not allowed", "provider", provider.config.ID, "subject", idToken.Subject, "reason", why)
 		s.message(w, http.StatusForbidden, "Not allowed", "Your "+provider.config.Name+" account may not use this server. Ask its administrator.")
 		return
 	}
@@ -1091,7 +1091,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	user, err := s.store.UserByIdentity(r.Context(), idToken.Issuer, idToken.Subject)
 	if errors.Is(err, store.ErrNotFound) {
 		if !provider.config.CreatesUsers() {
-			s.log.Warn("OIDC sign-in without an account", "provider", provider.config.ID, "subject", idToken.Subject)
+			s.auditWarn(r.Context(), "OIDC sign-in without an account", "provider", provider.config.ID, "subject", idToken.Subject)
 			s.message(w, http.StatusForbidden, "No account", "You have no account on this server. Ask its administrator.")
 			return
 		}
@@ -1104,7 +1104,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		}
 		user, err = s.store.CreateIdentityUser(r.Context(), idToken.Issuer, idToken.Subject, name, claims.Email)
 		if err == nil {
-			s.log.Info("account created", "user", user.Name, "provider", provider.config.ID, "address", s.clientIP(r))
+			s.auditInfo(r.Context(), "account created", "user", user.Name, "provider", provider.config.ID, "address", s.clientIP(r))
 		}
 	}
 	if err != nil {
@@ -1112,7 +1112,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if user.Disabled {
-		s.log.Warn("OIDC sign-in to a blocked account", "user", user.Name, "provider", provider.config.ID)
+		s.auditWarn(r.Context(), "OIDC sign-in to a blocked account", "user", user.Name, "provider", provider.config.ID)
 		s.message(w, http.StatusForbidden, "Account blocked", "This account is blocked. Ask the server's administrator.")
 		return
 	}
@@ -1143,7 +1143,7 @@ func (s *Server) followClaims(ctx context.Context, p config.OIDCProvider, user *
 				}
 				s.log.Error("role from the provider", "error", err)
 			} else {
-				s.log.Info("role taken over from the provider", "user", user.Name, "role", role)
+				s.auditInfo(ctx, "role taken over from the provider", "user", user.Name, "role", role)
 				user.Role = role
 			}
 		}
@@ -1193,10 +1193,10 @@ func (s *Server) followAddress(ctx context.Context, user *store.User, email stri
 	err := s.store.SetEmail(ctx, user.ID, email, true)
 	switch {
 	case err == nil:
-		s.log.Info("email address taken over from the provider", "user", user.Name)
+		s.auditInfo(ctx, "email address taken over from the provider", "user", user.Name)
 		user.Email, user.EmailVerified = email, true
 	case errors.Is(err, store.ErrEmailTaken):
-		s.log.Info("another account has the provider's address for this account; kept the old one", "user", user.Name)
+		s.auditInfo(ctx, "another account has the provider's address for this account; kept the old one", "user", user.Name)
 	default:
 		s.log.Error("email address from the provider", "error", err)
 	}
@@ -1318,7 +1318,7 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 		grant, err := s.store.UseRefreshToken(r.Context(), client, hashToken(r.PostFormValue("refresh_token")), refreshGrace, s.sessionEnds(""), tokens...)
 		switch {
 		case errors.Is(err, store.ErrReused):
-			s.log.Warn("a used refresh token came again: its sign-in was ended")
+			s.auditWarn(r.Context(), "a used refresh token came again: its sign-in was ended")
 			oauthError(w, "invalid_grant")
 			return
 		case errors.Is(err, store.ErrNotFound):
@@ -1361,6 +1361,6 @@ func (s *Server) logoutAll(w http.ResponseWriter, r *http.Request, user *store.U
 		s.failStore(w, err)
 		return
 	}
-	s.log.Info("signed out everywhere", "user", user.Name)
+	s.auditInfo(r.Context(), "signed out everywhere", "user", user.Name)
 	w.WriteHeader(http.StatusNoContent)
 }
