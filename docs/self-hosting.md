@@ -346,10 +346,11 @@ These events are the audit log. Each one is a JSON line on stdout, with `time`, 
 passwords and refused sign-ins), `msg` (what happened) and the details, for example
 `{"time":"2026-11-24T10:00:00Z","level":"INFO","msg":"signed in","user":"ada","with":"password","address":"203.0.113.7"}`.
 The server's other messages (start, errors) go to stderr as text. `docker compose logs` shows both; to collect the
-audit log apart, read the container's stdout.
+audit log apart, read the container's stdout. A filter that read these events from stderr before, such as a fail2ban
+jail on failed sign-ins, now reads stdout and matches the JSON line.
 
-The server also keeps the events in its database for `AUDIT_DAYS` (default 90, 0 for not at all) and deletes older
-ones, at most once an hour. The administration page lists them, newest first, 50 at a time, with a link to older ones.
+The server also keeps the events in its database for `AUDIT_DAYS` (default 90, at most 36500, 0 for not at all) and
+deletes older ones at its start and, while events come in, at most once an hour. The administration page lists them, newest first, 50 at a time, with a link to older ones.
 They are part of the database's backup; they name users and their addresses, so keep `AUDIT_DAYS` no longer than
 needed.
 

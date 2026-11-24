@@ -28,7 +28,7 @@
   start, role changes and end of sharing are logged.
 - The audit log: sign-ins, changes to accounts and sharing are written to stdout as JSON lines instead of the text
   log on stderr, kept in the database for `AUDIT_DAYS` (default 90, 0 for not at all) and listed on the
-  administration page, 50 at a time.
+  administration page, 50 at a time. A filter that read them from stderr reads stdout now.
 - The docs say that shared decks need no accepting, that the server runs as one instance, and how media ids are
   checked.
 - Clients besides the BrainSpace apps can be registered in `config.yaml` (`clients`), each with the exact addresses it
