@@ -169,7 +169,8 @@ func (s *Server) limited(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		setRetryAfter(w, wait)
-		if r.URL.Path == "/token" || strings.HasPrefix(r.URL.Path, "/api/") {
+		// the machine-called routes answer JSON; the sign-in pages answer a page
+		if r.URL.Path == "/token" || strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/oidc/") {
 			fail(w, http.StatusTooManyRequests, "too many requests")
 			return
 		}
