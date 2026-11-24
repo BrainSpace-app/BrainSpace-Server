@@ -188,7 +188,7 @@ func TestTheAccountStoragePage(t *testing.T) {
 
 			window, _ := f.accountWindow("ada", "correct horse battery")
 			status, page := get(t, window, f.server.URL+"/account/storage")
-			if status != 200 || !strings.Contains(page, deck) || !strings.Contains(page, "used") || !strings.Contains(page, "4.0 MB") {
+			if status != 200 || !strings.Contains(page, deck) || !strings.Contains(page, "used") || !strings.Contains(page, "4 MB") {
 				t.Fatalf("the storage page: %d\n%s", status, page)
 			}
 

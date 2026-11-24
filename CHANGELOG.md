@@ -83,6 +83,10 @@
 - `GET /api/v1/sessions` names a sign-in on the account page "Account page" instead of leaving it unnamed.
 - A failed image upload no longer removes the file of a parallel upload of the same image, or the folder another
   image is about to be written to, and a late second upload of an image no longer replaces the stored one.
+- An administration page at `/admin`, for an administrator's browser session (signed in at `/account`): the user list
+  with name, address, role, quota, storage used and blocked state, and to block or unblock an account (its sign-ins
+  end at once), set its quota, mail it a link to set a new password, and send a test mail. The server's settings are
+  shown read-only. Every form carries a CSRF token and the pages need no JavaScript.
 
 ## 0.1.0 (2026-11-21)
 

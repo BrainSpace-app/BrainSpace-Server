@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/BrainSpace-app/BrainSpace-Server/internal/config"
@@ -192,17 +191,6 @@ func day(t time.Time) string {
 		return "unknown"
 	}
 	return t.UTC().Format("2006-01-02")
-}
-
-// humanBytes writes a size the way people read it.
-func humanBytes(n int64) string {
-	for _, unit := range []string{"TB", "GB", "MB", "KB"} {
-		shift := map[string]int64{"TB": 40, "GB": 30, "MB": 20, "KB": 10}[unit]
-		if n >= 1<<shift {
-			return strconv.FormatFloat(float64(n)/float64(int64(1)<<shift), 'f', 1, 64) + " " + unit
-		}
-	}
-	return strconv.FormatInt(n, 10) + " B"
 }
 
 // --- devices ---

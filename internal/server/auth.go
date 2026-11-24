@@ -154,6 +154,7 @@ var pages = template.Must(template.New("pages").Parse(`
 {{if .Local}}
 <form method="post" action="/login" class="form-grid">
   <input type="hidden" name="request" value="{{.Request}}">
+  {{if .Next}}<input type="hidden" name="next" value="{{.Next}}">{{end}}
   <label>Email or user name<input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus value="{{.Name}}"></label>
   <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
   <button class="primary">Sign in</button>
@@ -316,12 +317,16 @@ type pageData struct {
 	CSRF                   string
 	Confirmed, HasPassword bool
 	SignOutAt              string
+	// IsAdmin tells that the signed-in account is an administrator, for the link to /admin
+	IsAdmin bool
 	// ForAccount tells that the sign-in page is for the account page, not for an app
 	ForAccount bool
-	// Wide makes the panel of the account pages under /account wider, for their lists
+	// Next is where to send the window after signing in to the account page, a path on this server
+	Next string
+	// Wide makes the panel wider, for the lists of the account pages under /account and the administration page
 	Wide bool
-	// the lists those pages show: the account's sign-ins, its linked identities and the providers not linked yet,
-	// its own decks with their sizes, and its documents with their members
+	// the lists the account pages show: the account's sign-ins, its linked identities and the providers not linked
+	// yet, its own decks with their sizes, and its documents with their members
 	Sessions    []sessionRow
 	Identities  []identityRow
 	NotLinked   []config.OIDCProvider
@@ -330,6 +335,8 @@ type pageData struct {
 	Decks       []deckRow
 	// Account links back to the account page on a message page, when the window has its session there
 	Account bool
+	// Admin is the administration page's data; nil on the other pages
+	Admin *adminPage
 }
 
 func (s *Server) page(w http.ResponseWriter, status int, name string, data pageData) {
@@ -486,14 +493,14 @@ func loginHint(hint string) string {
 }
 
 // finish sends the window back to the app with a code for the user who signed in, with a password or through
-// the provider named by with.
-func (s *Server) finish(w http.ResponseWriter, r *http.Request, request *store.AuthRequest, user *store.User, with string) {
+// the provider named by with. next is where a sign-in for the account page sends the window instead.
+func (s *Server) finish(w http.ResponseWriter, r *http.Request, request *store.AuthRequest, user *store.User, with, next string) {
 	if request.LinkUserID != 0 {
 		s.expired(w)
 		return
 	}
 	if request.ForAccount {
-		s.finishAccount(w, r, request, user, "", "")
+		s.finishAccount(w, r, request, user, "", "", next)
 		return
 	}
 	provider := with
@@ -599,7 +606,16 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 			Info: "Confirm your email address first: open the link we sent to " + user.Email + "."})
 		return
 	}
-	s.finish(w, r, request, user, "password")
+	s.finish(w, r, request, user, "password", safeNext(r.PostFormValue("next")))
+}
+
+// safeNext is a path on this server to send a window to after it signed in to the account page, or empty: anything
+// that could send it elsewhere (another host, a scheme-relative address) is refused.
+func safeNext(raw string) string {
+	if raw == "" || raw[0] != '/' || strings.HasPrefix(raw, "//") || strings.ContainsAny(raw, "\\\r\n\t") {
+		return ""
+	}
+	return raw
 }
 
 // loginPage shows the sign-in page again for the sign-in in progress, e.g. coming back from the account form.
@@ -724,7 +740,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	s.log.Info("account created", "user", user.Name, "address", s.clientIP(r))
 	if s.mail == nil {
 		// a server that cannot send mail takes the address as given
-		s.finish(w, r, request, user, "password")
+		s.finish(w, r, request, user, "password", safeNext(r.PostFormValue("next")))
 		return
 	}
 	// the account may have replaced an unconfirmed one that was mailed a moment ago: the new one gets its link too
@@ -1117,10 +1133,10 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if request.ForAccount {
-		s.finishAccount(w, r, request, user, provider.config.ID, raw)
+		s.finishAccount(w, r, request, user, provider.config.ID, raw, "")
 		return
 	}
-	s.finish(w, r, request, user, provider.config.ID)
+	s.finish(w, r, request, user, provider.config.ID, "")
 }
 
 // followClaims gives the account the role and quota the provider's claims say, when the provider is set up for it.
