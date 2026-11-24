@@ -73,6 +73,8 @@ type Server struct {
 	touched recent
 	// image paths an upload is moving into place
 	placing pathLocks
+	// invite links just made, for the administration page to show once
+	newLinks shownOnce
 }
 
 type pathLocks struct {
@@ -145,8 +147,8 @@ func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Log
 	}
 	if cfg.Mail.Enabled() {
 		s.mail = smtpMailer{cfg: cfg.Mail}
-	} else if cfg.Auth.Local.Registration.Form() {
-		log.Warn("registration is open but the server cannot send mail: anyone can create an account with any email address, unconfirmed; set SMTP_HOST")
+	} else if cfg.Auth.Local.Registration.InviteLinks() {
+		log.Warn("people can create accounts but the server cannot send mail: an account keeps any email address it is given, unconfirmed; set SMTP_HOST")
 	}
 	if err := s.setupOIDC(ctx); err != nil {
 		return nil, err
@@ -270,10 +272,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/invite", s.adminInviteLink)
 	mux.HandleFunc("POST /admin/invite/withdraw", s.adminWithdrawInviteLink)
 	mux.HandleFunc("POST /admin/reject", s.adminReject)
-	// the two that can send a mail count toward the sign-in routes' limit
+	// the two that can send a mail to any address count toward the sign-in routes' limit
 	mux.HandleFunc("POST /admin/password", s.limited(s.adminPassword))
 	mux.HandleFunc("POST /admin/mail", s.limited(s.adminMail))
-	mux.HandleFunc("POST /admin/approve", s.limited(s.adminApprove))
+	mux.HandleFunc("POST /admin/approve", s.adminApprove)
 	mux.HandleFunc("GET /link", s.limited(s.link))
 	mux.HandleFunc("POST /link/prove", s.limited(s.proveWithPassword))
 	mux.HandleFunc("POST /link/password", s.limited(s.setFirstPassword))

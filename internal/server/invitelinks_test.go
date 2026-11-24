@@ -262,3 +262,56 @@ func TestApprovalIsMailed(t *testing.T) {
 	}
 	f.signIn("eve", "long enough pw").expect(200, "GET", "/me", nil)
 }
+
+func TestANewInviteLinkIsShownOnce(t *testing.T) {
+	f := start(t, "", func(c *config.Config) { c.Auth.Local.Registration = config.RegistrationInvite })
+	f.addUser("ada", "correct horse battery")
+	if err := f.store.SetRole(context.Background(), f.userID("ada"), store.RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	window, page := f.adminWindow("ada", "correct horse battery")
+	status, page, res := post(t, window, f.server.URL+"/admin/invite", url.Values{"csrf": {formValue(page, "csrf")}, "days": {"7"}})
+	if status != 200 || res.Request.Method != http.MethodGet {
+		t.Fatalf("making a link: %d %s", status, res.Request.Method)
+	}
+	link := newInviteLink(t, page)
+	// reloading the page after the form makes no other link and shows this one no more
+	status, page = get(t, window, res.Request.URL.String())
+	if status != 200 || strings.Contains(page, link) || !strings.Contains(page, "invite link is made") {
+		t.Fatalf("the page reloaded: %d\n%s", status, page)
+	}
+	if links, _ := f.store.InviteLinks(context.Background()); len(links) != 1 {
+		t.Fatalf("the links: %+v", links)
+	}
+	// nor does another browser session
+	other, _ := f.adminWindow("ada", "correct horse battery")
+	shown := f.srv.newLinks.put("another session", link)
+	if _, page := get(t, other, f.server.URL+"/admin?done=invite&link="+shown); strings.Contains(page, link) {
+		t.Fatal("another session sees the link")
+	}
+}
+
+func TestApprovalPagesTellNoAddresses(t *testing.T) {
+	f := start(t, "", func(c *config.Config) { c.Auth.Local.Registration = config.RegistrationApproval })
+	box := f.withMail()
+	if _, err := f.store.CreateConfirmedUser(context.Background(), "ada", "ada@example.org", HashPassword("correct horse battery")); err != nil {
+		t.Fatal(err)
+	}
+	_, taken := f.register("eve", "ada@example.org", "long enough pw")
+	mails := box.count()
+	_, free := f.register("frank", "frank@example.org", "long enough pw")
+	box.next(t, mails)
+	clean := func(page, email string) string {
+		page = strings.ReplaceAll(page, email, "")
+		return strings.ReplaceAll(page, formValue(page, "request"), "")
+	}
+	if clean(taken, "ada@example.org") != clean(free, "frank@example.org") || !strings.Contains(free, "approves new accounts") {
+		t.Fatalf("a taken address answers otherwise:\n%s\n---\n%s", taken, free)
+	}
+	// an unconfirmed account that waits can still have its link sent again
+	window, page, _ := f.authorize()
+	status, page, _ := post(t, window, f.server.URL+"/login", url.Values{"request": {formValue(page, "request")}, "username": {"frank"}, "password": {"long enough pw"}})
+	if status != http.StatusForbidden || !strings.Contains(page, "/verify/resend") {
+		t.Fatalf("signing in unconfirmed while waiting: %d\n%s", status, page)
+	}
+}

@@ -589,14 +589,14 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.failures.clear(name, client)
-	if user.Pending {
-		again(http.StatusForbidden, "An administrator has yet to approve this account. Sign in once that is done.")
-		return
-	}
 	// an account someone created here themselves counts once its address is confirmed
 	if s.mail != nil && user.Email != "" && !user.EmailVerified {
 		s.page(w, http.StatusForbidden, "login", pageData{Title: "Sign in", Request: request.ID, ForAccount: request.ForAccount, Name: name, Unverified: true,
 			Info: "Confirm your email address first: open the link we sent to " + user.Email + "."})
+		return
+	}
+	if user.Pending {
+		again(http.StatusForbidden, "An administrator has yet to approve this account. Sign in once that is done.")
 		return
 	}
 	s.finish(w, r, request, user, "password", safeNext(r.PostFormValue("next")))
@@ -698,16 +698,26 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		again(http.StatusBadRequest, problem)
 		return
 	}
+	pending := s.cfg.Auth.Local.Registration == config.RegistrationApproval
+	waiting := func() {
+		info := "An administrator approves new accounts on this server. Sign in here once that is done."
+		if s.mail != nil {
+			info = "Check your mail: we sent a link to " + email + ". Open it to confirm your address. An administrator approves new accounts on this server; sign in here once that is done."
+		}
+		s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID, ForAccount: request.ForAccount, Name: email, Unverified: s.mail != nil, Info: info})
+	}
 	emailTaken := func() {
 		// not told apart from success where mail can be sent: the page must not reveal who has an account
-		if s.mail != nil {
+		switch {
+		case s.mail != nil && pending:
+			waiting()
+		case s.mail != nil:
 			s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID, ForAccount: request.ForAccount, Name: email,
 				Info: "Check your mail: we sent a link to " + email + ". Open it, then sign in here."})
-			return
+		default:
+			again(http.StatusConflict, "There is an account with this email address already.")
 		}
-		again(http.StatusConflict, "There is an account with this email address already.")
 	}
-	pending := s.cfg.Auth.Local.Registration == config.RegistrationApproval
 	user, err := s.createAccount(r.Context(), store.Registration{Name: name, Email: email, PasswordHash: HashPassword(password), Pending: pending})
 	if errors.Is(err, store.ErrEmailTaken) {
 		emailTaken()
@@ -723,13 +733,11 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	}
 	if pending {
 		s.log.Info("account created, waiting for approval", "user", user.Name, "address", s.clientIP(r))
-		info := "An administrator approves new accounts on this server. Sign in here once that is done."
 		if s.mail != nil {
 			s.mailed.forget("verify " + user.Email)
 			s.sendVerification(r.Context(), user)
-			info = "Check your mail: we sent a link to " + email + ". Open it to confirm your address. An administrator approves new accounts on this server; sign in here once that is done."
 		}
-		s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID, ForAccount: request.ForAccount, Name: email, Info: info})
+		waiting()
 		return
 	}
 	s.log.Info("account created", "user", user.Name, "address", s.clientIP(r))

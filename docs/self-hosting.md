@@ -232,8 +232,8 @@ Set the `SMTP_…` values in `.env` (see [`.env.example`](../.env.example)) and 
 - The pages say the same whether or not an address has an account, and send at most one mail a minute to an address.
 
 Without SMTP the server sends nothing: you set forgotten passwords with `user passwd`, and addresses are taken as
-given, unconfirmed. With open registration, set up mail: without it anyone can create an account with someone else's
-address, and the server says so in its log when it starts. An address that is confirmed later (by `user add`,
+given, unconfirmed. With registration open, by approval or by invite link, set up mail: without it anyone who may
+create an account can give it someone else's address, and the server says so in its log when it starts. An address that is confirmed later (by `user add`,
 `user email`, or an OpenID Connect provider that has checked it) is taken from an account that has it unconfirmed.
 
 The app shows the server's sign-in page in a window of its own. Some providers (Google, for one) refuse to work
@@ -285,16 +285,19 @@ With `registration: approval`, accounts made on the sign-in page are listed unde
 address, whether it is confirmed, and when they registered, and not in the user list. "Approve" lets the account sign
 in, like `user enable`, and mails it so at a confirmed address. "Reject and delete" deletes the account; it never
 signed in, so it holds nothing. Until then, signing in with the right password says that the account waits for
-approval, and a wrong password gets the usual answer. Blocking or unblocking such an account with `user disable` or
-`user enable` also ends its wait. The server mails no administrator about new registrations: look at the page.
+approval (after its address is confirmed, with mail), and a wrong password gets the usual answer. `user enable`
+approves such an account too; `user disable` leaves it waiting. An account whose address is never confirmed is
+deleted like any other (see Mail above), also while it waits. The server mails no administrator about new
+registrations: look at the page.
 
 Under "Invite links" (with `registration: invite`, `approval` or `true`), the page makes a link that creates one
 account: it works for 1 to 90 days (default 7), gives the account a quota (megabytes, `0` for no limit, `default` for
 `QUOTA_MB`), and can carry a note for you, such as whom it is for. The link, `<PUBLIC_URL>/invite?token=…`, is shown
 once; the server keeps only a hash of it. Send it to the person yourself. It opens a form for the email address, user
-name and password; the new account needs no approval, and with mail it confirms its address as usual. Once used, the
-link no longer works and leaves the list; until then you can withdraw it. Links work only while the registration
-mode allows them. Opening `/invite` counts toward `RATE_LIMIT`.
+name and password; the new account needs no approval, and with mail it confirms its address as usual. As the link
+cannot be used again, the account is kept while its address is unconfirmed, and nobody else's registration replaces
+it. Once used, the link no longer works and leaves the list; until then you can withdraw it. Links work only while
+the registration mode allows them. Opening `/invite` counts toward `RATE_LIMIT`.
 
 Below the list, the page shows the server's settings read-only: the public URL, whether password sign-in and
 registration are on, mail, the OpenID Connect providers and whether they can be reached, and the limits

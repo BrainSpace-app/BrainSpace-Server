@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -195,6 +196,7 @@ var adminNotices = map[string]string{
 	"approve":  "The account is approved and can sign in.",
 	"reject":   "The registration is rejected and the account deleted.",
 	"withdraw": "The invite link is withdrawn.",
+	"invite":   "The invite link is made.",
 }
 
 // admin shows the administration page. A window without a browser session is sent to sign in first.
@@ -242,6 +244,9 @@ func (s *Server) showAdmin(w http.ResponseWriter, r *http.Request, status int, u
 		return
 	}
 	data.Error, data.Info = problem, adminNotices[done]
+	if done == "invite" {
+		data.Admin.NewLink = s.newLinks.take(hashToken(cookie), r.URL.Query().Get("link"))
+	}
 	s.page(w, status, "admin", data)
 }
 
@@ -425,14 +430,14 @@ func (s *Server) adminInviteLink(w http.ResponseWriter, r *http.Request) {
 	}
 	note := strings.TrimSpace(r.PostFormValue("note"))
 	days, quotaValue := strings.TrimSpace(r.PostFormValue("days")), strings.TrimSpace(r.PostFormValue("quota"))
-	data, err := s.adminData(r.Context(), user, cookie)
-	if err != nil {
-		s.failStore(w, err)
-		return
-	}
-	data.Admin.InviteNote, data.Admin.InviteDays, data.Admin.InviteQuota = note, days, quotaValue
 	again := func(problem string) {
+		data, err := s.adminData(r.Context(), user, cookie)
+		if err != nil {
+			s.failStore(w, err)
+			return
+		}
 		data.Error = problem
+		data.Admin.InviteNote, data.Admin.InviteDays, data.Admin.InviteQuota = note, days, quotaValue
 		s.page(w, http.StatusBadRequest, "admin", data)
 	}
 	n, err := strconv.Atoi(days)
@@ -457,12 +462,52 @@ func (s *Server) adminInviteLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.log.Info("invite link made on the administration page", "by", user.Name, "days", n, "quota", quotaValue)
-	if data, err = s.adminData(r.Context(), user, cookie); err != nil {
-		s.failStore(w, err)
-		return
+	// redirected, so reloading the page does not make another link; the page shows this one once
+	shown := s.newLinks.put(hashToken(cookie), s.cfg.PublicURL+"/invite?token="+token)
+	http.Redirect(w, r, "/admin?done=invite&link="+shown, http.StatusSeeOther)
+}
+
+// shownOnce keeps values for one browser session to take once, within a few minutes.
+type shownOnce struct {
+	mu     sync.Mutex
+	values map[string]shownValue
+}
+
+type shownValue struct {
+	session, value string
+	until          time.Time
+}
+
+const shownFor = 5 * time.Minute
+
+// put keeps the value for the session and returns the id to take it with.
+func (o *shownOnce) put(session, value string) string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	now := time.Now()
+	if o.values == nil {
+		o.values = map[string]shownValue{}
 	}
-	data.Admin.NewLink = s.cfg.PublicURL + "/invite?token=" + token
-	s.page(w, http.StatusOK, "admin", data)
+	for id, v := range o.values {
+		if now.After(v.until) {
+			delete(o.values, id)
+		}
+	}
+	id := randomToken()
+	o.values[id] = shownValue{session: session, value: value, until: now.Add(shownFor)}
+	return id
+}
+
+// take returns the value kept under the id for the session and forgets it; empty when there is none.
+func (o *shownOnce) take(session, id string) string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	v, ok := o.values[id]
+	if !ok || v.session != session || time.Now().After(v.until) {
+		return ""
+	}
+	delete(o.values, id)
+	return v.value
 }
 
 // adminWithdrawInviteLink deletes an invite link that was not used yet.
