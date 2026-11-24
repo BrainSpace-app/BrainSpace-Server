@@ -7,6 +7,8 @@ auth:
     enabled: true
     # true: anyone who reaches the server can create an account on the sign-in page, with their email address.
     # false: you add accounts with `docker compose exec server brainspace-sync user add <name> <email>`.
+    # invite: only someone with an invite link an administrator made on <PUBLIC_URL>/admin.
+    # approval: anyone, but an administrator approves each new account on <PUBLIC_URL>/admin first.
     registration: false
 
   # Signing in through OpenID Connect providers (Keycloak, Authentik, Authelia, Entra ID, Google, …).

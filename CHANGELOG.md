@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `auth.local.registration` also takes `invite` and `approval`. With `invite`, only someone with an invite link
+  creates an account; with `approval`, accounts made on the sign-in page sign in once an administrator approves them.
+  The administration page makes invite links (single use, 1 to 90 days, a preset quota and a note), lists and
+  withdraws them, and approves or rejects waiting registrations. `/api/v1/info` names the mode in
+  `auth.registrationMode` (feature `registration-mode`). `user enable` approves an account too.
 - Stored password hashes whose parameters cost much more than the server's own (more than four times the memory
   times passes), or that are not written exactly in the usual format, are refused.
 - Request bodies have 10 minutes to arrive (more with a `MAX_UPLOAD_MB` above 64) and get `408` after that, and idle

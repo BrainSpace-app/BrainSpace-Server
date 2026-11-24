@@ -81,7 +81,7 @@ their email address or their user name. For more, copy
 auth:
   local:
     enabled: true          # accounts with an email address and a password on this server
-    registration: false    # true: anyone who reaches the server can create an account on the sign-in page
+    registration: false    # true: anyone can create an account on the sign-in page; invite, approval: see below
   oidc:
     enabled: true
     providers:
@@ -102,6 +102,17 @@ auth:
 
 - `auth.local.enabled: false` removes the password form; `auth.oidc.enabled: false` removes all providers. At least
   one way must be enabled, or the server does not start.
+- `auth.local.registration` says who may create an account with a password themselves:
+  - `false` (the default): nobody; you add accounts with `user add`.
+  - `true`: anyone who reaches the server, on the sign-in page.
+  - `invite`: only someone with an invite link that an administrator made on the [administration
+    page](#the-administration-page). The sign-in page offers no form to create an account.
+  - `approval`: anyone, on the sign-in page, but the account signs in only once an administrator approves it on the
+    administration page. Someone with an invite link needs no approval.
+
+  Invite links work with `invite`, `approval` and `true`; with `true` they only set the quota. The mode applies to
+  accounts with a password; accounts made through a provider follow its `create_users`. `/api/v1/info` names the mode
+  in `auth.registrationMode`.
 - Each provider gets a button on the sign-in page. At the provider, register a confidential client with the redirect
   address `<PUBLIC_URL>/oidc/<id>/callback`. The server signs in there with PKCE (S256) as well as the secret.
 - `create_users: true` lets anyone who can sign in at the provider get an account here. For a public provider
@@ -211,8 +222,8 @@ Set the `SMTP_…` values in `.env` (see [`.env.example`](../.env.example)) and 
   password. The link works once, for an hour; setting the password signs the account out on all devices. An account
   that has no password (it signs in only through a provider) gets no link, and a new address ends the links sent
   to the old one.
-- Someone who creates an account themselves (with `registration: true`) gets a link to confirm their address and can
-  sign in after opening it. An address you give with `user add` or `user email` needs no confirming.
+- Someone who creates an account themselves (with `registration: true`, `approval`, or an invite link) gets a link
+  to confirm their address and can sign in after opening it. An address you give with `user add` or `user email` needs no confirming.
 - An account that was never confirmed does not hold its address: someone else who creates an account with it
   replaces it, and whoever opens the newest link the address gets owns the account (the mail names it). Once its link
   no longer works (48 hours, longer when a new link was asked for), such an account is deleted the next time someone
@@ -244,7 +255,7 @@ docker compose exec server brainspace-sync user add [--admin] <name> [email]
 docker compose exec server brainspace-sync user email <name> <email>   # the address to sign in and reset the password with
 docker compose exec server brainspace-sync user passwd <name>
 docker compose exec server brainspace-sync user disable <name>    # blocks the account and signs it out everywhere
-docker compose exec server brainspace-sync user enable <name>
+docker compose exec server brainspace-sync user enable <name>     # unblocks the account, or approves one that waits for approval
 docker compose exec server brainspace-sync user signout <name>    # signs the account out on every device, e.g. after a lost phone
 docker compose exec server brainspace-sync user delete <name>     # asks for the name again, then deletes the account and its decks; refused while it shares decks
 docker compose exec server brainspace-sync user admin <name> [off]   # make the account an administrator, or a user again
@@ -269,6 +280,21 @@ The user list shows each account's name, email address, role, quota, storage use
 - mail the account a link to set a new password, the same link "Forgot your password?" sends, only to an address the
   account has confirmed, so the link cannot go to someone else;
 - send a test mail through the configured mailer, to the address in the form or the administrator's own.
+
+With `registration: approval`, accounts made on the sign-in page are listed under "Waiting for approval", with their
+address, whether it is confirmed, and when they registered, and not in the user list. "Approve" lets the account sign
+in, like `user enable`, and mails it so at a confirmed address. "Reject and delete" deletes the account; it never
+signed in, so it holds nothing. Until then, signing in with the right password says that the account waits for
+approval, and a wrong password gets the usual answer. Blocking or unblocking such an account with `user disable` or
+`user enable` also ends its wait. The server mails no administrator about new registrations: look at the page.
+
+Under "Invite links" (with `registration: invite`, `approval` or `true`), the page makes a link that creates one
+account: it works for 1 to 90 days (default 7), gives the account a quota (megabytes, `0` for no limit, `default` for
+`QUOTA_MB`), and can carry a note for you, such as whom it is for. The link, `<PUBLIC_URL>/invite?token=…`, is shown
+once; the server keeps only a hash of it. Send it to the person yourself. It opens a form for the email address, user
+name and password; the new account needs no approval, and with mail it confirms its address as usual. Once used, the
+link no longer works and leaves the list; until then you can withdraw it. Links work only while the registration
+mode allows them. Opening `/invite` counts toward `RATE_LIMIT`.
 
 Below the list, the page shows the server's settings read-only: the public URL, whether password sign-in and
 registration are on, mail, the OpenID Connect providers and whether they can be reached, and the limits
@@ -336,7 +362,8 @@ for the others too. The owner ends the sharing first.
 ## The log
 
 The server logs sign-ins (with the way and the address), wrong passwords and the tries it refuses after them,
-refused sign-ins through a provider, new accounts (registered or made through a provider), confirmed addresses,
+refused sign-ins through a provider, new accounts (registered, through an invite link, or made through a provider),
+approvals, rejections and invite links made or withdrawn on the administration page, confirmed addresses,
 passwords set through a mail, and the start, role changes and end of sharing. What `brainspace-sync` changes from the
 command line is not in the server's log.
 
