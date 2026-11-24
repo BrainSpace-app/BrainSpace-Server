@@ -848,22 +848,30 @@ func (s *Server) deleteMember(w http.ResponseWriter, r *http.Request, user *stor
 		fail(w, http.StatusNotFound, "not found")
 		return
 	}
-	err := s.store.Unshare(r.Context(), doc, other.ID)
-	if errors.Is(err, store.ErrNotFound) && doc.Role == "owner" {
-		if err = s.store.Uninvite(r.Context(), doc.PK, other.ID); err == nil {
-			s.hub.invited(other.ID)
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-	}
-	if err != nil {
+	if err := s.endSharing(r.Context(), doc, user, other); err != nil {
 		s.failStore(w, err)
 		return
 	}
-	s.log.Info("sharing ended", "doc", doc.ID, "owner", doc.Owner, "member", other.Name, "by", user.Name)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// endSharing takes the user off the document, or their invitation back when the caller owns it and they are no
+// member yet, and tells their apps.
+func (s *Server) endSharing(ctx context.Context, doc *store.Doc, caller *store.User, other *store.User) error {
+	err := s.store.Unshare(ctx, doc, other.ID)
+	if errors.Is(err, store.ErrNotFound) && doc.Role == "owner" {
+		if err = s.store.Uninvite(ctx, doc.PK, other.ID); err == nil {
+			s.hub.invited(other.ID)
+			return nil
+		}
+	}
+	if err != nil {
+		return err
+	}
+	s.log.Info("sharing ended", "doc", doc.ID, "owner", doc.Owner, "member", other.Name, "by", caller.Name)
 	s.hub.tell([]int64{other.ID}, doc.ID)
 	s.hub.invited(other.ID) // an open offer to take the deck over may have ended with it
-	w.WriteHeader(http.StatusNoContent)
+	return nil
 }
 
 func (s *Server) invite(w http.ResponseWriter, r *http.Request, user *store.User, doc *store.Doc, other *store.User, role string, keys []store.DocKey, again bool) {

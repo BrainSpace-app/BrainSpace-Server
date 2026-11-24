@@ -12,6 +12,11 @@
   the sign-ins the token's `sid` names, or with only `sub` every sign-in of that identity. The token is checked
   against the provider's keys, issuer, audience and the back-channel-logout event; an unknown `sid` or `sub` ends
   nothing. The endpoint counts toward `RATE_LIMIT`.
+- The account pages under `/account` (feature `account`) go on from the profile page: `/account/devices` lists the
+  sign-ins and signs one out (as `DELETE /api/v1/sessions/{id}`), `/account/methods` lists the linked providers and
+  unlinks them or sets a first password, `/account/storage` shows the per-deck sizes against the quota (also as JSON
+  at `GET /api/v1/account/storage`), and `/account/decks` lists the own and shared decks and leaves a deck or ends
+  sharing with a member (as `DELETE /api/v1/docs/{doc}/members/{name}`). Every form carries a CSRF token.
 - With `WEB_APP_DIR` (a directory of a built web app's static files, with an `index.html`) the server serves a web
   app at `<PUBLIC_URL>/app/`, and `WEB_APP=false` switches it off again (feature `web`). The app's answers carry
   their own strict Content-Security-Policy (no inline script unless hashed, `connect-src 'self'`, forms only to the
