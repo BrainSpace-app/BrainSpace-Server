@@ -29,6 +29,7 @@ var _ = must(pages.Parse(`
 {{define "account"}}{{template "head" .}}
 <h1>Your account</h1>
 <p class="muted small host">{{.Name}} on {{.Host}}</p>
+{{template "accountNav" .}}
 {{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{end}}
 {{if .Info}}<p class="notice info" role="status">{{.Info}}</p>{{end}}
 
@@ -137,7 +138,8 @@ var accountNotices = map[string]string{
 
 func (s *Server) accountPage(w http.ResponseWriter, r *http.Request, status int, user *store.User, cookie, done, problem string) {
 	data := pageData{Title: "Your account", Name: user.Name, Email: user.Email, Confirmed: user.EmailVerified, Error: problem,
-		Info: accountNotices[done], CSRF: csrfToken(cookie), HasPassword: user.PasswordHash != "", IsAdmin: user.Role == store.RoleAdmin}
+		Info: accountNotices[done], CSRF: csrfToken(cookie), HasPassword: user.PasswordHash != "", Wide: true,
+		IsAdmin: user.Role == store.RoleAdmin}
 	if provider, _ := s.browserProvider(r.Context(), cookie); provider != nil {
 		data.SignOutAt = provider.config.Name
 	}

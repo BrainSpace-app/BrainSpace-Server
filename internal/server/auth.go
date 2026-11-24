@@ -250,6 +250,7 @@ var pages = template.Must(template.New("pages").Parse(`
 <h1>{{.Title}}</h1>
 <p>{{.Message}}</p>
 {{if .Back}}<p class="small"><a href="/login">Back to signing in</a></p>{{end}}
+{{if .Account}}<p class="small"><a href="/account">Back to your account</a></p>{{end}}
 {{template "foot" .}}{{end}}
 `))
 
@@ -322,8 +323,18 @@ type pageData struct {
 	ForAccount bool
 	// Next is where to send the window after signing in to the account page, a path on this server
 	Next string
-	// Wide makes the panel wider, for the administration page's user list
+	// Wide makes the panel wider, for the lists of the account pages under /account and the administration page
 	Wide bool
+	// the lists the account pages show: the account's sign-ins, its linked identities and the providers not linked
+	// yet, its own decks with their sizes, and its documents with their members
+	Sessions    []sessionRow
+	Identities  []identityRow
+	NotLinked   []config.OIDCProvider
+	Sizes       []sizeRow
+	Used, Quota string
+	Decks       []deckRow
+	// Account links back to the account page on a message page, when the window has its session there
+	Account bool
 	// Admin is the administration page's data; nil on the other pages
 	Admin *adminPage
 }
@@ -1277,7 +1288,7 @@ func (s *Server) oidcLogout(w http.ResponseWriter, r *http.Request) {
 	// events claim names a back-channel logout, that there is no nonce, and that sub and/or sid is present
 	token, err := provider.verifier.VerifyLogout(oidc.ClientContext(r.Context(), oidcClient), raw)
 	if err != nil {
-		s.log.Warn("OIDC back-channel logout refused", "provider", provider.config.ID, "error", err)
+		s.auditWarn(r.Context(), "OIDC back-channel logout refused", "provider", provider.config.ID, "error", err)
 		fail(w, http.StatusBadRequest, "the logout token is not valid")
 		return
 	}
@@ -1288,7 +1299,7 @@ func (s *Server) oidcLogout(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, user := range users {
-			s.log.Info("signed out by the provider", "user", user.Name, "provider", provider.config.ID, "sid", token.SessionID)
+			s.auditInfo(r.Context(), "signed out by the provider", "user", user.Name, "provider", provider.config.ID, "sid", token.SessionID)
 		}
 	} else {
 		user, err := s.store.UserByIdentity(r.Context(), token.Issuer, token.Subject)
@@ -1303,7 +1314,7 @@ func (s *Server) oidcLogout(w http.ResponseWriter, r *http.Request) {
 				s.failStore(w, err)
 				return
 			}
-			s.log.Info("signed out by the provider", "user", user.Name, "provider", provider.config.ID, "subject", token.Subject)
+			s.auditInfo(r.Context(), "signed out by the provider", "user", user.Name, "provider", provider.config.ID, "subject", token.Subject)
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)

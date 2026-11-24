@@ -83,12 +83,21 @@ func (s *Server) listIdentities(w http.ResponseWriter, r *http.Request, user *st
 
 // newLink answers with a link for a link request of the account.
 func (s *Server) newLink(w http.ResponseWriter, r *http.Request, user *store.User, purpose, provider string, status int) {
-	ticket := randomToken()
-	if err := s.store.CreateLinkRequest(r.Context(), hashToken(ticket), user.ID, purpose, provider, linkTTL); err != nil {
+	link, err := s.linkURL(r.Context(), user.ID, purpose, provider)
+	if err != nil {
 		s.failStore(w, err)
 		return
 	}
-	writeJSON(w, status, map[string]string{"url": s.cfg.PublicURL + "/link?ticket=" + ticket})
+	writeJSON(w, status, map[string]string{"url": link})
+}
+
+// linkURL stores a link request for the account and returns the link a browser window opens.
+func (s *Server) linkURL(ctx context.Context, userID int64, purpose, provider string) (string, error) {
+	ticket := randomToken()
+	if err := s.store.CreateLinkRequest(ctx, hashToken(ticket), userID, purpose, provider, linkTTL); err != nil {
+		return "", err
+	}
+	return s.cfg.PublicURL + "/link?ticket=" + ticket, nil
 }
 
 func (s *Server) startLink(w http.ResponseWriter, r *http.Request, user *store.User) {
@@ -160,14 +169,14 @@ func (s *Server) unlink(w http.ResponseWriter, r *http.Request, request *store.A
 	}
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		s.message(w, http.StatusNotFound, "Unlinked already", "This account does not sign in to "+user.Name+" any more. Go back to the app.")
+		s.messageAccount(w, r, http.StatusNotFound, "Unlinked already", "This account does not sign in to "+user.Name+" any more. Go back to the app.")
 	case errors.Is(err, store.ErrLastSignIn):
-		s.message(w, http.StatusConflict, "Not possible", "This is the last way to sign in to "+user.Name+". Add a password or link another account first.")
+		s.messageAccount(w, r, http.StatusConflict, "Not possible", "This is the last way to sign in to "+user.Name+". Add a password or link another account first.")
 	case err != nil:
 		s.failStore(w, err)
 	default:
 		s.auditInfo(r.Context(), "identity unlinked", "user", user.Name, "issuer", identity.Issuer)
-		s.message(w, http.StatusOK, "Unlinked", "It no longer signs in to "+user.Name+". Go back to the app.")
+		s.messageAccount(w, r, http.StatusOK, "Unlinked", "It no longer signs in to "+user.Name+". Go back to the app.")
 	}
 }
 
