@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `POST /api/v1/docs/{doc}/owner` (feature `transfer-ownership`) offers a deck to a member with `write`; when they
+  accept the invitation, they become its owner, the old owner a member with `write`, and the deck's bytes count toward
+  the new owner's storage (refused with 507 when that is full). Until then nothing changes; sharing with the member
+  again or ending the sharing takes the offer back, and accepting one offer takes the other open offers back. An
+  account that is not the owner anymore can be deleted while its decks stay shared.
 - The account pages under `/account` (feature `account`) go on from the profile page: `/account/devices` lists the
   sign-ins and signs one out (as `DELETE /api/v1/sessions/{id}`), `/account/methods` lists the linked providers and
   unlinks them or sets a first password, `/account/storage` shows the per-deck sizes against the quota (also as JSON
