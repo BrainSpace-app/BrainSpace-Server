@@ -264,6 +264,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /account/delete", s.limited(s.accountDelete))
 	mux.HandleFunc("GET /account/email/confirm", s.limited(s.confirmEmail))
 	mux.HandleFunc("GET /account/signed-out", s.signedOut)
+	mux.HandleFunc("GET /admin", s.limited(s.admin))
+	mux.HandleFunc("POST /admin/disable", s.adminDisable)
+	mux.HandleFunc("POST /admin/enable", s.adminEnable)
+	mux.HandleFunc("POST /admin/quota", s.adminQuota)
+	// the two that can send a mail count toward the sign-in routes' limit
+	mux.HandleFunc("POST /admin/password", s.limited(s.adminPassword))
+	mux.HandleFunc("POST /admin/mail", s.limited(s.adminMail))
 	mux.HandleFunc("GET /link", s.limited(s.link))
 	mux.HandleFunc("POST /link/prove", s.limited(s.proveWithPassword))
 	mux.HandleFunc("POST /link/password", s.limited(s.setFirstPassword))
