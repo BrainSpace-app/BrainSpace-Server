@@ -113,6 +113,35 @@ paths:
         "400": { description: "`invalid_grant`: the code or refresh token is wrong, used or too old. `invalid_client`: the client_id is not the app's." }
         "429": { description: Too many requests from this address; `Retry-After` says when to try again. }
         "500": { description: "The server could not store the tokens, e.g. a database error. A refresh token is not used up and the sign-in stays: try again later. A code is used up: sign in again." }
+  /oidc/{provider}/logout:
+    post:
+      summary: Back-channel logout from an OpenID Connect provider (feature `backchannel-logout`)
+      security: []
+      description: |
+        The provider's `backchannel_logout_uri`, registered at the provider for the client: when it signs someone
+        out, it POSTs a form with a `logout_token` here, with no Authorization header. The token is a JWT signed with
+        the provider's keys: its signature, issuer (the provider's `issuer`), audience (this server's `client_id`)
+        and expiry are checked, its `events` claim must name `http://schemas.openid.net/event/backchannel-logout`,
+        and it must not have a `nonce`. The sign-ins the token's `sid` names end (their tokens stop working and their
+        event streams close); a token with only `sub` ends every sign-in of that identity. Counts toward RATE_LIMIT
+        like the sign-in routes.
+      parameters:
+        - { name: provider, in: path, required: true, description: The provider's `id` in the server's configuration., schema: { type: string } }
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [logout_token]
+              properties:
+                logout_token: { type: string, description: The signed logout token. }
+      responses:
+        "204": { description: Done; an unknown `sid` or `sub` ends nothing and answers the same. }
+        "400": { description: "No `logout_token`, or the token is not valid: wrong signature, another issuer or audience, expired, no back-channel-logout event, a `nonce`, or neither `sid` nor `sub`." }
+        "404": { description: No such provider. }
+        "413": { description: The body is larger than 8 KiB. }
+        "429": { description: Too many requests from this address; `Retry-After` says when to try again. }
+        "503": { description: The provider cannot be reached, so its keys cannot be checked. }
   /api/v1/info:
     get:
       summary: What the server is and how one signs in
@@ -158,8 +187,10 @@ paths:
                       `identities`: `/api/v1/account/identities`, `/api/v1/account/password` and its `/link`. `roles`:
                       `/api/v1/me` has `role`, and `quotaBytes` is the account's own quota. `transfer-ownership`: the
                       owner offers a deck to a member with `write` (`POST /api/v1/docs/{doc}/owner`), who becomes its
-                      owner when they accept the invitation.
-                    examples: [[share, events, snapshot-owner, oidc-pkce, logout-all, clients, events-ticket, presence, account, sessions, collab, write-limits, login-hint, oidc-available, identities, roles, transfer-ownership]]
+                      owner when they accept the invitation. `backchannel-logout`: an OpenID Connect provider can sign
+                      someone out on this server with a POST to `/oidc/{provider}/logout` (its
+                      `backchannel_logout_uri`).
+                    examples: [[share, events, snapshot-owner, oidc-pkce, logout-all, clients, events-ticket, presence, account, sessions, collab, write-limits, login-hint, oidc-available, identities, roles, transfer-ownership, backchannel-logout]]
                   maxUploadBytes: { type: integer }
                   auth:
                     type: object

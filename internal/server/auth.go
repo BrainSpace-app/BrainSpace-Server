@@ -493,8 +493,9 @@ func loginHint(hint string) string {
 }
 
 // finish sends the window back to the app with a code for the user who signed in, with a password or through
-// the provider named by with. next is where a sign-in for the account page sends the window instead.
-func (s *Server) finish(w http.ResponseWriter, r *http.Request, request *store.AuthRequest, user *store.User, with, next string) {
+// the provider named by with. sid is the session id the provider gave the sign-in, empty for a password. next is
+// where a sign-in for the account page sends the window instead.
+func (s *Server) finish(w http.ResponseWriter, r *http.Request, request *store.AuthRequest, user *store.User, with, sid, next string) {
 	if request.LinkUserID != 0 {
 		s.expired(w)
 		return
@@ -508,7 +509,7 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, request *store.A
 		provider = ""
 	}
 	code := randomToken()
-	if err := s.store.CompleteAuthRequest(r.Context(), request.ID, user.ID, provider, hashToken(code), codeTTL); err != nil {
+	if err := s.store.CompleteAuthRequest(r.Context(), request.ID, user.ID, provider, sid, hashToken(code), codeTTL); err != nil {
 		s.expired(w)
 		return
 	}
@@ -606,7 +607,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 			Info: "Confirm your email address first: open the link we sent to " + user.Email + "."})
 		return
 	}
-	s.finish(w, r, request, user, "password", safeNext(r.PostFormValue("next")))
+	s.finish(w, r, request, user, "password", "", safeNext(r.PostFormValue("next")))
 }
 
 // safeNext is a path on this server to send a window to after it signed in to the account page, or empty: anything
@@ -740,7 +741,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	s.log.Info("account created", "user", user.Name, "address", s.clientIP(r))
 	if s.mail == nil {
 		// a server that cannot send mail takes the address as given
-		s.finish(w, r, request, user, "password", safeNext(r.PostFormValue("next")))
+		s.finish(w, r, request, user, "password", "", safeNext(r.PostFormValue("next")))
 		return
 	}
 	// the account may have replaced an unconfirmed one that was mailed a moment ago: the new one gets its link too
@@ -1079,6 +1080,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		Email         string          `json:"email"`
 		EmailVerified json.RawMessage `json:"email_verified"`
 		Username      string          `json:"preferred_username"`
+		SID           string          `json:"sid"`
 	}
 	var all map[string]any
 	if err := idToken.Claims(&claims); err != nil || idToken.Claims(&all) != nil {
@@ -1136,7 +1138,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		s.finishAccount(w, r, request, user, provider.config.ID, raw, "")
 		return
 	}
-	s.finish(w, r, request, user, provider.config.ID, "")
+	s.finish(w, r, request, user, provider.config.ID, claims.SID, "")
 }
 
 // followClaims gives the account the role and quota the provider's claims say, when the provider is set up for it.
@@ -1251,6 +1253,73 @@ func verifiedClaim(raw json.RawMessage) bool {
 	return value == "true" || value == `"true"`
 }
 
+// logoutBodyLimit is how large a back-channel logout request may be: one form field with a signed token.
+const logoutBodyLimit = 8 << 10
+
+// backchannelLogoutEvent is the event a logout token's events claim must name (OIDC Back-Channel Logout 1.0);
+// VerifyLogout checks it.
+const backchannelLogoutEvent = "http://schemas.openid.net/event/backchannel-logout"
+
+// oidcLogout is the provider's back-channel logout (OIDC Back-Channel Logout 1.0): it POSTs a form with a
+// logout_token and no Authorization header, at the address the provider was given as its backchannel_logout_uri.
+// The token's signature says it is the provider, so the request needs no other credential.
+func (s *Server) oidcLogout(w http.ResponseWriter, r *http.Request) {
+	provider, ok := s.oidc[r.PathValue("provider")]
+	if !ok {
+		fail(w, http.StatusNotFound, "no such provider")
+		return
+	}
+	if err := provider.discover(context.WithoutCancel(r.Context())); err != nil {
+		s.log.Warn("OIDC back-channel logout while the provider cannot be reached", "provider", provider.config.ID, "error", err)
+		fail(w, http.StatusServiceUnavailable, "the provider cannot be reached")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, logoutBodyLimit)
+	if err := r.ParseForm(); err != nil {
+		failBody(w, err)
+		return
+	}
+	raw := r.PostFormValue("logout_token")
+	if raw == "" {
+		fail(w, http.StatusBadRequest, "no logout_token")
+		return
+	}
+	// VerifyLogout checks the signature, issuer, audience (the client id) and expiry, and per the spec that the
+	// events claim names a back-channel logout, that there is no nonce, and that sub and/or sid is present
+	token, err := provider.verifier.VerifyLogout(oidc.ClientContext(r.Context(), oidcClient), raw)
+	if err != nil {
+		s.log.Warn("OIDC back-channel logout refused", "provider", provider.config.ID, "error", err)
+		fail(w, http.StatusBadRequest, "the logout token is not valid")
+		return
+	}
+	if token.SessionID != "" {
+		users, err := s.store.EndSessionsBySID(r.Context(), token.SessionID)
+		if err != nil {
+			s.failStore(w, err)
+			return
+		}
+		for _, user := range users {
+			s.log.Info("signed out by the provider", "user", user.Name, "provider", provider.config.ID, "sid", token.SessionID)
+		}
+	} else {
+		user, err := s.store.UserByIdentity(r.Context(), token.Issuer, token.Subject)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			// no account here has that identity: nothing to end, and the answer stays the same
+		case err != nil:
+			s.failStore(w, err)
+			return
+		default:
+			if err := s.store.DeleteSessions(r.Context(), user.ID); err != nil {
+				s.failStore(w, err)
+				return
+			}
+			s.log.Info("signed out by the provider", "user", user.Name, "provider", provider.config.ID, "subject", token.Subject)
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // --- tokens ---
 
 type tokenResponse struct {
@@ -1312,7 +1381,7 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 			oauthError(w, "invalid_grant")
 			return
 		}
-		grant := store.Grant{ClientID: client, UserID: request.UserID, Session: randomToken(), SessionEnds: s.sessionEnds(request.Provider), DeviceName: deviceName(r.PostFormValue("device_name"))}
+		grant := store.Grant{ClientID: client, UserID: request.UserID, Session: randomToken(), SessionEnds: s.sessionEnds(request.Provider), DeviceName: deviceName(r.PostFormValue("device_name")), SID: request.SID}
 		response, tokens := newTokens()
 		if err := s.store.AddTokens(r.Context(), grant, tokens...); err != nil {
 			if errors.Is(err, store.ErrNotFound) {

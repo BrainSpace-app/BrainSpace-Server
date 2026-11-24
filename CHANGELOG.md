@@ -7,6 +7,11 @@
   the new owner's storage (refused with 507 when that is full). Until then nothing changes; sharing with the member
   again or ending the sharing takes the offer back, and accepting one offer takes the other open offers back. An
   account that is not the owner anymore can be deleted while its decks stay shared.
+- An OpenID Connect provider can sign someone out on the server at once: register `<PUBLIC_URL>/oidc/<id>/logout` as
+  the client's `backchannel_logout_uri`, and the provider's back-channel logout (feature `backchannel-logout`) ends
+  the sign-ins the token's `sid` names, or with only `sub` every sign-in of that identity. The token is checked
+  against the provider's keys, issuer, audience and the back-channel-logout event; an unknown `sid` or `sub` ends
+  nothing. The endpoint counts toward `RATE_LIMIT`.
 - The account pages under `/account` (feature `account`) go on from the profile page: `/account/devices` lists the
   sign-ins and signs one out (as `DELETE /api/v1/sessions/{id}`), `/account/methods` lists the linked providers and
   unlinks them or sets a first password, `/account/storage` shows the per-deck sizes against the quota (also as JSON
