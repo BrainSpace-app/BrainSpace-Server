@@ -48,7 +48,7 @@ func TestKeysFromBeforeVersionsStartAtOne(t *testing.T) {
 	dir := t.TempDir()
 	all := migrations
 	defer func() { migrations = all }()
-	migrations = all[:len(all)-2] // without the key version and the snapshot column
+	migrations = all[:10] // without the key version and the snapshot column
 	s, err := Open(ctx, "", dir)
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +79,7 @@ func TestTheSnapshotMigrationFindsTheSnapshots(t *testing.T) {
 	dir := t.TempDir()
 	all := migrations
 	defer func() { migrations = all }()
-	migrations = all[:len(all)-1] // without the snapshot column
+	migrations = all[:11] // without the snapshot column
 	s, err := Open(ctx, "", dir)
 	if err != nil {
 		t.Fatal(err)
@@ -141,5 +141,102 @@ func TestANewAddressEndsTheLinksToTheOldOne(t *testing.T) {
 	}
 	if _, _, err := s.ConfirmEmailChange(ctx, "again"); err != ErrNotFound {
 		t.Fatalf("a blocked account's address changed: %v", err)
+	}
+}
+
+func TestAnInviteLinkMakesOneAccount(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, "", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	admin, err := s.CreateUser(ctx, "admin", "", "hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateUser(ctx, "taken", "", "hash"); err != nil {
+		t.Fatal(err)
+	}
+	quota := int64(5 << 20)
+	if err := s.AddInviteLink(ctx, "link", admin.ID, "for Ada", &quota, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddInviteLink(ctx, "old", admin.ID, "", nil, -time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	links, err := s.InviteLinks(ctx)
+	if err != nil || len(links) != 1 || links[0].Note != "for Ada" || links[0].CreatedBy != "admin" || links[0].Quota == nil || *links[0].Quota != quota {
+		t.Fatalf("the links: %+v %v", links, err)
+	}
+	if _, err := s.InviteLinkByHash(ctx, "old"); !errors.Is(err, ErrInviteLinkUsed) {
+		t.Fatalf("an expired link: %v", err)
+	}
+	if _, err := s.Register(ctx, Registration{Name: "nobody", PasswordHash: "hash", InviteLink: "old"}); !errors.Is(err, ErrInviteLinkUsed) {
+		t.Fatalf("an account through an expired link: %v", err)
+	}
+	// an account that cannot be made leaves the link working
+	if _, err := s.Register(ctx, Registration{Name: "taken", PasswordHash: "hash", InviteLink: "link"}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("a taken name: %v", err)
+	}
+	ada, err := s.Register(ctx, Registration{Name: "ada", Email: "ada@example.org", PasswordHash: "hash", InviteLink: "link"})
+	if err != nil || ada.Quota == nil || *ada.Quota != quota || ada.Disabled || ada.Pending {
+		t.Fatalf("the invited account: %+v %v", ada, err)
+	}
+	if _, err := s.Register(ctx, Registration{Name: "bob", PasswordHash: "hash", InviteLink: "link"}); !errors.Is(err, ErrInviteLinkUsed) {
+		t.Fatalf("a link used twice: %v", err)
+	}
+	if links, _ := s.InviteLinks(ctx); len(links) != 0 {
+		t.Fatalf("a used link is listed: %+v", links)
+	}
+	if err := s.AddInviteLink(ctx, "withdrawn", admin.ID, "", nil, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	links, _ = s.InviteLinks(ctx)
+	if err := s.DeleteInviteLink(ctx, links[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteInviteLink(ctx, links[0].ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("withdrawing twice: %v", err)
+	}
+	if _, err := s.Register(ctx, Registration{Name: "carol", PasswordHash: "hash", InviteLink: "withdrawn"}); !errors.Is(err, ErrInviteLinkUsed) {
+		t.Fatalf("a withdrawn link: %v", err)
+	}
+}
+
+func TestAPendingAccountWaitsForApproval(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, "", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ada, err := s.Register(ctx, Registration{Name: "ada", PasswordHash: "hash", Pending: true})
+	if err != nil || !ada.Pending || !ada.Disabled || ada.CreatedAt.IsZero() {
+		t.Fatalf("the pending account: %+v %v", ada, err)
+	}
+	if err := s.Approve(ctx, ada.ID); err != nil {
+		t.Fatal(err)
+	}
+	if u, _ := s.User(ctx, ada.ID); u.Pending || u.Disabled {
+		t.Fatalf("the approved account: %+v", u)
+	}
+	if err := s.Approve(ctx, ada.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("approving twice: %v", err)
+	}
+	// unblocking a pending account approves it, and blocking it makes it a blocked account
+	bob, _ := s.Register(ctx, Registration{Name: "bob", PasswordHash: "hash", Pending: true})
+	if err := s.SetDisabled(ctx, bob.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if u, _ := s.User(ctx, bob.ID); u.Pending || u.Disabled {
+		t.Fatalf("the unblocked account: %+v", u)
+	}
+	carol, _ := s.Register(ctx, Registration{Name: "carol", PasswordHash: "hash", Pending: true})
+	if err := s.SetDisabled(ctx, carol.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if u, _ := s.User(ctx, carol.ID); u.Pending || !u.Disabled {
+		t.Fatalf("the blocked account: %+v", u)
 	}
 }

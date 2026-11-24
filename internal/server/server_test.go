@@ -110,7 +110,7 @@ func start(t *testing.T, database string, change func(*config.Config)) *fixture 
 	}
 	if database != "" {
 		// every test starts with an empty Postgres
-		for _, table := range []string{"user_blocks", "doc_invitations", "mail_tokens", "media", "doc_keys", "doc_updates", "doc_members", "docs", "tokens", "sessions", "auth_requests", "identities", "users"} {
+		for _, table := range []string{"invite_links", "user_blocks", "doc_invitations", "mail_tokens", "media", "doc_keys", "doc_updates", "doc_members", "docs", "tokens", "sessions", "auth_requests", "identities", "users"} {
 			if _, err := st.Exec(ctx, "DELETE FROM "+table); err != nil {
 				t.Fatal(err)
 			}

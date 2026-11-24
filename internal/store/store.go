@@ -335,6 +335,21 @@ UPDATE users SET key_version = 1 WHERE public_key <> '';
 ALTER TABLE doc_updates ADD COLUMN snapshot INTEGER NOT NULL DEFAULT 0;
 -- before updates could be deleted one by one, a first update after a gap could only be a snapshot
 UPDATE doc_updates SET snapshot = 1 WHERE seq > 1 AND seq = (SELECT MIN(u.seq) FROM doc_updates u WHERE u.doc_pk = doc_updates.doc_pk);
+`, `
+-- a link an administrator made on /admin that creates one account until it expires, with the quota it gives
+-- (NULL for the server's). Using it deletes it.
+CREATE TABLE invite_links (
+  id          {{id}},
+  hash        TEXT NOT NULL UNIQUE,
+  note        TEXT NOT NULL DEFAULT '',
+  created_by  BIGINT REFERENCES users (id) ON DELETE SET NULL,
+  quota_bytes BIGINT,
+  created_at  BIGINT NOT NULL,
+  expires_at  BIGINT NOT NULL
+);
+-- an account made while registration needs approval and not approved yet. It is disabled too, so whatever checks
+-- that keeps it out.
+ALTER TABLE users ADD COLUMN pending INTEGER NOT NULL DEFAULT 0;
 `}
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -390,6 +405,9 @@ type User struct {
 	Role          string
 	// Quota is what the account's documents may hold in bytes, 0 for no limit; nil for the server's default.
 	Quota *int64
+	// Pending tells that the account waits for an administrator's approval; it is Disabled until then.
+	Pending   bool
+	CreatedAt time.Time
 }
 
 const (
@@ -397,17 +415,20 @@ const (
 	RoleAdmin = "admin"
 )
 
-const userColumns = `id, name, email, password_hash, disabled, email_verified, keys, public_key, key_version, role, quota_bytes`
+const userColumns = `id, name, email, password_hash, disabled, email_verified, keys, public_key, key_version, role, quota_bytes, pending, created_at`
 
 func scanUser(row interface{ Scan(...any) error }) (*User, error) {
 	var u User
-	var disabled, verified int
+	var disabled, verified, pending int
 	var quota sql.NullInt64
-	if err := row.Scan(&u.ID, &u.Name, &u.Email, &u.PasswordHash, &disabled, &verified, &u.Keys, &u.PublicKey, &u.KeyVersion, &u.Role, &quota); err != nil {
+	var created int64
+	if err := row.Scan(&u.ID, &u.Name, &u.Email, &u.PasswordHash, &disabled, &verified, &u.Keys, &u.PublicKey, &u.KeyVersion, &u.Role, &quota, &pending, &created); err != nil {
 		return nil, notFound(err)
 	}
 	u.Disabled = disabled != 0
 	u.EmailVerified = verified != 0
+	u.Pending = pending != 0
+	u.CreatedAt = time.UnixMilli(created)
 	if quota.Valid {
 		u.Quota = &quota.Int64
 	}
@@ -464,18 +485,65 @@ func (s *Store) CreateConfirmedUser(ctx context.Context, name, email, passwordHa
 // CreateUserReplacingUnconfirmed adds an account like CreateUser and, only if that succeeds, deletes the unused
 // account that has the address unconfirmed: whoever opens the link sent to the address confirms theirs.
 func (s *Store) CreateUserReplacingUnconfirmed(ctx context.Context, name, email, passwordHash string) (*User, error) {
+	return s.Register(ctx, Registration{Name: name, Email: email, PasswordHash: passwordHash, ReplaceUnconfirmed: true})
+}
+
+// ErrInviteLinkUsed is returned for an invite link that was used, deleted or has expired.
+var ErrInviteLinkUsed = errors.New("the invite link was used or has expired")
+
+// Registration is an account someone makes themselves on the sign-in pages.
+type Registration struct {
+	Name, Email, PasswordHash string
+	// ReplaceUnconfirmed deletes the unused account that has the address unconfirmed, as
+	// CreateUserReplacingUnconfirmed does.
+	ReplaceUnconfirmed bool
+	// Pending makes an account that waits for an administrator's approval.
+	Pending bool
+	// InviteLink is the hash of the invite link the account is made with: the link is used up, and its quota becomes
+	// the account's.
+	InviteLink string
+}
+
+// Register adds an account made through a form, all of it or nothing: ErrConflict when the name is taken,
+// ErrEmailTaken when another account has the address, ErrInviteLinkUsed when the invite link no longer works.
+func (s *Store) Register(ctx context.Context, r Registration) (*User, error) {
 	var id int64
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		if _, err := s.exec(ctx, tx, `DELETE FROM users WHERE lower(email) = ? AND `+unused, CleanName(email)); err != nil {
-			return err
+		var quota sql.NullInt64
+		if r.InviteLink != "" {
+			err := s.row(ctx, tx, `DELETE FROM invite_links WHERE hash = ? AND expires_at >= ? RETURNING quota_bytes`, r.InviteLink, now()).Scan(&quota)
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrInviteLinkUsed
+			}
+			if err != nil {
+				return err
+			}
 		}
-		return s.row(ctx, tx, `INSERT INTO users (name, email, password_hash, created_at) VALUES (?, ?, ?, ?) RETURNING id`,
-			CleanName(name), CleanName(email), passwordHash, now()).Scan(&id)
+		if r.ReplaceUnconfirmed {
+			if _, err := s.exec(ctx, tx, `DELETE FROM users WHERE lower(email) = ? AND `+unused, CleanName(r.Email)); err != nil {
+				return err
+			}
+		}
+		pending := 0
+		if r.Pending {
+			pending = 1
+		}
+		return s.row(ctx, tx, `INSERT INTO users (name, email, password_hash, quota_bytes, pending, disabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+			CleanName(r.Name), CleanName(r.Email), r.PasswordHash, quota, pending, pending, now()).Scan(&id)
 	})
 	if err != nil {
 		return nil, userConflict(err)
 	}
 	return s.User(ctx, id)
+}
+
+// Approve lets an account that waits for approval sign in; ErrNotFound when it waits for none.
+func (s *Store) Approve(ctx context.Context, id int64) error {
+	n, err := s.exec(ctx, s.db, `UPDATE users SET pending = 0, disabled = 0 WHERE id = ? AND pending = 1`, id)
+	if err == nil && n == 0 {
+		return ErrNotFound
+	}
+	return err
 }
 
 // User finds an account by id.
@@ -710,7 +778,8 @@ func (s *Store) SetPassword(ctx context.Context, id int64, hash string) error {
 	})
 }
 
-// SetDisabled blocks or unblocks an account; blocking also signs it out everywhere.
+// SetDisabled blocks or unblocks an account; blocking also signs it out everywhere. Either way the account no longer
+// waits for approval: unblocking approves it.
 func (s *Store) SetDisabled(ctx context.Context, id int64, disabled bool) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		v := 0
@@ -720,7 +789,7 @@ func (s *Store) SetDisabled(ctx context.Context, id int64, disabled bool) error 
 				return err
 			}
 		}
-		_, err := s.exec(ctx, tx, `UPDATE users SET disabled = ? WHERE id = ?`, v, id)
+		_, err := s.exec(ctx, tx, `UPDATE users SET disabled = ?, pending = 0 WHERE id = ?`, v, id)
 		return err
 	})
 }
@@ -2106,4 +2175,85 @@ func (s *Store) MemberIDs(ctx context.Context, doc *Doc) ([]int64, error) {
 		ids[i] = m.UserID
 	}
 	return ids, nil
+}
+
+// --- invite links ---
+
+// InviteLink is a link an administrator made that creates one account.
+type InviteLink struct {
+	ID   int64
+	Note string
+	// CreatedBy is the name of the administrator who made it, empty when the account is gone.
+	CreatedBy            string
+	CreatedAt, ExpiresAt time.Time
+	// Quota is what the account's documents may hold in bytes, 0 for no limit; nil for the server's default.
+	Quota *int64
+}
+
+// AddInviteLink stores an invite link by its token's hash; expired ones are dropped.
+func (s *Store) AddInviteLink(ctx context.Context, hash string, createdBy int64, note string, quota *int64, ttl time.Duration) error {
+	var value any
+	if quota != nil {
+		value = *quota
+	}
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if _, err := s.exec(ctx, tx, `DELETE FROM invite_links WHERE expires_at < ?`, now()); err != nil {
+			return err
+		}
+		_, err := s.exec(ctx, tx, `INSERT INTO invite_links (hash, note, created_by, quota_bytes, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			hash, note, createdBy, value, now(), time.Now().Add(ttl).UnixMilli())
+		return err
+	})
+}
+
+const inviteLinkColumns = `l.id, l.note, COALESCE(u.name, ''), l.created_at, l.expires_at, l.quota_bytes FROM invite_links l LEFT JOIN users u ON u.id = l.created_by`
+
+func scanInviteLink(row interface{ Scan(...any) error }) (*InviteLink, error) {
+	var l InviteLink
+	var created, expires int64
+	var quota sql.NullInt64
+	if err := row.Scan(&l.ID, &l.Note, &l.CreatedBy, &created, &expires, &quota); err != nil {
+		return nil, notFound(err)
+	}
+	l.CreatedAt, l.ExpiresAt = time.UnixMilli(created), time.UnixMilli(expires)
+	if quota.Valid {
+		l.Quota = &quota.Int64
+	}
+	return &l, nil
+}
+
+// InviteLinks lists the invite links that still work, the newest first.
+func (s *Store) InviteLinks(ctx context.Context) ([]InviteLink, error) {
+	rows, err := s.db.QueryContext(ctx, s.q(`SELECT `+inviteLinkColumns+` WHERE l.expires_at >= ? ORDER BY l.created_at DESC, l.id DESC`), now())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []InviteLink
+	for rows.Next() {
+		l, err := scanInviteLink(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *l)
+	}
+	return out, rows.Err()
+}
+
+// InviteLinkByHash finds the invite link of a token while it works; ErrInviteLinkUsed when it does not.
+func (s *Store) InviteLinkByHash(ctx context.Context, hash string) (*InviteLink, error) {
+	l, err := scanInviteLink(s.row(ctx, s.db, `SELECT `+inviteLinkColumns+` WHERE l.hash = ? AND l.expires_at >= ?`, hash, now()))
+	if errors.Is(err, ErrNotFound) {
+		return nil, ErrInviteLinkUsed
+	}
+	return l, err
+}
+
+// DeleteInviteLink withdraws an invite link; ErrNotFound when it is gone already.
+func (s *Store) DeleteInviteLink(ctx context.Context, id int64) error {
+	n, err := s.exec(ctx, s.db, `DELETE FROM invite_links WHERE id = ?`, id)
+	if err == nil && n == 0 {
+		return ErrNotFound
+	}
+	return err
 }
