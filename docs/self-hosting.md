@@ -103,7 +103,10 @@ auth:
 - `auth.local.enabled: false` removes the password form; `auth.oidc.enabled: false` removes all providers. At least
   one way must be enabled, or the server does not start.
 - Each provider gets a button on the sign-in page. At the provider, register a confidential client with the redirect
-  address `<PUBLIC_URL>/oidc/<id>/callback`. The server signs in there with PKCE (S256) as well as the secret.
+  address `<PUBLIC_URL>/oidc/<id>/callback`. The server signs in there with PKCE (S256) as well as the secret. To have
+  the provider sign someone out here at once, also register `<PUBLIC_URL>/oidc/<id>/logout` as the client's
+  `backchannel_logout_uri` (feature `backchannel-logout`): the provider then POSTs a signed `logout_token` there, and
+  the sign-ins its `sid` names (or, with only `sub`, every sign-in of that identity) end.
 - `create_users: true` lets anyone who can sign in at the provider get an account here. For a public provider
   (Google, GitHub, …) add `allowed_domains` (the address the provider has verified must be in one of them) and/or
   `required_claim` (the identity token must have the claim with the value, or a list holding it, like a group). Both
@@ -124,9 +127,10 @@ auth:
 The provider decides at sign-in. A device that is signed in renews its tokens with this server, not with the
 provider, so a person removed at the provider (or who lost the group in `required_claim`) keeps their devices
 signed in until the sign-in ends: after `session_days` of that provider, or `SESSION_MAX_DAYS` when that comes
-first. Then the device has to sign in at the provider again, which refuses them. To lock someone out at once, run
-`user disable <name>` as well. `session_days` counts for sign-ins made after it is set: one made before keeps the
-end it got then.
+first. Then the device has to sign in at the provider again, which refuses them. With `backchannel_logout_uri`
+registered (see above), the provider can also end the person's sign-ins here at once. Otherwise, to lock someone
+out at once, run `user disable <name>` as well. `session_days` counts for sign-ins made after it is set: one made
+before keeps the end it got then.
 
 #### Signing in to the right account
 
