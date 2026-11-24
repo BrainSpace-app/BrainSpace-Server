@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -340,6 +341,15 @@ UPDATE doc_updates SET snapshot = 1 WHERE seq > 1 AND seq = (SELECT MIN(u.seq) F
 ALTER TABLE auth_requests ADD COLUMN sid TEXT NOT NULL DEFAULT '';
 ALTER TABLE sessions ADD COLUMN sid TEXT NOT NULL DEFAULT '';
 CREATE INDEX sessions_sid ON sessions (sid) WHERE sid <> '';
+`, `
+-- the image folder of a document deleted with its owner's account, kept until the folder is gone from the disk
+CREATE TABLE media_cleanup (
+  doc_pk     BIGINT PRIMARY KEY,
+  owner      TEXT NOT NULL,
+  deleted_at BIGINT NOT NULL,
+  attempts   INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT NOT NULL DEFAULT ''
+);
 `}
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -730,42 +740,68 @@ func (s *Store) SetDisabled(ctx context.Context, id int64, disabled bool) error 
 	})
 }
 
-// ErrShared is returned for an account that owns documents shared with others: deleting it would delete them for
-// everyone.
-var ErrShared = errors.New("the account owns documents that are shared with others")
+// DeletedDoc is a document that went with its owner's account: PK locates its images on disk, Members and Invited
+// are the other accounts that had it or an invitation to it, whose apps are told it is gone.
+type DeletedDoc struct {
+	PK               int64
+	ID               string
+	Members, Invited []int64
+}
 
-// DeleteUser deletes an account with its documents and returns the keys (Doc.PK) of the documents, whose images
-// the caller removes. ErrShared when one of its documents has other members.
-func (s *Store) DeleteUser(ctx context.Context, id int64) ([]int64, error) {
-	var docs []int64
+// DeleteUser deletes an account with its documents, for every member of them, and returns the documents, whose
+// images the caller removes.
+func (s *Store) DeleteUser(ctx context.Context, id int64) ([]DeletedDoc, error) {
+	var docs []DeletedDoc
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		query := `SELECT pk FROM docs WHERE owner_id = ?`
+		query := `SELECT pk, id FROM docs WHERE owner_id = ? ORDER BY pk`
 		if s.postgres {
-			// a share that starts now waits for the delete, instead of adding a member the delete cannot see
+			// a share or transfer that starts now waits for the delete, so the members it tells are all of them
 			query += ` FOR UPDATE`
 		}
 		rows, err := tx.QueryContext(ctx, s.q(query), id)
 		if err != nil {
 			return err
 		}
+		index := map[int64]int{}
 		for rows.Next() {
-			var pk int64
-			if err := rows.Scan(&pk); err != nil {
+			var d DeletedDoc
+			if err := rows.Scan(&d.PK, &d.ID); err != nil {
 				rows.Close()
 				return err
 			}
-			docs = append(docs, pk)
+			index[d.PK] = len(docs)
+			docs = append(docs, d)
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		var shared int
-		if err := s.row(ctx, tx, `SELECT COUNT(*) FROM doc_members m JOIN docs d ON d.pk = m.doc_pk WHERE d.owner_id = ? AND m.user_id <> ?`, id, id).Scan(&shared); err != nil {
+		add := func(query string, to func(d *DeletedDoc, user int64)) error {
+			rows, err := tx.QueryContext(ctx, s.q(query), id, id)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var pk, user int64
+				if err := rows.Scan(&pk, &user); err != nil {
+					return err
+				}
+				to(&docs[index[pk]], user)
+			}
+			return rows.Err()
+		}
+		if err := add(`SELECT m.doc_pk, m.user_id FROM doc_members m JOIN docs d ON d.pk = m.doc_pk WHERE d.owner_id = ? AND m.user_id <> ?`,
+			func(d *DeletedDoc, user int64) { d.Members = append(d.Members, user) }); err != nil {
 			return err
 		}
-		if shared > 0 {
-			return ErrShared
+		if err := add(`SELECT i.doc_pk, i.user_id FROM doc_invitations i JOIN docs d ON d.pk = i.doc_pk WHERE d.owner_id = ? AND i.user_id <> ?`,
+			func(d *DeletedDoc, user int64) { d.Invited = append(d.Invited, user) }); err != nil {
+			return err
+		}
+		if _, err := s.exec(ctx, tx, `INSERT INTO media_cleanup (doc_pk, owner, deleted_at)
+			SELECT d.pk, u.name, ? FROM docs d JOIN users u ON u.id = d.owner_id WHERE d.owner_id = ?`, now(), id); err != nil {
+			return err
 		}
 		n, err := s.exec(ctx, tx, `DELETE FROM users WHERE id = ?`, id)
 		if err == nil && n == 0 {
@@ -773,7 +809,51 @@ func (s *Store) DeleteUser(ctx context.Context, id int64) ([]int64, error) {
 		}
 		return err
 	})
-	return docs, err
+	if err != nil {
+		return nil, err
+	}
+	return docs, nil
+}
+
+// MediaCleanup is the image folder of a deleted document that is not removed from the disk yet.
+type MediaCleanup struct {
+	DocPK     int64
+	Owner     string
+	DeletedAt time.Time
+	Attempts  int
+	LastError string
+}
+
+// MediaCleanups lists the image folders of deleted documents that are still to be removed, the oldest first.
+func (s *Store) MediaCleanups(ctx context.Context) ([]MediaCleanup, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT doc_pk, owner, deleted_at, attempts, last_error FROM media_cleanup ORDER BY deleted_at, doc_pk`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []MediaCleanup
+	for rows.Next() {
+		var c MediaCleanup
+		var at int64
+		if err := rows.Scan(&c.DocPK, &c.Owner, &at, &c.Attempts, &c.LastError); err != nil {
+			return nil, err
+		}
+		c.DeletedAt = time.UnixMilli(at)
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// MediaCleaned notes that the document's image folder is gone from the disk.
+func (s *Store) MediaCleaned(ctx context.Context, docPK int64) error {
+	_, err := s.exec(ctx, s.db, `DELETE FROM media_cleanup WHERE doc_pk = ?`, docPK)
+	return err
+}
+
+// MediaCleanupFailed notes why the document's image folder could not be removed this time.
+func (s *Store) MediaCleanupFailed(ctx context.Context, docPK int64, problem string) error {
+	_, err := s.exec(ctx, s.db, `UPDATE media_cleanup SET attempts = attempts + 1, last_error = ? WHERE doc_pk = ?`, problem, docPK)
+	return err
 }
 
 // ErrKeysChanged is returned when the user's keys are no longer the ones the caller replaces.
@@ -2287,4 +2367,126 @@ func (s *Store) MemberIDs(ctx context.Context, doc *Doc) ([]int64, error) {
 		ids[i] = m.UserID
 	}
 	return ids, nil
+}
+
+// --- downloading and deleting the account's data ---
+
+// SharedDocs lists the ids of the account's own documents that have members besides the account: the ones its
+// deletion deletes for the others too.
+func (s *Store) SharedDocs(ctx context.Context, userID int64) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, s.q(`SELECT DISTINCT d.id FROM docs d JOIN doc_members m ON m.doc_pk = d.pk
+		WHERE d.owner_id = ? AND m.user_id <> ? ORDER BY d.id`), userID, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// AccountData is everything the server holds for an account. The documents, keys and images in it are encrypted by
+// the apps; the server cannot read them.
+type AccountData struct {
+	Name       string
+	Email      string
+	Keys       string
+	Docs       []DocData
+	Identities []Identity
+	Sessions   []Session
+}
+
+// DocData is one of the account's documents with everything the server holds of it. PK is the document's key in
+// the database, which locates its images on disk.
+type DocData struct {
+	PK              int64
+	ID, Owner, Role string
+	LastSeq, Bytes  int64
+	Updates         []Update
+	Keys            []DocKey
+	Media           []string
+}
+
+// Export returns everything the server holds for the account: its documents (its own and those shared with it) with
+// all their updates, the keys wrapped for the account, the ids of their images, the identities that sign in to it
+// and its sign-ins. It holds nothing the account could not read through the API itself.
+func (s *Store) Export(ctx context.Context, userID int64) (*AccountData, error) {
+	user, err := s.User(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, s.q(`SELECT d.pk, d.id, (SELECT name FROM users WHERE id = d.owner_id), m.role, d.last_seq, d.bytes
+		FROM doc_members m JOIN docs d ON d.pk = m.doc_pk WHERE m.user_id = ? ORDER BY d.id`), userID)
+	if err != nil {
+		return nil, err
+	}
+	type row struct {
+		pk  int64
+		doc DocData
+	}
+	var found []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.pk, &r.doc.ID, &r.doc.Owner, &r.doc.Role, &r.doc.LastSeq, &r.doc.Bytes); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		found = append(found, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// the rows are closed before the documents' own queries: SQLite has one connection
+	out := &AccountData{Name: user.Name, Email: user.Email, Keys: user.Keys, Docs: []DocData{}}
+	for _, r := range found {
+		r.doc.PK = r.pk
+		doc := &Doc{PK: r.pk, ID: r.doc.ID}
+		if r.doc.Updates, err = s.allUpdates(ctx, doc); err != nil {
+			return nil, err
+		}
+		if r.doc.Keys, err = s.DocKeys(ctx, doc, userID); err != nil {
+			return nil, err
+		}
+		media, err := s.MediaIDs(ctx, doc)
+		if err != nil {
+			return nil, err
+		}
+		for id := range media {
+			r.doc.Media = append(r.doc.Media, id)
+		}
+		slices.Sort(r.doc.Media)
+		out.Docs = append(out.Docs, r.doc)
+	}
+	if out.Identities, err = s.Identities(ctx, userID); err != nil {
+		return nil, err
+	}
+	if out.Sessions, err = s.Sessions(ctx, userID); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// allUpdates returns every update of the document, oldest first.
+func (s *Store) allUpdates(ctx context.Context, doc *Doc) ([]Update, error) {
+	rows, err := s.db.QueryContext(ctx, s.q(`SELECT seq, data FROM doc_updates WHERE doc_pk = ? ORDER BY seq`), doc.PK)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Update{}
+	for rows.Next() {
+		var u Update
+		if err := rows.Scan(&u.Seq, &u.Data); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
 }

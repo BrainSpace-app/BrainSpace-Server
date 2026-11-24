@@ -9,7 +9,7 @@
 //	brainspace-sync user enable <name>
 //	brainspace-sync user signout <name>      sign the account out on every device, without blocking it
 //	brainspace-sync user delete <name>       delete an account and its decks after asking for the name again;
-//	                                         refused while it shares decks
+//	                                         shared decks are deleted for their members too
 //	brainspace-sync user admin <name> [off]  make the account an administrator, or a user again
 //	brainspace-sync user quota <name> <MB|default>  what the account's decks may hold (0 for no limit)
 //	brainspace-sync user list
@@ -101,6 +101,7 @@ func serve(ctx context.Context, cfg *config.Config, st *store.Store) error {
 	}
 	httpServer := &http.Server{Addr: cfg.Listen, Handler: srv.Handler(), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: 2 * time.Minute}
 	failed := make(chan error, 1)
+	go srv.RemoveLeftImages(ctx)
 	go func() {
 		database := "SQLite"
 		if cfg.DatabaseURL != "" {
@@ -140,8 +141,12 @@ func password() (string, error) {
 	return strings.TrimRight(line, "\r\n"), nil
 }
 
-func confirmDeletion(in io.Reader, out io.Writer, name string) error {
-	fmt.Fprintf(out, "This deletes %s with all their decks and images, for good. Type the name again to go on: ", name)
+func confirmDeletion(in io.Reader, out io.Writer, name string, shared []string) error {
+	fmt.Fprintf(out, "This deletes %s with all their decks and images, for good.\n", name)
+	if len(shared) > 0 {
+		fmt.Fprintf(out, "These decks are shared and are deleted for their members too: %s\n", strings.Join(shared, ", "))
+	}
+	fmt.Fprint(out, "Type the name again to go on: ")
 	line, _ := bufio.NewReader(in).ReadString('\n')
 	if strings.TrimSpace(line) != name {
 		return fmt.Errorf("%s was not deleted: the name typed did not match", name)
@@ -265,15 +270,24 @@ func user(ctx context.Context, cfg *config.Config, st *store.Store, args []strin
 		fmt.Println("Signed", name, "out on every device")
 		return nil
 	case "delete":
-		if err := confirmDeletion(os.Stdin, os.Stderr, u.Name); err != nil {
+		shared, err := st.SharedDocs(ctx, u.ID)
+		if err != nil {
 			return err
 		}
-		err := server.DeleteAccount(ctx, st, cfg.DataDir, u.ID)
-		if errors.Is(err, store.ErrShared) {
-			return fmt.Errorf("%s was not deleted: they share decks with others, which would be deleted for them too; the decks have to be unshared first", name)
+		if err := confirmDeletion(os.Stdin, os.Stderr, u.Name, shared); err != nil {
+			return err
 		}
-		if err == nil {
+		docs, err := server.DeleteAccount(ctx, st, cfg.DataDir, u.ID)
+		if docs != nil || err == nil {
 			fmt.Println("Deleted the account", name)
+		}
+		for _, d := range docs {
+			if len(d.Members) > 0 {
+				fmt.Printf("Deleted the shared deck %s for %d members too\n", d.ID, len(d.Members))
+			}
+		}
+		if docs != nil && err != nil {
+			return fmt.Errorf("%w\nThey are noted in the table media_cleanup; the running server tries again every hour", err)
 		}
 		return err
 	}

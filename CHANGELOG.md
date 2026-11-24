@@ -5,8 +5,8 @@
 - `POST /api/v1/docs/{doc}/owner` (feature `transfer-ownership`) offers a deck to a member with `write`; when they
   accept the invitation, they become its owner, the old owner a member with `write`, and the deck's bytes count toward
   the new owner's storage (refused with 507 when that is full). Until then nothing changes; sharing with the member
-  again or ending the sharing takes the offer back, and accepting one offer takes the other open offers back. An
-  account that is not the owner anymore can be deleted while its decks stay shared.
+  again or ending the sharing takes the offer back, and accepting one offer takes the other open offers back. A deck
+  handed over stays with its members when the old owner's account is deleted.
 - An OpenID Connect provider can sign someone out on the server at once: register `<PUBLIC_URL>/oidc/<id>/logout` as
   the client's `backchannel_logout_uri`, and the provider's back-channel logout (feature `backchannel-logout`) ends
   the sign-ins the token's `sid` names, or with only `sub` every sign-in of that identity. The token is checked
@@ -17,6 +17,15 @@
   unlinks them or sets a first password, `/account/storage` shows the per-deck sizes against the quota (also as JSON
   at `GET /api/v1/account/storage`), and `/account/decks` lists the own and shared decks and leaves a deck or ends
   sharing with a member (as `DELETE /api/v1/docs/{doc}/members/{name}`). Every form carries a CSRF token.
+- `GET /api/v1/account/export` (feature `account-data`) downloads everything the server holds for an account as a
+  zip archive — its documents with all their updates, the keys wrapped for it and their images, still
+  end-to-end encrypted — and the account page at `/account` serves the same download at `/account/export`.
+- `DELETE /api/v1/account` (feature `account-data`) deletes the account after its password in the body, counted and
+  waited on like a wrong sign-in password; it deletes the decks the account owns for everyone they are shared with
+  too, tells their apps, and ends every sign-in of the account. The account page at `/account` has the same deletion
+  at `/account/delete` and names the shared decks it deletes for others. Image folders of deleted decks that cannot
+  be removed from the disk are noted in the new table `media_cleanup` and logged as errors; the server tries again at
+  start and every hour.
 - Stored password hashes whose parameters cost much more than the server's own (more than four times the memory
   times passes), or that are not written exactly in the usual format, are refused.
 - Request bodies have 10 minutes to arrive (more with a `MAX_UPLOAD_MB` above 64) and get `408` after that, and idle
@@ -37,8 +46,8 @@
 - An account whose address was never confirmed no longer holds it: with mail, a new account for the address replaces
   it, and such accounts are deleted at the next registration after their link stopped working. A confirmed address (`user add`, `user email`,
   a provider) is taken from an account that has it unconfirmed. Open registration without mail logs a warning.
-- `user delete` deletes an account with its decks and images, never one that shares decks with others. It asks for the
-  name again first.
+- `user delete` deletes an account with its decks and images, also the decks it shares with others, for them too. It
+  names those decks and asks for the name again first.
 - Sign-ins, wrong passwords, refused sign-ins, new accounts, confirmed addresses, passwords set through a mail, and the
   start, role changes and end of sharing are logged.
 - The docs say that shared decks need no accepting, that the server runs as one instance, and how media ids are

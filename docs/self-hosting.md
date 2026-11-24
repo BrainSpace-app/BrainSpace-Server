@@ -259,7 +259,7 @@ docker compose exec server brainspace-sync user passwd <name>
 docker compose exec server brainspace-sync user disable <name>    # blocks the account and signs it out everywhere
 docker compose exec server brainspace-sync user enable <name>
 docker compose exec server brainspace-sync user signout <name>    # signs the account out on every device, e.g. after a lost phone
-docker compose exec server brainspace-sync user delete <name>     # asks for the name again, then deletes the account and its decks; refused while it shares decks
+docker compose exec server brainspace-sync user delete <name>     # asks for the name again, then deletes the account and its decks, shared ones for everyone
 docker compose exec server brainspace-sync user admin <name> [off]   # make the account an administrator, or a user again
 docker compose exec server brainspace-sync user quota <name> <MB>    # this account's quota, 0 for no limit
 docker compose exec server brainspace-sync user quota <name> default # back to QUOTA_MB
@@ -351,9 +351,21 @@ out from the laptop. An event stream the lost device holds open closes within 25
 
 ## Deleting an account
 
-An account that owns a deck shared with others is not deleted (`user delete` refuses): its decks would be deleted
-for the others too. The owner ends the sharing first, or offers the deck to a member with `write` and lets them take
-it over.
+Deleting an account deletes every deck it owns, also for the others it is shared with: their apps are told, and the
+deck is gone for them, as are open invitations to it. `user delete` and the deletion page name those decks first. To
+keep a deck for the others, the owner offers it to a member with `write` beforehand and lets them take it over.
+
+The images of the deleted decks are removed from `media/` right after. A folder that cannot be removed (for example
+because of its permissions) does not stop the deletion: it is noted in the table `media_cleanup` with the number of
+tries and the last error, logged as an error, and the server tries again when it starts and every hour, until the
+folder is gone. `SELECT * FROM media_cleanup` shows what is left; the folders are `media/<doc_pk>`.
+
+The account page at `/account` (sign in on the server's sign-in page) deletes the account too, at `/account/delete`
+after the account's password, and downloads everything the server holds for it at `/account/export`. An app gets
+both through the API (feature `account-data`): `DELETE /api/v1/account` with the account's password in the body
+(the account's decks go for everyone they are shared with, and every sign-in of it ends) and `GET
+/api/v1/account/export`, a zip archive of the account's documents with all their updates, the keys wrapped for it
+and their images, still end-to-end encrypted, which the app can import.
 
 ## The log
 

@@ -333,6 +333,8 @@ type pageData struct {
 	Sizes       []sizeRow
 	Used, Quota string
 	Decks       []deckRow
+	// Shared names the account's decks that its deletion deletes for others too
+	Shared []string
 	// Account links back to the account page on a message page, when the window has its session there
 	Account bool
 	// Admin is the administration page's data; nil on the other pages
