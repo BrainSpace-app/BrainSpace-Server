@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `POST /api/v1/docs/{doc}/owner` (feature `transfer-ownership`) offers a deck to a member with `write`; when they
+  accept the invitation, they become its owner, the old owner a member with `write`, and the deck's bytes count toward
+  the new owner's storage (refused with 507 when that is full). Until then nothing changes; sharing with the member
+  again or ending the sharing takes the offer back, and accepting one offer takes the other open offers back. An
+  account that is not the owner anymore can be deleted while its decks stay shared.
 - An OpenID Connect provider can sign someone out on the server at once: register `<PUBLIC_URL>/oidc/<id>/logout` as
   the client's `backchannel_logout_uri`, and the provider's back-channel logout (feature `backchannel-logout`) ends
   the sign-ins the token's `sid` names, or with only `sub` every sign-in of that identity. The token is checked
