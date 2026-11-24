@@ -341,6 +341,15 @@ UPDATE doc_updates SET snapshot = 1 WHERE seq > 1 AND seq = (SELECT MIN(u.seq) F
 ALTER TABLE auth_requests ADD COLUMN sid TEXT NOT NULL DEFAULT '';
 ALTER TABLE sessions ADD COLUMN sid TEXT NOT NULL DEFAULT '';
 CREATE INDEX sessions_sid ON sessions (sid) WHERE sid <> '';
+`, `
+-- the image folder of a document deleted with its owner's account, kept until the folder is gone from the disk
+CREATE TABLE media_cleanup (
+  doc_pk     BIGINT PRIMARY KEY,
+  owner      TEXT NOT NULL,
+  deleted_at BIGINT NOT NULL,
+  attempts   INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT NOT NULL DEFAULT ''
+);
 `}
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -790,6 +799,10 @@ func (s *Store) DeleteUser(ctx context.Context, id int64) ([]DeletedDoc, error) 
 			func(d *DeletedDoc, user int64) { d.Invited = append(d.Invited, user) }); err != nil {
 			return err
 		}
+		if _, err := s.exec(ctx, tx, `INSERT INTO media_cleanup (doc_pk, owner, deleted_at)
+			SELECT d.pk, u.name, ? FROM docs d JOIN users u ON u.id = d.owner_id WHERE d.owner_id = ?`, now(), id); err != nil {
+			return err
+		}
 		n, err := s.exec(ctx, tx, `DELETE FROM users WHERE id = ?`, id)
 		if err == nil && n == 0 {
 			return ErrNotFound
@@ -800,6 +813,47 @@ func (s *Store) DeleteUser(ctx context.Context, id int64) ([]DeletedDoc, error) 
 		return nil, err
 	}
 	return docs, nil
+}
+
+// MediaCleanup is the image folder of a deleted document that is not removed from the disk yet.
+type MediaCleanup struct {
+	DocPK     int64
+	Owner     string
+	DeletedAt time.Time
+	Attempts  int
+	LastError string
+}
+
+// MediaCleanups lists the image folders of deleted documents that are still to be removed, the oldest first.
+func (s *Store) MediaCleanups(ctx context.Context) ([]MediaCleanup, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT doc_pk, owner, deleted_at, attempts, last_error FROM media_cleanup ORDER BY deleted_at, doc_pk`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []MediaCleanup
+	for rows.Next() {
+		var c MediaCleanup
+		var at int64
+		if err := rows.Scan(&c.DocPK, &c.Owner, &at, &c.Attempts, &c.LastError); err != nil {
+			return nil, err
+		}
+		c.DeletedAt = time.UnixMilli(at)
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// MediaCleaned notes that the document's image folder is gone from the disk.
+func (s *Store) MediaCleaned(ctx context.Context, docPK int64) error {
+	_, err := s.exec(ctx, s.db, `DELETE FROM media_cleanup WHERE doc_pk = ?`, docPK)
+	return err
+}
+
+// MediaCleanupFailed notes why the document's image folder could not be removed this time.
+func (s *Store) MediaCleanupFailed(ctx context.Context, docPK int64, problem string) error {
+	_, err := s.exec(ctx, s.db, `UPDATE media_cleanup SET attempts = attempts + 1, last_error = ? WHERE doc_pk = ?`, problem, docPK)
+	return err
 }
 
 // ErrKeysChanged is returned when the user's keys are no longer the ones the caller replaces.

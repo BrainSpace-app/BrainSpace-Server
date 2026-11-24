@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -396,5 +397,65 @@ func eventsOf(t *testing.T, f *fixture, access string) func() string {
 	return func() string {
 		n, _ := res.Body.Read(buffer)
 		return string(buffer[:n])
+	}
+}
+
+func TestImagesLeftByADeletionAreNotedAndRemovedLater(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root removes the folder in spite of its permissions")
+	}
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			ctx := context.Background()
+			f.addUser("ada", "correct horse battery")
+			ada := f.signIn("ada", "correct horse battery")
+			ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("card"))
+			ada.expect(204, "PUT", "/docs/"+deck+"/media/"+image, []byte("image bytes"))
+			user, _ := f.store.UserByName(ctx, "ada")
+			doc, err := f.store.Doc(ctx, user.ID, deck)
+			if err != nil {
+				t.Fatal(err)
+			}
+			images := mediaDir(f.cfg.DataDir, doc.PK)
+			media := filepath.Dir(images)
+			if err := os.Chmod(media, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(media, 0o750) })
+
+			ada.expect(204, "DELETE", "/account", []byte(`{"password":"correct horse battery"}`))
+			if _, err := f.store.UserByName(ctx, "ada"); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("the account is kept when its images cannot be removed: %v", err)
+			}
+			if _, err := os.Stat(images); err != nil {
+				t.Fatalf("the test meant the images to stay: %v", err)
+			}
+			left, err := f.store.MediaCleanups(ctx)
+			if err != nil || len(left) != 1 || left[0].DocPK != doc.PK || left[0].Owner != "ada" || left[0].Attempts != 1 ||
+				left[0].LastError == "" {
+				t.Fatalf("the images left on the disk are not noted: %+v %v", left, err)
+			}
+
+			if err := RemoveLeftImages(ctx, f.store, f.cfg.DataDir); err == nil {
+				t.Fatal("trying again while the folder is still read-only does not fail")
+			}
+			if left, _ := f.store.MediaCleanups(ctx); len(left) != 1 || left[0].Attempts != 2 {
+				t.Fatalf("the second try is not counted: %+v", left)
+			}
+
+			if err := os.Chmod(media, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := RemoveLeftImages(ctx, f.store, f.cfg.DataDir); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(images); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("the images after trying again: %v", err)
+			}
+			if left, err := f.store.MediaCleanups(ctx); err != nil || len(left) != 0 {
+				t.Fatalf("still noted after the removal: %+v %v", left, err)
+			}
+		})
 	}
 }

@@ -298,10 +298,10 @@ func (s *Server) checkDeletePassword(r *http.Request, user *store.User, password
 
 // deleteTheAccount deletes the account with its documents and their images, also for the members of its shared
 // decks, and tells their apps; the account's sign-ins end with its row (ON DELETE CASCADE). Images left on disk do
-// not fail it: the account is gone by then.
+// not fail it, since the account is gone by then: they stay noted in the database and are removed later.
 func (s *Server) deleteTheAccount(ctx context.Context, user *store.User) error {
-	docs, err := s.store.DeleteUser(ctx, user.ID)
-	if err != nil {
+	docs, err := DeleteAccount(ctx, s.store, s.cfg.DataDir, user.ID)
+	if docs == nil && err != nil {
 		return err
 	}
 	for _, d := range docs {
@@ -313,8 +313,26 @@ func (s *Server) deleteTheAccount(ctx context.Context, user *store.User) error {
 			s.hub.invited(id)
 		}
 	}
-	if err := removeImages(s.cfg.DataDir, docs); err != nil {
-		s.log.Error("deleting an account's images", "user", user.Name, "err", err)
+	if err != nil {
+		s.log.Error("images of a deleted account are left on the disk; they are noted in media_cleanup and removed later",
+			"user", user.Name, "err", err)
 	}
 	return nil
+}
+
+// RemoveLeftImages tries to remove the image folders of deleted documents left on the disk now and then every
+// hour, until ctx ends. What is still left is logged as an error each time.
+func (s *Server) RemoveLeftImages(ctx context.Context) {
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		if err := RemoveLeftImages(ctx, s.store, s.cfg.DataDir); err != nil && ctx.Err() == nil {
+			s.log.Error("images of deleted documents are left on the disk; trying again in an hour", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }

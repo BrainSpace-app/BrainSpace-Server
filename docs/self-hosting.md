@@ -355,6 +355,11 @@ Deleting an account deletes every deck it owns, also for the others it is shared
 deck is gone for them, as are open invitations to it. `user delete` and the deletion page name those decks first. To
 keep a deck for the others, the owner offers it to a member with `write` beforehand and lets them take it over.
 
+The images of the deleted decks are removed from `media/` right after. A folder that cannot be removed (for example
+because of its permissions) does not stop the deletion: it is noted in the table `media_cleanup` with the number of
+tries and the last error, logged as an error, and the server tries again when it starts and every hour, until the
+folder is gone. `SELECT * FROM media_cleanup` shows what is left; the folders are `media/<doc_pk>`.
+
 The account page at `/account` (sign in on the server's sign-in page) deletes the account too, at `/account/delete`
 after the account's password, and downloads everything the server holds for it at `/account/export`. An app gets
 both through the API (feature `account-data`): `DELETE /api/v1/account` with the account's password in the body

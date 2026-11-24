@@ -101,6 +101,7 @@ func serve(ctx context.Context, cfg *config.Config, st *store.Store) error {
 	}
 	httpServer := &http.Server{Addr: cfg.Listen, Handler: srv.Handler(), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: 2 * time.Minute}
 	failed := make(chan error, 1)
+	go srv.RemoveLeftImages(ctx)
 	go func() {
 		database := "SQLite"
 		if cfg.DatabaseURL != "" {
@@ -284,6 +285,9 @@ func user(ctx context.Context, cfg *config.Config, st *store.Store, args []strin
 			if len(d.Members) > 0 {
 				fmt.Printf("Deleted the shared deck %s for %d members too\n", d.ID, len(d.Members))
 			}
+		}
+		if docs != nil && err != nil {
+			return fmt.Errorf("%w\nThey are noted in the table media_cleanup; the running server tries again every hour", err)
 		}
 		return err
 	}

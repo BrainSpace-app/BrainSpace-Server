@@ -23,7 +23,9 @@
 - `DELETE /api/v1/account` (feature `account-data`) deletes the account after its password in the body, counted and
   waited on like a wrong sign-in password; it deletes the decks the account owns for everyone they are shared with
   too, tells their apps, and ends every sign-in of the account. The account page at `/account` has the same deletion
-  at `/account/delete` and names the shared decks it deletes for others.
+  at `/account/delete` and names the shared decks it deletes for others. Image folders of deleted decks that cannot
+  be removed from the disk are noted in the new table `media_cleanup` and logged as errors; the server tries again at
+  start and every hour.
 - Stored password hashes whose parameters cost much more than the server's own (more than four times the memory
   times passes), or that are not written exactly in the usual format, are refused.
 - Request bodies have 10 minutes to arrive (more with a `MAX_UPLOAD_MB` above 64) and get `408` after that, and idle

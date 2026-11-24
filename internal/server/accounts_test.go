@@ -346,6 +346,9 @@ func TestDeletingAnAccountDeletesItsDecksForEveryone(t *testing.T) {
 			if _, err := os.Stat(images); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("the deleted account's images: %v", err)
 			}
+			if left, err := f.store.MediaCleanups(ctx); err != nil || len(left) != 0 {
+				t.Fatalf("removed images still noted for cleanup: %+v %v", left, err)
+			}
 			ada.expect(401, "GET", "/me", nil)
 			if _, err := f.store.Doc(ctx, user.ID, deck); !errors.Is(err, store.ErrNotFound) {
 				t.Fatalf("the deleted account's deck: %v", err)
