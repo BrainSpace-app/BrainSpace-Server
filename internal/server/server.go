@@ -150,6 +150,11 @@ func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Log
 	} else if cfg.Auth.Local.Registration {
 		log.Warn("registration is open but the server cannot send mail: anyone can create an account with any email address, unconfirmed; set SMTP_HOST")
 	}
+	// with AUDIT_DAYS lowered or 0, the events stored before go now, not only once another event comes
+	s.swept.once("audit", time.Hour)
+	if _, err := st.PruneAudit(ctx, s.auditSince()); err != nil {
+		return nil, err
+	}
 	if err := s.setupOIDC(ctx); err != nil {
 		return nil, err
 	}

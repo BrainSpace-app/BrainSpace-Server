@@ -91,6 +91,8 @@ func TestOldAuditEventsArePruned(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// as if the server had run for an hour since its start pruned
+			f.srv.swept.forget("audit")
 			f.addUser("ada", "password of ada")
 			f.signIn("ada", "password of ada")
 			audited := f.audited()
@@ -152,5 +154,36 @@ func TestTheAdminPageSaysWhenNoAuditEventsAreKept(t *testing.T) {
 	}
 	if _, page := f.adminWindow("ada", "correct horse battery"); !strings.Contains(page, "AUDIT_DAYS is 0") {
 		t.Fatalf("no word on AUDIT_DAYS\n%s", page)
+	}
+}
+
+func TestTheServerPrunesTheAuditLogAtStart(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			ctx := context.Background()
+			for _, e := range []store.AuditEntry{
+				{At: time.Now().Add(-48 * time.Hour), Level: "INFO", Event: "two days ago"},
+				{At: time.Now().Add(-time.Hour), Level: "INFO", Event: "an hour ago"},
+			} {
+				if err := f.store.AddAudit(ctx, e); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.cfg.AuditRetention = 24 * time.Hour
+			if _, err := New(ctx, f.cfg, f.store, f.srv.log); err != nil {
+				t.Fatal(err)
+			}
+			if audited := f.audited(); audited != "INFO an hour ago\n" {
+				t.Fatalf("after a start with a day:\n%s", audited)
+			}
+			f.cfg.AuditRetention = 0
+			if _, err := New(ctx, f.cfg, f.store, f.srv.log); err != nil {
+				t.Fatal(err)
+			}
+			if audited := f.audited(); audited != "" {
+				t.Fatalf("after a start with AUDIT_DAYS=0:\n%s", audited)
+			}
+		})
 	}
 }
