@@ -65,6 +65,7 @@ var _ = must(pages.Parse(`
   <button name="at" value="">Sign out</button>
   {{if .SignOutAt}}<button name="at" value="provider">Sign out at {{.SignOutAt}} too</button>{{end}}
 </form>
+{{if .IsAdmin}}<p class="row small"><a href="/admin">Administration</a></p>{{end}}
 {{template "foot" .}}{{end}}
 `))
 
@@ -121,7 +122,7 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request) {
 			http.SetCookie(w, &http.Cookie{Name: accountAuthCookie, Value: request.ID, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
 				Secure: strings.HasPrefix(s.cfg.PublicURL, "https://"), MaxAge: int(authRequestTTL.Seconds())})
 		}
-		s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID, ForAccount: true})
+		s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID, ForAccount: true, Next: safeNext(r.URL.Query().Get("next"))})
 		return
 	}
 	s.accountPage(w, r, http.StatusOK, user, cookie, r.URL.Query().Get("done"), "")
@@ -136,7 +137,7 @@ var accountNotices = map[string]string{
 
 func (s *Server) accountPage(w http.ResponseWriter, r *http.Request, status int, user *store.User, cookie, done, problem string) {
 	data := pageData{Title: "Your account", Name: user.Name, Email: user.Email, Confirmed: user.EmailVerified, Error: problem,
-		Info: accountNotices[done], CSRF: csrfToken(cookie), HasPassword: user.PasswordHash != ""}
+		Info: accountNotices[done], CSRF: csrfToken(cookie), HasPassword: user.PasswordHash != "", IsAdmin: user.Role == store.RoleAdmin}
 	if provider, _ := s.browserProvider(r.Context(), cookie); provider != nil {
 		data.SignOutAt = provider.config.Name
 	}
@@ -155,8 +156,9 @@ func (s *Server) browserProvider(ctx context.Context, cookie string) (*oidcProvi
 	return nil, ""
 }
 
-// finishAccount ends a sign-in for the account page: the window gets a browser session instead of an app a code.
-func (s *Server) finishAccount(w http.ResponseWriter, r *http.Request, request *store.AuthRequest, user *store.User, provider, idToken string) {
+// finishAccount ends a sign-in for the account page: the window gets a browser session instead of an app a code. It
+// sends the window on to next, a path on this server, when the sign-in asked for one.
+func (s *Server) finishAccount(w http.ResponseWriter, r *http.Request, request *store.AuthRequest, user *store.User, provider, idToken, next string) {
 	if err := s.store.EndAuthRequest(r.Context(), request.ID); err != nil {
 		s.failStore(w, err)
 		return
@@ -170,6 +172,10 @@ func (s *Server) finishAccount(w http.ResponseWriter, r *http.Request, request *
 	http.SetCookie(w, &http.Cookie{Name: accountCookie, Value: cookie, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		Secure: strings.HasPrefix(s.cfg.PublicURL, "https://"), MaxAge: int(browserTTL.Seconds())})
 	s.log.Info("signed in to the account page", "user", user.Name, "address", s.clientIP(r))
+	if next = safeNext(next); next != "" {
+		http.Redirect(w, r, next, http.StatusSeeOther)
+		return
+	}
 	http.Redirect(w, r, "/account", http.StatusSeeOther)
 }
 
