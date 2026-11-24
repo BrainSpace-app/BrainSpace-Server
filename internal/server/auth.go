@@ -250,6 +250,7 @@ var pages = template.Must(template.New("pages").Parse(`
 <h1>{{.Title}}</h1>
 <p>{{.Message}}</p>
 {{if .Back}}<p class="small"><a href="/login">Back to signing in</a></p>{{end}}
+{{if .Account}}<p class="small"><a href="/account">Back to your account</a></p>{{end}}
 {{template "foot" .}}{{end}}
 `))
 
@@ -322,8 +323,20 @@ type pageData struct {
 	ForAccount bool
 	// Next is where to send the window after signing in to the account page, a path on this server
 	Next string
-	// Wide makes the panel wider, for the administration page's user list
+	// Wide makes the panel wider, for the lists of the account pages under /account and the administration page
 	Wide bool
+	// the lists the account pages show: the account's sign-ins, its linked identities and the providers not linked
+	// yet, its own decks with their sizes, and its documents with their members
+	Sessions    []sessionRow
+	Identities  []identityRow
+	NotLinked   []config.OIDCProvider
+	Sizes       []sizeRow
+	Used, Quota string
+	Decks       []deckRow
+	// Shared names the account's decks that its deletion deletes for others too
+	Shared []string
+	// Account links back to the account page on a message page, when the window has its session there
+	Account bool
 	// Admin is the administration page's data; nil on the other pages
 	Admin *adminPage
 }
@@ -363,7 +376,7 @@ func (s *Server) home(w http.ResponseWriter, _ *http.Request) {
 
 // validRedirect tells whether the client may be sent back to the address: one of a registered client's addresses,
 // exactly; for BrainSpace's own apps, a port on the same computer (desktop apps listen there for the answer) or
-// the mobile app's own scheme, nothing on the network.
+// the mobile app's own scheme, nothing on the network; for the web app at /app/, its own callback address.
 func (s *Server) validRedirect(clientID, raw string) bool {
 	if clientID == config.BuiltInClient {
 		return appRedirect(raw)
@@ -373,13 +386,25 @@ func (s *Server) validRedirect(clientID, raw string) bool {
 			return slices.Contains(c.RedirectURIs, raw)
 		}
 	}
+	if clientID == config.BuiltInWebClient {
+		return s.cfg.ServesWebApp() && raw == s.webCallbackURL()
+	}
 	return false
 }
 
 // knownClient tells whether the client may sign in.
 func (s *Server) knownClient(clientID string) bool {
-	return clientID == config.BuiltInClient || slices.ContainsFunc(s.cfg.Clients, func(c config.Client) bool { return c.ID == clientID })
+	if clientID == config.BuiltInClient {
+		return true
+	}
+	if slices.ContainsFunc(s.cfg.Clients, func(c config.Client) bool { return c.ID == clientID }) {
+		return true
+	}
+	return clientID == config.BuiltInWebClient && s.cfg.ServesWebApp()
 }
+
+// webCallbackURL is the web app's only redirect address.
+func (s *Server) webCallbackURL() string { return s.cfg.PublicURL + webCallbackPath }
 
 func appRedirect(raw string) bool {
 	u, err := url.Parse(raw)
@@ -482,8 +507,9 @@ func loginHint(hint string) string {
 }
 
 // finish sends the window back to the app with a code for the user who signed in, with a password or through
-// the provider named by with. next is where a sign-in for the account page sends the window instead.
-func (s *Server) finish(w http.ResponseWriter, r *http.Request, request *store.AuthRequest, user *store.User, with, next string) {
+// the provider named by with. sid is the session id the provider gave the sign-in, empty for a password. next is
+// where a sign-in for the account page sends the window instead.
+func (s *Server) finish(w http.ResponseWriter, r *http.Request, request *store.AuthRequest, user *store.User, with, sid, next string) {
 	if request.LinkUserID != 0 {
 		s.expired(w)
 		return
@@ -497,11 +523,11 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, request *store.A
 		provider = ""
 	}
 	code := randomToken()
-	if err := s.store.CompleteAuthRequest(r.Context(), request.ID, user.ID, provider, hashToken(code), codeTTL); err != nil {
+	if err := s.store.CompleteAuthRequest(r.Context(), request.ID, user.ID, provider, sid, hashToken(code), codeTTL); err != nil {
 		s.expired(w)
 		return
 	}
-	s.log.Info("signed in", "user", user.Name, "with", with, "address", s.clientIP(r))
+	s.auditInfo(r.Context(), "signed in", "user", user.Name, "with", with, "address", s.clientIP(r))
 	back, _ := url.Parse(request.RedirectURI)
 	query := back.Query()
 	query.Set("code", code)
@@ -572,7 +598,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	client := s.clientIP(r)
 	if wait := s.failures.wait(name, client); wait > 0 {
-		s.log.Warn("sign-in refused after wrong passwords", "login", loggedLogin(name), "address", client, "wait", wait.Round(time.Second))
+		s.auditWarn(r.Context(), "sign-in refused after wrong passwords", "login", loggedLogin(name), "address", client, "wait", wait.Round(time.Second).String())
 		again(http.StatusTooManyRequests, fmt.Sprintf("Too many wrong passwords. Try again in %d seconds.", int(wait.Seconds())+1))
 		return
 	}
@@ -584,7 +610,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	if !CheckPassword(hash, r.PostFormValue("password")) || err != nil || (user.Disabled && !user.Pending) || user.PasswordHash == "" {
 		s.failures.add(name, client)
-		s.log.Warn("sign-in failed", "login", loggedLogin(name), "address", client)
+		s.auditWarn(r.Context(), "sign-in failed", "login", loggedLogin(name), "address", client)
 		again(http.StatusUnauthorized, "Wrong email, user name or password.")
 		return
 	}
@@ -599,7 +625,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		again(http.StatusForbidden, "An administrator has yet to approve this account. Sign in once that is done.")
 		return
 	}
-	s.finish(w, r, request, user, "password", safeNext(r.PostFormValue("next")))
+	s.finish(w, r, request, user, "password", "", safeNext(r.PostFormValue("next")))
 }
 
 // safeNext is a path on this server to send a window to after it signed in to the account page, or empty: anything
@@ -732,7 +758,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if pending {
-		s.log.Info("account created, waiting for approval", "user", user.Name, "address", s.clientIP(r))
+		s.auditInfo(r.Context(), "account created, waiting for approval", "user", user.Name, "address", s.clientIP(r))
 		if s.mail != nil {
 			s.mailed.forget("verify " + user.Email)
 			s.sendVerification(r.Context(), user)
@@ -740,10 +766,10 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		waiting()
 		return
 	}
-	s.log.Info("account created", "user", user.Name, "address", s.clientIP(r))
+	s.auditInfo(r.Context(), "account created", "user", user.Name, "address", s.clientIP(r))
 	if s.mail == nil {
 		// a server that cannot send mail takes the address as given
-		s.finish(w, r, request, user, "password", safeNext(r.PostFormValue("next")))
+		s.finish(w, r, request, user, "password", "", safeNext(r.PostFormValue("next")))
 		return
 	}
 	// the account may have replaced an unconfirmed one that was mailed a moment ago: the new one gets its link too
@@ -781,7 +807,7 @@ func (s *Server) createAccount(ctx context.Context, registration store.Registrat
 			return nil, err
 		}
 		if n > 0 {
-			s.log.Info("deleted accounts whose address was never confirmed", "count", n)
+			s.auditInfo(ctx, "deleted accounts whose address was never confirmed", "count", n)
 		}
 	}
 	registration.ReplaceUnconfirmed = true
@@ -809,7 +835,7 @@ func (s *Server) verify(w http.ResponseWriter, r *http.Request) {
 		s.messageBack(w, r, http.StatusBadRequest, "This link no longer works", "It was used already or is too old. Sign in from the app; if your address still needs confirming, you can have a new link sent there.")
 		return
 	}
-	s.log.Info("email address confirmed", "user", user.Name)
+	s.auditInfo(r.Context(), "email address confirmed", "user", user.Name)
 	s.messageBack(w, r, http.StatusOK, "Your email address is confirmed", "Go back to the app and sign in.")
 }
 
@@ -874,7 +900,7 @@ func (s *Server) reset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.failures.forget(user.Name, user.Email)
-	s.log.Info("password set through the mailed link; signed out everywhere", "user", user.Name, "address", s.clientIP(r))
+	s.auditInfo(r.Context(), "password set through the mailed link; signed out everywhere", "user", user.Name, "address", s.clientIP(r))
 	s.messageBack(w, r, http.StatusOK, "Your password is changed", "Your devices were signed out. Go back to the app and sign in with the new password. Your sync password is still the same.")
 }
 
@@ -1072,7 +1098,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	refused := func(why string) {
-		s.log.Warn("OIDC sign-in failed", "provider", provider.config.ID, "reason", why)
+		s.auditWarn(r.Context(), "OIDC sign-in failed", "provider", provider.config.ID, "reason", why)
 		title := "Signing in did not work"
 		if request.LinkUserID != 0 {
 			title = "That did not work"
@@ -1098,6 +1124,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		Email         string          `json:"email"`
 		EmailVerified json.RawMessage `json:"email_verified"`
 		Username      string          `json:"preferred_username"`
+		SID           string          `json:"sid"`
 	}
 	var all map[string]any
 	if err := idToken.Claims(&claims); err != nil || idToken.Claims(&all) != nil {
@@ -1109,7 +1136,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		claims.Email = ""
 	}
 	if why := allowed(provider.config, store.CleanName(claims.Email), all); why != "" {
-		s.log.Warn("OIDC sign-in not allowed", "provider", provider.config.ID, "subject", idToken.Subject, "reason", why)
+		s.auditWarn(r.Context(), "OIDC sign-in not allowed", "provider", provider.config.ID, "subject", idToken.Subject, "reason", why)
 		s.message(w, http.StatusForbidden, "Not allowed", "Your "+provider.config.Name+" account may not use this server. Ask its administrator.")
 		return
 	}
@@ -1121,7 +1148,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	user, err := s.store.UserByIdentity(r.Context(), idToken.Issuer, idToken.Subject)
 	if errors.Is(err, store.ErrNotFound) {
 		if !provider.config.CreatesUsers() {
-			s.log.Warn("OIDC sign-in without an account", "provider", provider.config.ID, "subject", idToken.Subject)
+			s.auditWarn(r.Context(), "OIDC sign-in without an account", "provider", provider.config.ID, "subject", idToken.Subject)
 			s.message(w, http.StatusForbidden, "No account", "You have no account on this server. Ask its administrator.")
 			return
 		}
@@ -1134,7 +1161,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		}
 		user, err = s.store.CreateIdentityUser(r.Context(), idToken.Issuer, idToken.Subject, name, claims.Email)
 		if err == nil {
-			s.log.Info("account created", "user", user.Name, "provider", provider.config.ID, "address", s.clientIP(r))
+			s.auditInfo(r.Context(), "account created", "user", user.Name, "provider", provider.config.ID, "address", s.clientIP(r))
 		}
 	}
 	if err != nil {
@@ -1142,7 +1169,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if user.Disabled {
-		s.log.Warn("OIDC sign-in to a blocked account", "user", user.Name, "provider", provider.config.ID)
+		s.auditWarn(r.Context(), "OIDC sign-in to a blocked account", "user", user.Name, "provider", provider.config.ID)
 		s.message(w, http.StatusForbidden, "Account blocked", "This account is blocked. Ask the server's administrator.")
 		return
 	}
@@ -1155,7 +1182,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		s.finishAccount(w, r, request, user, provider.config.ID, raw, "")
 		return
 	}
-	s.finish(w, r, request, user, provider.config.ID, "")
+	s.finish(w, r, request, user, provider.config.ID, claims.SID, "")
 }
 
 // followClaims gives the account the role and quota the provider's claims say, when the provider is set up for it.
@@ -1173,7 +1200,7 @@ func (s *Server) followClaims(ctx context.Context, p config.OIDCProvider, user *
 				}
 				s.log.Error("role from the provider", "error", err)
 			} else {
-				s.log.Info("role taken over from the provider", "user", user.Name, "role", role)
+				s.auditInfo(ctx, "role taken over from the provider", "user", user.Name, "role", role)
 				user.Role = role
 			}
 		}
@@ -1223,10 +1250,10 @@ func (s *Server) followAddress(ctx context.Context, user *store.User, email stri
 	err := s.store.SetEmail(ctx, user.ID, email, true)
 	switch {
 	case err == nil:
-		s.log.Info("email address taken over from the provider", "user", user.Name)
+		s.auditInfo(ctx, "email address taken over from the provider", "user", user.Name)
 		user.Email, user.EmailVerified = email, true
 	case errors.Is(err, store.ErrEmailTaken):
-		s.log.Info("another account has the provider's address for this account; kept the old one", "user", user.Name)
+		s.auditInfo(ctx, "another account has the provider's address for this account; kept the old one", "user", user.Name)
 	default:
 		s.log.Error("email address from the provider", "error", err)
 	}
@@ -1268,6 +1295,73 @@ func claimHas(claim any, value string) bool {
 func verifiedClaim(raw json.RawMessage) bool {
 	value := strings.TrimSpace(string(raw))
 	return value == "true" || value == `"true"`
+}
+
+// logoutBodyLimit is how large a back-channel logout request may be: one form field with a signed token.
+const logoutBodyLimit = 8 << 10
+
+// backchannelLogoutEvent is the event a logout token's events claim must name (OIDC Back-Channel Logout 1.0);
+// VerifyLogout checks it.
+const backchannelLogoutEvent = "http://schemas.openid.net/event/backchannel-logout"
+
+// oidcLogout is the provider's back-channel logout (OIDC Back-Channel Logout 1.0): it POSTs a form with a
+// logout_token and no Authorization header, at the address the provider was given as its backchannel_logout_uri.
+// The token's signature says it is the provider, so the request needs no other credential.
+func (s *Server) oidcLogout(w http.ResponseWriter, r *http.Request) {
+	provider, ok := s.oidc[r.PathValue("provider")]
+	if !ok {
+		fail(w, http.StatusNotFound, "no such provider")
+		return
+	}
+	if err := provider.discover(context.WithoutCancel(r.Context())); err != nil {
+		s.log.Warn("OIDC back-channel logout while the provider cannot be reached", "provider", provider.config.ID, "error", err)
+		fail(w, http.StatusServiceUnavailable, "the provider cannot be reached")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, logoutBodyLimit)
+	if err := r.ParseForm(); err != nil {
+		failBody(w, err)
+		return
+	}
+	raw := r.PostFormValue("logout_token")
+	if raw == "" {
+		fail(w, http.StatusBadRequest, "no logout_token")
+		return
+	}
+	// VerifyLogout checks the signature, issuer, audience (the client id) and expiry, and per the spec that the
+	// events claim names a back-channel logout, that there is no nonce, and that sub and/or sid is present
+	token, err := provider.verifier.VerifyLogout(oidc.ClientContext(r.Context(), oidcClient), raw)
+	if err != nil {
+		s.auditWarn(r.Context(), "OIDC back-channel logout refused", "provider", provider.config.ID, "error", err)
+		fail(w, http.StatusBadRequest, "the logout token is not valid")
+		return
+	}
+	if token.SessionID != "" {
+		users, err := s.store.EndSessionsBySID(r.Context(), token.SessionID)
+		if err != nil {
+			s.failStore(w, err)
+			return
+		}
+		for _, user := range users {
+			s.auditInfo(r.Context(), "signed out by the provider", "user", user.Name, "provider", provider.config.ID, "sid", token.SessionID)
+		}
+	} else {
+		user, err := s.store.UserByIdentity(r.Context(), token.Issuer, token.Subject)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			// no account here has that identity: nothing to end, and the answer stays the same
+		case err != nil:
+			s.failStore(w, err)
+			return
+		default:
+			if err := s.store.DeleteSessions(r.Context(), user.ID); err != nil {
+				s.failStore(w, err)
+				return
+			}
+			s.auditInfo(r.Context(), "signed out by the provider", "user", user.Name, "provider", provider.config.ID, "subject", token.Subject)
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // --- tokens ---
@@ -1317,41 +1411,49 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, "invalid_client")
 		return
 	}
+	// the web app's client while the web app is served: its refresh token travels only in the cookie scoped to
+	// /token, never in a body (a client named "web" in the config is refused there, so this is never ambiguous)
+	web := client == config.BuiltInWebClient && s.cfg.ServesWebApp()
 	switch r.PostFormValue("grant_type") {
 
 	case "authorization_code":
-		request, err := s.store.TakeAuthCode(r.Context(), hashToken(r.PostFormValue("code")))
-		if err != nil {
-			oauthError(w, "invalid_grant")
+		response, grant, ok := s.exchangeCode(w, r, client, r.PostFormValue("code"), r.PostFormValue("code_verifier"), r.PostFormValue("redirect_uri"))
+		if !ok {
 			return
 		}
-		sum := sha256.Sum256([]byte(r.PostFormValue("code_verifier")))
-		challenge := base64.RawURLEncoding.EncodeToString(sum[:])
-		if subtle.ConstantTimeCompare([]byte(challenge), []byte(request.Challenge)) != 1 || r.PostFormValue("redirect_uri") != request.RedirectURI || client != request.ClientID {
-			oauthError(w, "invalid_grant")
-			return
-		}
-		grant := store.Grant{ClientID: client, UserID: request.UserID, Session: randomToken(), SessionEnds: s.sessionEnds(request.Provider), DeviceName: deviceName(r.PostFormValue("device_name"))}
-		response, tokens := newTokens()
-		if err := s.store.AddTokens(r.Context(), grant, tokens...); err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				oauthError(w, "invalid_grant")
-				return
-			}
-			s.failStore(w, err)
+		if web {
+			s.webTokens(w, response, grant)
 			return
 		}
 		issued(w, response, grant)
 	case "refresh_token":
+		refresh := r.PostFormValue("refresh_token")
+		if web {
+			// only the cookie: script in the web app cannot read it, so a page taken over cannot keep
+			// signing in with it
+			cookie, err := r.Cookie(webRefreshCookie)
+			if err != nil || cookie.Value == "" {
+				s.clearWebCookie(w)
+				oauthError(w, "invalid_grant")
+				return
+			}
+			refresh = cookie.Value
+		}
 		// a refresh token works once: the app gets a new one with the new access token
 		response, tokens := newTokens()
-		grant, err := s.store.UseRefreshToken(r.Context(), client, hashToken(r.PostFormValue("refresh_token")), refreshGrace, s.sessionEnds(""), tokens...)
+		grant, err := s.store.UseRefreshToken(r.Context(), client, hashToken(refresh), refreshGrace, s.sessionEnds(""), tokens...)
 		switch {
 		case errors.Is(err, store.ErrReused):
-			s.log.Warn("a used refresh token came again: its sign-in was ended")
+			s.auditWarn(r.Context(), "a used refresh token came again: its sign-in was ended")
+			if web {
+				s.clearWebCookie(w)
+			}
 			oauthError(w, "invalid_grant")
 			return
 		case errors.Is(err, store.ErrNotFound):
+			if web {
+				s.clearWebCookie(w)
+			}
 			oauthError(w, "invalid_grant")
 			return
 		case err != nil:
@@ -1363,10 +1465,17 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 		grant.DeviceName = deviceName(r.PostFormValue("device_name"))
 		if err := s.store.AddTokens(r.Context(), *grant); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
+				if web {
+					s.clearWebCookie(w)
+				}
 				oauthError(w, "invalid_grant")
 				return
 			}
 			s.failStore(w, err)
+			return
+		}
+		if web {
+			s.webTokens(w, response, *grant)
 			return
 		}
 		issued(w, response, *grant)
@@ -1376,11 +1485,42 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// exchangeCode checks a code with its PKCE verifier, the redirect address and the client it was issued to, and
+// stores the sign-in's tokens; it answers itself and returns ok=false when it refuses.
+func (s *Server) exchangeCode(w http.ResponseWriter, r *http.Request, client, code, verifier, redirect string) (tokenResponse, store.Grant, bool) {
+	request, err := s.store.TakeAuthCode(r.Context(), hashToken(code))
+	if err != nil {
+		oauthError(w, "invalid_grant")
+		return tokenResponse{}, store.Grant{}, false
+	}
+	sum := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+	if subtle.ConstantTimeCompare([]byte(challenge), []byte(request.Challenge)) != 1 || redirect != request.RedirectURI || client != request.ClientID {
+		oauthError(w, "invalid_grant")
+		return tokenResponse{}, store.Grant{}, false
+	}
+	grant := store.Grant{ClientID: client, UserID: request.UserID, Session: randomToken(), SessionEnds: s.sessionEnds(request.Provider), DeviceName: deviceName(r.PostFormValue("device_name")), SID: request.SID}
+	response, tokens := newTokens()
+	if err := s.store.AddTokens(r.Context(), grant, tokens...); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			oauthError(w, "invalid_grant")
+			return tokenResponse{}, store.Grant{}, false
+		}
+		s.failStore(w, err)
+		return tokenResponse{}, store.Grant{}, false
+	}
+	return response, grant, true
+}
+
 func (s *Server) logout(w http.ResponseWriter, r *http.Request, _ *store.User) {
 	session, _ := r.Context().Value(sessionKey{}).(string)
 	if err := s.store.DeleteSession(r.Context(), session); err != nil {
 		s.failStore(w, err)
 		return
+	}
+	// the web app's browser keeps no refresh cookie of the ended sign-in
+	if s.cfg.ServesWebApp() {
+		s.clearWebCookie(w)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -1391,6 +1531,9 @@ func (s *Server) logoutAll(w http.ResponseWriter, r *http.Request, user *store.U
 		s.failStore(w, err)
 		return
 	}
-	s.log.Info("signed out everywhere", "user", user.Name)
+	if s.cfg.ServesWebApp() {
+		s.clearWebCookie(w)
+	}
+	s.auditInfo(r.Context(), "signed out everywhere", "user", user.Name)
 	w.WriteHeader(http.StatusNoContent)
 }

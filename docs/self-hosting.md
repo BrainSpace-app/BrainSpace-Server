@@ -114,7 +114,10 @@ auth:
   accounts with a password; accounts made through a provider follow its `create_users`. `/api/v1/info` names the mode
   in `auth.registrationMode`.
 - Each provider gets a button on the sign-in page. At the provider, register a confidential client with the redirect
-  address `<PUBLIC_URL>/oidc/<id>/callback`. The server signs in there with PKCE (S256) as well as the secret.
+  address `<PUBLIC_URL>/oidc/<id>/callback`. The server signs in there with PKCE (S256) as well as the secret. To have
+  the provider sign someone out here at once, also register `<PUBLIC_URL>/oidc/<id>/logout` as the client's
+  `backchannel_logout_uri` (feature `backchannel-logout`): the provider then POSTs a signed `logout_token` there, and
+  the sign-ins its `sid` names (or, with only `sub`, every sign-in of that identity) end.
 - `create_users: true` lets anyone who can sign in at the provider get an account here. For a public provider
   (Google, GitHub, …) add `allowed_domains` (the address the provider has verified must be in one of them) and/or
   `required_claim` (the identity token must have the claim with the value, or a list holding it, like a group). Both
@@ -135,9 +138,10 @@ auth:
 The provider decides at sign-in. A device that is signed in renews its tokens with this server, not with the
 provider, so a person removed at the provider (or who lost the group in `required_claim`) keeps their devices
 signed in until the sign-in ends: after `session_days` of that provider, or `SESSION_MAX_DAYS` when that comes
-first. Then the device has to sign in at the provider again, which refuses them. To lock someone out at once, run
-`user disable <name>` as well. `session_days` counts for sign-ins made after it is set: one made before keeps the
-end it got then.
+first. Then the device has to sign in at the provider again, which refuses them. With `backchannel_logout_uri`
+registered (see above), the provider can also end the person's sign-ins here at once. Otherwise, to lock someone
+out at once, run `user disable <name>` as well. `session_days` counts for sign-ins made after it is set: one made
+before keeps the end it got then.
 
 #### Signing in to the right account
 
@@ -198,21 +202,59 @@ Not tested with each provider; from their documentation. Register a confidential
 ### Other clients
 
 The BrainSpace apps sign in as the client `brainspace`, which may send the window back only to a port on the same
-computer or to the mobile app (`brainspace:`). Another app, such as a web app, needs an entry in `config.yaml`:
+computer or to the mobile app (`brainspace:`). Another app, such as a web app hosted somewhere else, needs an entry
+in `config.yaml`:
 
 ```yaml
 clients:
-  - id: web
-    redirect_uris: [https://sync.example.org/app/callback]
+  - id: myapp
+    redirect_uris: [https://app.example.org/callback]
 ```
 
-It may then sign in with `client_id: web` and be sent back to one of its `redirect_uris`, exactly. Codes and refresh
+It may then sign in with `client_id: myapp` and be sent back to one of its `redirect_uris`, exactly. (The id `web`
+is the web app the server itself can serve at `/app/` — see below — and is not free for an entry.) Codes and refresh
 tokens belong to the client they were issued to: another client cannot use them. Clients have no secret, so they
 sign in with PKCE like the apps. A redirect is `https://`, or `http://` to `localhost` or `127.0.0.1`; its host is a
 name or an IPv4 address. A web page on the origin of one of the `redirect_uris` may call `/token` and the API
 from the browser (CORS); the sign-in pages stay closed to other origins. Removing a client from `config.yaml` signs
 it out everywhere at the next start, so every instance on one database needs the same `clients`, also during an
 update.
+
+### The web app in a browser
+
+The server can serve a built web app itself, so a browser — a phone, a school computer, a friend's laptop — can
+sign in at the server's address and study the decks that sync with it. Point `WEB_APP_DIR` in `.env` at the built
+app's static files (a directory with an `index.html`, for example a copy of the app's `dist/`, bind-mounted into
+the container), and the server serves them at `<PUBLIC_URL>/app/`:
+
+```dotenv
+WEB_APP_DIR=/webapp
+# WEB_APP=false switches the web app off without removing WEB_APP_DIR
+```
+
+The server needs `PUBLIC_URL` to be the exact `https://` address people use (it already needs it for the provider
+callbacks): the web app signs in as the built-in client `web`, whose only redirect address is
+`<PUBLIC_URL>/app/callback`, and it needs no entry in `config.yaml`. `WEB_APP_DIR` set but no `index.html` in it,
+or a `WEB_APP` that is neither true nor false, keeps the server from starting.
+
+What the browser gets at `/app/`:
+
+- Its own strict Content-Security-Policy: no inline script (a build may add the hashes of its own inline
+  scripts), `connect-src 'self'`, `worker-src 'self'`, and forms may be sent only to the registered redirect
+  `<PUBLIC_URL>/app/callback`. The shell, the service worker and the manifest are sent `no-cache`, so an update
+  is picked up; other files may be cached for a few minutes.
+- After signing in at `/authorize` as the client `web`, the browser lands on `/app/callback?code=…`, the app's
+  page posts the code there, and the server sets the refresh token as an `HttpOnly`, `Secure`, `SameSite=Strict`
+  cookie named `bs_web_refresh`, scoped to the path `/token` — script in the page cannot read it. The answer's body
+  carries only the access token, which the app keeps in memory and renews at `/token` with the cookie. The event
+  stream opens with a one-time ticket from `POST /api/v1/events/ticket`, because a browser stream cannot send the
+  Authorization header.
+- `/api/v1/info` lists the feature `web` while the web app is served.
+
+A web page is the weakest place to type the sync password into: a compromised server could serve script that
+steals it. The decks themselves are safe — everything is encrypted in the browser before it is sent — but prefer
+signing in on your own devices, and on a shared computer use a read-only share, or "forget this browser" in the
+app afterwards, which deletes the browser's data and the cookie.
 
 ### Mail: confirming addresses and forgotten passwords
 
@@ -247,6 +289,15 @@ address, with a notice to the old one) and the password (which signs out the oth
 by mail), and sign out, at the provider too where it supports that. The page keeps its own session in a cookie for 12 hours and checks a CSRF token on every form. To sign out at a
 provider, register `<PUBLIC_URL>/account/signed-out` there as a redirect address after sign-out.
 
+Under it, the same pages show more of the account, with the same functions as the API: `/account/devices` lists the
+sign-ins (each app sign-in with its device name, when it began and was last used) and signs one of them out, as
+`/api/v1/sessions` does; `/account/methods` lists the linked sign-in providers and unlinks them (after the password
+or a linked provider proves the window), and sets a first password for an account that has none; `/account/storage`
+shows what the account's own decks hold, deck by deck, against the quota (also as JSON at
+`/api/v1/account/storage`); `/account/decks` lists the decks the account owns and the ones shared with it, with
+their members, and leaves a deck or ends sharing with a member, as
+`DELETE /api/v1/docs/{doc}/members/{name}` does. No JavaScript is needed anywhere.
+
 For administrators, on the command line:
 
 ```sh
@@ -257,7 +308,7 @@ docker compose exec server brainspace-sync user passwd <name>
 docker compose exec server brainspace-sync user disable <name>    # blocks the account and signs it out everywhere
 docker compose exec server brainspace-sync user enable <name>     # unblocks the account, or approves one that waits for approval
 docker compose exec server brainspace-sync user signout <name>    # signs the account out on every device, e.g. after a lost phone
-docker compose exec server brainspace-sync user delete <name>     # asks for the name again, then deletes the account and its decks; refused while it shares decks
+docker compose exec server brainspace-sync user delete <name>     # asks for the name again, then deletes the account and its decks, shared ones for everyone
 docker compose exec server brainspace-sync user admin <name> [off]   # make the account an administrator, or a user again
 docker compose exec server brainspace-sync user quota <name> <MB>    # this account's quota, 0 for no limit
 docker compose exec server brainspace-sync user quota <name> default # back to QUOTA_MB
@@ -302,7 +353,8 @@ the registration mode allows them. Opening `/invite` counts toward `RATE_LIMIT`.
 Below the list, the page shows the server's settings read-only: the public URL, whether password sign-in and
 registration are on, mail, the OpenID Connect providers and whether they can be reached, and the limits
 (`MAX_UPLOAD_MB`, `QUOTA_MB`, `RATE_LIMIT`, `SESSION_MAX_DAYS`, the member write limits, `INVITATIONS` and
-`INVITE_LIMIT`). Those still come from `.env` or `config.yaml` and a restart.
+`INVITE_LIMIT`). Those still come from `.env` or `config.yaml` and a restart. At the end, the page lists the audit log
+(see [The log](#the-log)).
 
 The account's password is not the sync password. A new account password, set by you or through the link in a mail,
 lets the user sign in again; it does not open their data. If a user loses both their sync password and their recovery key, what the server holds for them
@@ -325,7 +377,8 @@ same number limits how often a signed-in account may name other users per minute
 adding or removing a member; naming yourself does not count). This slows down guessing which names have an account,
 but the limit is per account: with open registration, more accounts give more lookups.
 
-`INVITE_LIMIT` (default 30, 0 for none) is how many invitations one account may send per hour.
+`INVITE_LIMIT` (default 30, 0 for none) is how many invitations one account may send per hour, offers to take over a
+deck (`POST /api/v1/docs/{doc}/owner`) included.
 
 Requests have 10 minutes to send their body, and longer when `MAX_UPLOAD_MB` is raised above 64 (10 minutes per
 64 MB), so an upload of that size gets through a slow connection; a body that takes longer gets `408`. Idle
@@ -350,6 +403,13 @@ Presence (who else has a shared deck open, encrypted like everything else) is pa
 never stored. Each member may send up to 120 a minute per deck and 600 requests a minute over all decks, refused ones
 included; these limits are fixed and do not depend on `RATE_LIMIT`.
 
+The owner of a deck can offer it to a member with the role `write` to take it over (`POST /api/v1/docs/{doc}/owner`,
+feature `transfer-ownership`): the other person sees an invitation with the role `owner` and becomes the owner when
+they accept, while the old owner stays a member with `write` and the deck's bytes count toward the new owner's quota
+from then on. Until they accept, nothing changes; offering again replaces the open offer, and sharing with the
+member again or ending the sharing with them takes it back. Once the old owner is not the owner anymore, their
+account can be deleted even though the deck stays shared.
+
 ## Lost devices
 
 `user signout <name>` signs an account out on every device without blocking it, and an app can do the same for its
@@ -359,16 +419,44 @@ out from the laptop. An event stream the lost device holds open closes within 25
 
 ## Deleting an account
 
-An account that owns a deck shared with others is not deleted (`user delete` refuses): its decks would be deleted
-for the others too. The owner ends the sharing first.
+Deleting an account deletes every deck it owns, also for the others it is shared with: their apps are told, and the
+deck is gone for them, as are open invitations to it. `user delete` and the deletion page name those decks first. To
+keep a deck for the others, the owner offers it to a member with `write` beforehand and lets them take it over.
+
+The images of the deleted decks are removed from `media/` right after. A folder that cannot be removed (for example
+because of its permissions) does not stop the deletion: it is noted in the table `media_cleanup` with the number of
+tries and the last error, logged as an error, and the server tries again when it starts and every hour, until the
+folder is gone. `SELECT * FROM media_cleanup` shows what is left; the folders are `media/<doc_pk>`.
+
+The account page at `/account` (sign in on the server's sign-in page) deletes the account too, at `/account/delete`
+after the account's password, and downloads everything the server holds for it at `/account/export`. An app gets
+both through the API (feature `account-data`): `DELETE /api/v1/account` with the account's password in the body
+(the account's decks go for everyone they are shared with, and every sign-in of it ends) and `GET
+/api/v1/account/export`, a zip archive of the account's documents with all their updates, the keys wrapped for it
+and their images, still end-to-end encrypted, which the app can import.
 
 ## The log
 
-The server logs sign-ins (with the way and the address), wrong passwords and the tries it refuses after them,
-refused sign-ins through a provider, new accounts (registered, through an invite link, or made through a provider),
-approvals, rejections and invite links made or withdrawn on the administration page, confirmed addresses,
-passwords set through a mail, and the start, role changes and end of sharing. What `brainspace-sync` changes from the
-command line is not in the server's log.
+The server logs sign-ins (with the way and the address), wrong passwords and the tries it refuses after them, refused
+sign-ins through a provider, new accounts (registered, through an invite link, or made through a provider), approvals,
+rejections and invite links made or withdrawn on the administration page, confirmed addresses, passwords set through a
+mail, the start, role changes and end of sharing, offered and transferred ownership, and deleted accounts (with wrong
+passwords for a deletion and the shared decks it deleted). It also logs the changes made on the account and
+administration pages, linked and unlinked sign-in methods, devices signed out (also by a provider's back-channel logout,
+and the logout tokens it refuses), and refresh tokens that came back after they were used. What `brainspace-sync`
+changes from the command line is not in the server's log.
+
+These events are the audit log. Each one is a JSON line on stdout, with `time`, `level` (`INFO`, or `WARN` for wrong
+passwords and refused sign-ins), `msg` (what happened) and the details, for example
+`{"time":"2026-11-24T10:00:00Z","level":"INFO","msg":"signed in","user":"ada","with":"password","address":"203.0.113.7"}`.
+The server's other messages (start, errors) go to stderr as text. `docker compose logs` shows both; to collect the
+audit log apart, read the container's stdout. A filter that read these events from stderr before, such as a fail2ban
+jail on failed sign-ins, now reads stdout and matches the JSON line.
+
+The server also keeps the events in its database for `AUDIT_DAYS` (default 90, at most 36500, 0 for not at all) and
+deletes older ones at its start and, while events come in, at most once an hour. The administration page lists them, newest first, 50 at a time, with a link to older ones.
+They are part of the database's backup; they name users and their addresses, so keep `AUDIT_DAYS` no longer than
+needed.
 
 A member who may write to a deck someone else shared with them fills that owner's quota, so their writes are limited,
 per owner, across all of that owner's decks: `MEMBER_WRITES_PER_MINUTE` (default 120, 0 for none) updates and images per

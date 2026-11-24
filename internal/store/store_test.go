@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -48,7 +50,9 @@ func TestKeysFromBeforeVersionsStartAtOne(t *testing.T) {
 	dir := t.TempDir()
 	all := migrations
 	defer func() { migrations = all }()
-	migrations = all[:10] // without the key version and the snapshot column
+	// the schema from before the key version was kept
+	cut := slices.IndexFunc(all, func(m string) bool { return strings.Contains(m, "key_version") })
+	migrations = all[:cut]
 	s, err := Open(ctx, "", dir)
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +83,9 @@ func TestTheSnapshotMigrationFindsTheSnapshots(t *testing.T) {
 	dir := t.TempDir()
 	all := migrations
 	defer func() { migrations = all }()
-	migrations = all[:11] // without the snapshot column
+	// the schema from before updates could be told snapshots apart
+	cut := slices.IndexFunc(all, func(m string) bool { return strings.Contains(m, "ADD COLUMN snapshot") })
+	migrations = all[:cut]
 	s, err := Open(ctx, "", dir)
 	if err != nil {
 		t.Fatal(err)
@@ -141,6 +147,100 @@ func TestANewAddressEndsTheLinksToTheOldOne(t *testing.T) {
 	}
 	if _, _, err := s.ConfirmEmailChange(ctx, "again"); err != ErrNotFound {
 		t.Fatalf("a blocked account's address changed: %v", err)
+	}
+}
+
+func TestDeckSizes(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, "", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ada, err := s.CreateUser(ctx, "ada", "", "hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := s.CreateUser(ctx, "bob", "", "hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deck, err := s.EnsureDoc(ctx, ada.ID, "d-11111111-2222-4333-8444-555555555555")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddUpdate(ctx, deck, make([]byte, 100), 0); err != nil {
+		t.Fatal(err)
+	}
+	progress, err := s.EnsureDoc(ctx, ada.ID, "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddUpdate(ctx, progress, make([]byte, 300), 0); err != nil {
+		t.Fatal(err)
+	}
+	// a deck of ada's shared with bob counts for ada only
+	if _, err := s.exec(ctx, s.db, `INSERT INTO doc_members (doc_pk, user_id, doc_id, role) VALUES (?, ?, ?, 'read')`, deck.PK, bob.ID, deck.ID); err != nil {
+		t.Fatal(err)
+	}
+	own, err := s.EnsureDoc(ctx, bob.ID, "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddUpdate(ctx, own, make([]byte, 9999), 0); err != nil {
+		t.Fatal(err)
+	}
+	sizes, err := s.DeckSizes(ctx, ada.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sizes) != 2 || sizes[0].ID != "user" || sizes[0].Bytes != 300 || sizes[1].ID != deck.ID || sizes[1].Bytes != 100 {
+		t.Fatalf("ada's deck sizes: %+v", sizes)
+	}
+	sizes, err = s.DeckSizes(ctx, bob.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sizes) != 1 || sizes[0].ID != "user" || sizes[0].Bytes != 9999 {
+		t.Fatalf("bob's deck sizes: %+v", sizes)
+	}
+}
+
+func TestTheAuditLogListsNewestFirstAndPrunes(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, "", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Now()
+	for i, event := range []string{"old", "first", "second", "third"} {
+		at := now.Add(time.Duration(i) * time.Second)
+		if event == "old" {
+			at = now.Add(-48 * time.Hour)
+		}
+		if err := s.AddAudit(ctx, AuditEntry{At: at, Level: "INFO", Event: event, Details: []AuditDetail{{"user", "ada"}, {"n", event}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	since := now.Add(-24 * time.Hour)
+	page, err := s.Audit(ctx, since, 0, 2)
+	if err != nil || len(page) != 2 || page[0].Event != "third" || page[1].Event != "second" {
+		t.Fatalf("the newest two: %+v %v", page, err)
+	}
+	if d := page[0].Details; len(d) != 2 || d[0] != (AuditDetail{"user", "ada"}) || d[1] != (AuditDetail{"n", "third"}) {
+		t.Fatalf("the details in their order: %+v", d)
+	}
+	older, err := s.Audit(ctx, since, page[1].ID, 10)
+	if err != nil || len(older) != 1 || older[0].Event != "first" {
+		t.Fatalf("older than the second, without the expired one: %+v %v", older, err)
+	}
+	if n, err := s.PruneAudit(ctx, since); err != nil || n != 1 {
+		t.Fatalf("pruned %d %v, want the old one", n, err)
+	}
+	all, err := s.Audit(ctx, time.Time{}, 0, 10)
+	if err != nil || len(all) != 3 {
+		t.Fatalf("after pruning: %+v %v", all, err)
 	}
 }
 

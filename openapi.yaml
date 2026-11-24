@@ -80,9 +80,9 @@ paths:
       summary: The sign-in page
       security: []
       parameters:
-        - { name: client_id, in: query, required: true, description: "`brainspace` for the BrainSpace apps, or a client registered in the server's config.yaml (`clients`).", schema: { type: string } }
+        - { name: client_id, in: query, required: true, description: "`brainspace` for the BrainSpace apps, `web` for the web app the server itself serves at /app/ (feature `web`), or a client registered in the server's config.yaml (`clients`).", schema: { type: string } }
         - { name: response_type, in: query, required: true, schema: { const: code } }
-        - { name: redirect_uri, in: query, required: true, description: "For `brainspace`: an address on the user's computer (http://127.0.0.1:<port>/…, http://localhost:<port>/…) or brainspace://…. For a registered client: one of its redirect_uris, exactly.", schema: { type: string } }
+        - { name: redirect_uri, in: query, required: true, description: "For `brainspace`: an address on the user's computer (http://127.0.0.1:<port>/…, http://localhost:<port>/…) or brainspace://…. For `web`: `<PUBLIC_URL>/app/callback`, exactly. For a registered client: one of its redirect_uris, exactly.", schema: { type: string } }
         - { name: state, in: query, required: true, schema: { type: string } }
         - { name: code_challenge, in: query, required: true, description: "BASE64URL(SHA-256(code_verifier))", schema: { type: string } }
         - { name: code_challenge_method, in: query, required: true, schema: { const: S256 } }
@@ -90,10 +90,63 @@ paths:
       responses:
         "200": { description: "The page: a form for email address (or user name) and password and a button per OpenID Connect provider, as far as the server's configuration enables them, with links to create an account and to reset a forgotten password where the server offers that. After signing in the browser is redirected to `redirect_uri?code=…&state=…`." }
         "400": { description: The request is not valid, e.g. a redirect to another computer. }
+  /app/:
+    get:
+      summary: The web app the server serves (feature `web`)
+      security: []
+      description: |
+        The built web app from `WEB_APP_DIR`, at `/app/`. Every answer carries the web app's own
+        Content-Security-Policy: no inline script (a build may add its own hashes), `connect-src 'self'`,
+        `worker-src 'self'`, and forms may be sent only to the registered redirect `<PUBLIC_URL>/app/callback`.
+        The shell, the service worker and the manifest are sent `no-cache` so an update is picked up; other files
+        may sit in a cache for a few minutes. A path that names no file gets `index.html` when the request accepts
+        HTML, so the app's client-side routes work; directories are never listed.
+      responses:
+        "200": { description: A file of the web app. }
+        "404": { description: There is no such file, and the request accepts no HTML. }
+  /app/callback:
+    post:
+      summary: Complete the web app's sign-in (feature `web`)
+      security: []
+      description: |
+        After signing in at `/authorize` with `client_id=web` and `redirect_uri=<PUBLIC_URL>/app/callback`, the
+        browser lands on GET `<PUBLIC_URL>/app/callback?code=…` (served as the app's page), and the app's callback
+        page posts the code and its PKCE verifier here. The refresh token is set as an `HttpOnly`, `Secure`,
+        `SameSite=Strict` cookie named `bs_web_refresh`, scoped to path `/token` — script in the page cannot read
+        it — and the answer's body carries only the access token, for the app to keep in memory. Renewing at
+        `/token` with `client_id=web` likewise takes the refresh token only from that cookie and answers with the
+        next one in the cookie, never in the body.
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [code, code_verifier]
+              properties:
+                code: { type: string, description: The code the browser was sent back with. }
+                code_verifier: { type: string }
+      responses:
+        "200":
+          description: The access token; the `Set-Cookie` header carries the refresh token in the cookie.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  access_token: { type: string }
+                  refresh_token: { type: string, description: "Always empty for the web app's client: the refresh token travels only in the cookie." }
+                  token_type: { type: string, const: Bearer }
+                  expires_in: { type: integer }
+        "400": { description: "`invalid_grant`: the code or verifier is wrong, used or too old, or was issued to another client." }
+        "429": { description: Too many requests from this address; `Retry-After` says when to try again. }
   /token:
     post:
       summary: Exchange a code or a refresh token for tokens
       security: []
+      description: |
+        For the web app's client `web` (feature `web`), a refresh token is taken only from the `bs_web_refresh`
+        cookie (sent to `/token` only, because of its path), never from the body, and the answer sets the next
+        refresh token in that cookie instead of returning it in the body.
       requestBody:
         content:
           application/x-www-form-urlencoded:
@@ -113,6 +166,35 @@ paths:
         "400": { description: "`invalid_grant`: the code or refresh token is wrong, used or too old. `invalid_client`: the client_id is not the app's." }
         "429": { description: Too many requests from this address; `Retry-After` says when to try again. }
         "500": { description: "The server could not store the tokens, e.g. a database error. A refresh token is not used up and the sign-in stays: try again later. A code is used up: sign in again." }
+  /oidc/{provider}/logout:
+    post:
+      summary: Back-channel logout from an OpenID Connect provider (feature `backchannel-logout`)
+      security: []
+      description: |
+        The provider's `backchannel_logout_uri`, registered at the provider for the client: when it signs someone
+        out, it POSTs a form with a `logout_token` here, with no Authorization header. The token is a JWT signed with
+        the provider's keys: its signature, issuer (the provider's `issuer`), audience (this server's `client_id`)
+        and expiry are checked, its `events` claim must name `http://schemas.openid.net/event/backchannel-logout`,
+        and it must not have a `nonce`. The sign-ins the token's `sid` names end (their tokens stop working and their
+        event streams close); a token with only `sub` ends every sign-in of that identity. Counts toward RATE_LIMIT
+        like the sign-in routes.
+      parameters:
+        - { name: provider, in: path, required: true, description: The provider's `id` in the server's configuration., schema: { type: string } }
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [logout_token]
+              properties:
+                logout_token: { type: string, description: The signed logout token. }
+      responses:
+        "204": { description: Done; an unknown `sid` or `sub` ends nothing and answers the same. }
+        "400": { description: "No `logout_token`, or the token is not valid: wrong signature, another issuer or audience, expired, no back-channel-logout event, a `nonce`, or neither `sid` nor `sub`." }
+        "404": { description: No such provider. }
+        "413": { description: The body is larger than 8 KiB. }
+        "429": { description: Too many requests from this address; `Retry-After` says when to try again. }
+        "503": { description: The provider cannot be reached, so its keys cannot be checked. }
   /api/v1/info:
     get:
       summary: What the server is and how one signs in
@@ -142,7 +224,14 @@ paths:
                       clients that cannot send the Authorization header.
                       `presence`: `/api/v1/docs/{doc}/presence` passes a member's presence on to the other members'
                       event streams.
-                      `account`: `/api/v1/account/name` and `/api/v1/account/email`, and the account page at `/account`.
+                      `account`: `/api/v1/account/name`, `/api/v1/account/email` and `/api/v1/account/storage`, and the
+                      account pages at `/account` (profile), `/account/devices` (sign-ins, end one), `/account/methods`
+                      (sign-in methods), `/account/storage` (used and quota, per deck) and `/account/decks` (shared decks,
+                      leave or end sharing).
+                      `account-data`: `GET /api/v1/account/export` downloads everything the server holds for the
+                      account as a zip archive (still encrypted), and `DELETE /api/v1/account` deletes the account
+                      after its password, with its decks also for those they are shared with; the account page at
+                      `/account` has the same download and deletion.
                       `sessions`: `/api/v1/sessions` lists and ends sign-ins, and `/token` takes `device_name`.
                       `collab`: invitations (`?invite=1` on `PUT /members/{name}`,
                       `/api/v1/invitations`), blocking other users (`/api/v1/users/me/blocked`), `state` in the member
@@ -153,9 +242,17 @@ paths:
                       `login-hint`: `/authorize` takes `login_hint`. `oidc-available`: each provider in `auth.oidc` has
                       `available`; without the feature, treat every provider as available.
                       `identities`: `/api/v1/account/identities`, `/api/v1/account/password` and its `/link`. `roles`:
-                      `/api/v1/me` has `role`, and `quotaBytes` is the account's own quota. `registration-mode`:
-                      `auth.registrationMode` says who may create an account.
-                    examples: [[share, events, snapshot-owner, oidc-pkce, logout-all, clients, events-ticket, presence, account, sessions, collab, write-limits, login-hint, oidc-available, identities, roles, registration-mode]]
+                      `/api/v1/me` has `role`, and `quotaBytes` is the account's own quota. `transfer-ownership`: the
+                      owner offers a deck to a member with `write` (`POST /api/v1/docs/{doc}/owner`), who becomes its
+                      owner when they accept the invitation. `backchannel-logout`: an OpenID Connect provider can sign
+                      someone out on this server with a POST to `/oidc/{provider}/logout` (its
+                      `backchannel_logout_uri`).
+                      `web`: the server serves a built web app at `/app/` (WEB_APP_DIR); it signs in as the client `web`
+                      with the redirect `<PUBLIC_URL>/app/callback` (POST `/app/callback` completes it), its refresh
+                      token is kept in an HttpOnly, Secure, SameSite=Strict cookie scoped to `/token`, and its event
+                      stream opens with an `events-ticket` ticket.
+                      `registration-mode`: `auth.registrationMode` says who may create an account.
+                    examples: [[share, events, snapshot-owner, oidc-pkce, logout-all, clients, events-ticket, presence, account, sessions, collab, write-limits, login-hint, oidc-available, identities, roles, transfer-ownership, backchannel-logout, account-data, registration-mode, web]]
                   maxUploadBytes: { type: integer }
                   auth:
                     type: object
@@ -211,6 +308,58 @@ paths:
       responses:
         "200": { description: "Done or under way", content: { application/json: { schema: { type: object, properties: { confirming: { type: boolean, description: "true: a link went to the new address." } } } } } }
         "400": { description: "Not an email address, the current password is wrong, or (without mail) another account has the address." }
+  /api/v1/account/storage:
+    get:
+      summary: What the account's own decks hold, the total and the quota (feature `account`)
+      description: The server cannot read the decks; it sees ids and sizes only. Decks shared with the account count for their owner. The same page is at `/account/storage`.
+      responses:
+        "200":
+          description: The storage
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  usedBytes: { type: integer }
+                  quotaBytes: { type: integer, description: "0 for no limit." }
+                  decks:
+                    type: array
+                    description: The account's own decks, the largest first.
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        bytes: { type: integer }
+  /api/v1/account/export:
+    get:
+      summary: Download everything the server holds for the account (feature `account-data`)
+      description: |
+        A zip archive, still end-to-end encrypted: `account.json` names the account, its linked provider identities
+        and its sign-ins, and every document the account has (its own and those shared with it) has a folder of its
+        own with its updates, the keys wrapped for the account and its images exactly as the server stores them,
+        plus a `doc.json` that says what each file is. The account page at `/account` serves the same download at
+        `/account/export` to a browser session.
+      responses:
+        "200":
+          description: The archive
+          content: { application/zip: {} }
+  /api/v1/account:
+    delete:
+      summary: Delete the account (feature `account-data`)
+      description: |
+        The account's password in the body; wrong ones are counted and waited on like wrong sign-in passwords
+        (429 with `Retry-After`). An account without a password (one that signs in through a provider only) is
+        refused until one is set. Done (204): the account and the decks it owns, with their updates and images, are
+        gone, also for the members of its shared decks, whose apps get `event: doc` for each of them (and invitees
+        `event: invitations`), and every sign-in of the account ends. To keep a deck for the others, hand it over first
+        (`POST /api/v1/docs/{doc}/owner`). The account page at `/account` has the same deletion at
+        `/account/delete`, which names the shared decks first.
+      requestBody: { content: { application/json: { schema: { type: object, required: [password], properties: { password: { type: string } } } } } }
+      responses:
+        "204": { description: Deleted; the tokens stop working }
+        "400": { description: The body is not JSON }
+        "403": { description: "The password is wrong, or the account has none." }
+        "429": { description: Too many wrong passwords; Retry-After tells when to try again. }
   /api/v1/logout:
     post:
       summary: End this sign-in; its tokens stop working
@@ -591,6 +740,32 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { description: "The document, no such user, or the user is not a member.", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "429": { $ref: "#/components/responses/TooManyLookups" }
+  /api/v1/docs/{doc}/owner:
+    parameters:
+      - { $ref: "#/components/parameters/doc" }
+    post:
+      summary: Offer the document to a member with write to take it over (feature `transfer-ownership`, owner only)
+      description: |
+        The member is invited with the role `owner` and becomes the document's owner when they accept
+        (`POST /api/v1/invitations/{owner}/{doc}/accept`): the document's bytes then count toward their storage, and
+        the caller becomes a member with `write`. Until they accept, nothing changes. Once the caller is not the
+        owner anymore, their account can be deleted while the deck stays shared. Offering again replaces the open
+        offer; sharing with the member again or ending sharing with them takes it back, and accepting one offer
+        takes the other open offers back.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, description: The member who may take over; they must have the role `write`. }
+      responses:
+        "202": { description: "Offered; the body is `{\"state\": \"invited\"}` and the member's `event: invitations` fires.", content: { application/json: { schema: { type: object, properties: { state: { enum: [invited] } } } } } }
+        "400": { description: The body does not name a user, or names the caller. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: "The document, or no such user, or the named user is not a member.", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "409": { description: "The named user is a member without `write`, e.g. with `read`." }
+        "429": { description: "Too many lookups (see TooManyLookups), or too many invitations this hour (`INVITE_LIMIT`). `Retry-After` says when to try again." }
   /api/v1/invitations:
     get:
       summary: The decks offered to the caller who has not answered yet (feature `collab`), oldest first
@@ -614,16 +789,20 @@ paths:
       - { $ref: "#/components/parameters/doc" }
     post:
       summary: Accept an invitation; the caller becomes a member with the role offered
+      description: |
+        An invitation with the role `owner` (feature `transfer-ownership`) transfers the document: the caller becomes
+        its owner, the old owner a member with `write`, and the document's bytes count toward the caller's storage.
       responses:
         "204": { description: Accepted; the deck's updates and keys are the caller's to read now }
         "404": { description: There is no such invitation }
         "409": { description: "The caller has a document of the same id, e.g. an own copy of the deck; the invitation stays." }
+        "507": { description: "The invitation offers ownership and the document does not fit into the caller's storage; the invitation stays." }
   /api/v1/invitations/{owner}/{doc}/decline:
     parameters:
       - { name: owner, in: path, required: true, schema: { type: string } }
       - { $ref: "#/components/parameters/doc" }
     post:
-      summary: Decline an invitation; the caller's copies of the deck's keys are removed
+      summary: Decline an invitation; the caller's copies of the deck's keys are removed, unless they are a member already
       responses:
         "204": { description: Declined }
         "404": { description: There is no such invitation }

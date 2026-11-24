@@ -1,10 +1,11 @@
 package server
 
 import (
-	"context"
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -27,7 +28,7 @@ var _ = must(pages.Parse(`
 {{if .Info}}<p class="notice info" role="status">{{.Info}}</p>{{end}}
 
 <h2>Users</h2>
-<table class="users">
+<table class="list users">
 <thead><tr><th>User</th><th>Email</th><th>Role</th><th>Quota</th><th>Used</th><th>State</th><th></th></tr></thead>
 <tbody>
 {{range .Admin.Users}}<tr>
@@ -133,6 +134,23 @@ var _ = must(pages.Parse(`
   <label><span>Send a test mail to</span><input name="email" type="email" autocomplete="email" value="{{.Admin.SelfEmail}}" placeholder="you@example.org"></label>
   <button>Send a test mail</button>
 </form>
+
+<h2 id="audit">Audit log</h2>
+{{with .Admin.Audit}}{{if .Kept}}
+{{if .Entries}}<table class="list audit">
+<thead><tr><th>Time (UTC)</th><th>Event</th><th>Details</th></tr></thead>
+<tbody>
+{{range .Entries}}<tr>
+<td class="time">{{.At}}</td>
+<td{{if .Warning}} class="warning"{{end}}>{{.Event}}</td>
+<td>{{range .Details}}<span class="detail"><span class="muted">{{.Key}}</span> {{.Value}}</span> {{end}}</td>
+</tr>{{end}}
+</tbody>
+</table>
+{{else}}<p class="muted small">No events{{if .Before}} older than these{{end}}.</p>{{end}}
+{{if or .Before .Older}}<p class="row small">{{if .Before}}<a href="/admin#audit">Newest</a>{{else}}<span></span>{{end}}{{if .Older}}<a href="/admin?before={{.Older}}#audit">Older</a>{{end}}</p>{{end}}
+<p class="muted small">Sign-ins, changes to accounts and sharing of the last {{.Days}}, also written to stdout as JSON lines.</p>
+{{else}}<p class="muted small">AUDIT_DAYS is 0: the events are written to stdout as JSON lines only, not kept here.</p>{{end}}{{end}}
 <p class="row small"><a href="/account">Your account</a></p>
 {{template "foot" .}}{{end}}
 `))
@@ -185,7 +203,25 @@ type adminPage struct {
 	Registration, MailHost                                                              string
 	Providers                                                                           []adminProvider
 	MaxUpload, DefaultQuota, RateLimit, Session, MemberWrites, MemberBytes, Invitations string
+	Audit                                                                               auditPage
 }
+
+// auditPage is one page of the audit log, newest first. Before is the event the page starts before, 0 for the newest;
+// Older the one to start the next page before, 0 when there is none.
+type auditPage struct {
+	Kept          bool
+	Days          string
+	Entries       []auditRow
+	Before, Older int64
+}
+
+type auditRow struct {
+	At, Event string
+	Warning   bool
+	Details   []store.AuditDetail
+}
+
+const auditPageSize = 50
 
 var adminNotices = map[string]string{
 	"disable":  "The account is blocked and its sign-ins ended.",
@@ -238,7 +274,7 @@ func (s *Server) adminForm(w http.ResponseWriter, r *http.Request) (*store.User,
 
 // showAdmin renders the administration page; problem is shown as an error, done's notice as information.
 func (s *Server) showAdmin(w http.ResponseWriter, r *http.Request, status int, user *store.User, cookie, done, problem string) {
-	data, err := s.adminData(r.Context(), user, cookie)
+	data, err := s.adminData(r, user, cookie)
 	if err != nil {
 		s.failStore(w, err)
 		return
@@ -251,7 +287,8 @@ func (s *Server) showAdmin(w http.ResponseWriter, r *http.Request, status int, u
 }
 
 // adminData is what the administration page shows, with an empty form to make an invite link.
-func (s *Server) adminData(ctx context.Context, user *store.User, cookie string) (pageData, error) {
+func (s *Server) adminData(r *http.Request, user *store.User, cookie string) (pageData, error) {
+	ctx := r.Context()
 	users, err := s.store.Users(ctx)
 	if err != nil {
 		return pageData{}, err
@@ -291,6 +328,9 @@ func (s *Server) adminData(ctx context.Context, user *store.User, cookie string)
 		for _, l := range links {
 			data.Admin.Links = append(data.Admin.Links, adminLink{ID: l.ID, Note: l.Note, CreatedBy: l.CreatedBy, Expires: adminTime(l.ExpiresAt), Quota: s.quotaLabel(l.Quota)})
 		}
+	}
+	if data.Admin.Audit, err = s.auditPage(r); err != nil {
+		return pageData{}, err
 	}
 	settings := data.Admin
 	settings.MaxUpload = quotaText(s.cfg.MaxUploadBytes)
@@ -343,6 +383,35 @@ func parseQuota(value string) (*int64, bool) {
 	return &bytes, true
 }
 
+// auditPage reads the page of the audit log the address names with before.
+func (s *Server) auditPage(r *http.Request) (auditPage, error) {
+	if s.cfg.AuditRetention == 0 {
+		return auditPage{}, nil
+	}
+	page := auditPage{Kept: true, Days: days(s.cfg.AuditRetention)}
+	page.Before, _ = strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
+	entries, err := s.store.Audit(r.Context(), s.auditSince(), max(page.Before, 0), auditPageSize+1)
+	if err != nil {
+		return page, err
+	}
+	if len(entries) > auditPageSize {
+		entries = entries[:auditPageSize]
+		page.Older = entries[auditPageSize-1].ID
+	}
+	for _, e := range entries {
+		page.Entries = append(page.Entries, auditRow{At: e.At.UTC().Format(time.DateTime), Event: e.Event,
+			Warning: e.Level != slog.LevelInfo.String(), Details: e.Details})
+	}
+	return page, nil
+}
+
+func days(d time.Duration) string {
+	if n := int(d.Hours() / 24); n != 1 {
+		return strconv.Itoa(n) + " days"
+	}
+	return "day"
+}
+
 // adminTarget finds the account a form of the administration page names by its id.
 func (s *Server) adminTarget(r *http.Request) (*store.User, error) {
 	id, err := strconv.ParseInt(r.PostFormValue("user"), 10, 64)
@@ -376,10 +445,10 @@ func (s *Server) adminSetDisabled(w http.ResponseWriter, r *http.Request, disabl
 		return
 	}
 	if disabled {
-		s.log.Info("account blocked on the administration page", "user", target.Name, "by", user.Name)
+		s.auditInfo(r.Context(), "account blocked on the administration page", "user", target.Name, "by", user.Name)
 		http.Redirect(w, r, "/admin?done=disable", http.StatusSeeOther)
 	} else {
-		s.log.Info("account unblocked on the administration page", "user", target.Name, "by", user.Name)
+		s.auditInfo(r.Context(), "account unblocked on the administration page", "user", target.Name, "by", user.Name)
 		http.Redirect(w, r, "/admin?done=enable", http.StatusSeeOther)
 	}
 }
@@ -408,7 +477,7 @@ func (s *Server) adminQuota(w http.ResponseWriter, r *http.Request) {
 		s.failStore(w, err)
 		return
 	}
-	s.log.Info("quota set on the administration page", "user", target.Name, "by", user.Name, "quota", value)
+	s.auditInfo(r.Context(), "quota set on the administration page", "user", target.Name, "by", user.Name, "quota", value)
 	http.Redirect(w, r, "/admin?done=quota", http.StatusSeeOther)
 }
 
@@ -431,7 +500,7 @@ func (s *Server) adminInviteLink(w http.ResponseWriter, r *http.Request) {
 	note := strings.TrimSpace(r.PostFormValue("note"))
 	days, quotaValue := strings.TrimSpace(r.PostFormValue("days")), strings.TrimSpace(r.PostFormValue("quota"))
 	again := func(problem string) {
-		data, err := s.adminData(r.Context(), user, cookie)
+		data, err := s.adminData(r, user, cookie)
 		if err != nil {
 			s.failStore(w, err)
 			return
@@ -461,7 +530,7 @@ func (s *Server) adminInviteLink(w http.ResponseWriter, r *http.Request) {
 		s.failStore(w, err)
 		return
 	}
-	s.log.Info("invite link made on the administration page", "by", user.Name, "days", n, "quota", quotaValue)
+	s.auditInfo(r.Context(), "invite link made on the administration page", "by", user.Name, "days", n, "quota", quotaValue)
 	// redirected, so reloading the page does not make another link; the page shows this one once
 	shown := s.newLinks.put(hashToken(cookie), s.cfg.PublicURL+"/invite?token="+token)
 	http.Redirect(w, r, "/admin?done=invite&link="+shown, http.StatusSeeOther)
@@ -528,7 +597,7 @@ func (s *Server) adminWithdrawInviteLink(w http.ResponseWriter, r *http.Request)
 		s.message(w, http.StatusNotFound, "No such invite link", "Open the administration page again; the link may have been used or withdrawn.")
 		return
 	}
-	s.log.Info("invite link withdrawn on the administration page", "by", user.Name)
+	s.auditInfo(r.Context(), "invite link withdrawn on the administration page", "by", user.Name)
 	http.Redirect(w, r, "/admin?done=withdraw", http.StatusSeeOther)
 }
 
@@ -567,7 +636,7 @@ func (s *Server) adminApprove(w http.ResponseWriter, r *http.Request) {
 		s.adminPendingFailed(w, err)
 		return
 	}
-	s.log.Info("account approved on the administration page", "user", target.Name, "by", user.Name)
+	s.auditInfo(r.Context(), "account approved on the administration page", "user", target.Name, "by", user.Name)
 	if target.EmailVerified {
 		s.send(target.Email, "Your BrainSpace sync account is ready", "Hello "+target.Name+",\n\nan administrator approved your account. Sign in from BrainSpace under Settings › Sync.\n")
 	}
@@ -584,7 +653,7 @@ func (s *Server) adminReject(w http.ResponseWriter, r *http.Request) {
 		s.adminPendingFailed(w, err)
 		return
 	}
-	s.log.Info("registration rejected on the administration page; account deleted", "user", target.Name, "by", user.Name)
+	s.auditInfo(r.Context(), "registration rejected on the administration page; account deleted", "user", target.Name, "by", user.Name)
 	http.Redirect(w, r, "/admin?done=reject", http.StatusSeeOther)
 }
 
@@ -617,7 +686,7 @@ func (s *Server) adminPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mailTo(r.Context(), target, "reset", resetTTL, "Set a new password for BrainSpace sync",
 		"the administrator of this BrainSpace sync server asked for a link to set a new password for your account. This link works for an hour:", "/reset")
-	s.log.Info("password reset link mailed from the administration page", "user", target.Name, "by", user.Name)
+	s.auditInfo(r.Context(), "password reset link mailed from the administration page", "user", target.Name, "by", user.Name)
 	http.Redirect(w, r, "/admin?done=password", http.StatusSeeOther)
 }
 
@@ -640,7 +709,7 @@ func (s *Server) adminMail(w http.ResponseWriter, r *http.Request) {
 		s.showAdmin(w, r, http.StatusBadRequest, user, cookie, "", "A test mail went to "+to+" a moment ago already.")
 	default:
 		s.send(to, "A test mail from your BrainSpace sync server", "Hello,\n\nthis is a test mail from the BrainSpace sync server. Mail works.")
-		s.log.Info("test mail sent from the administration page", "to", to, "by", user.Name)
+		s.auditInfo(r.Context(), "test mail sent from the administration page", "to", to, "by", user.Name)
 		http.Redirect(w, r, "/admin?done=mail", http.StatusSeeOther)
 	}
 }
@@ -657,7 +726,7 @@ func registrationText(mode config.Registration) string {
 	return "closed"
 }
 
-// humanBytes writes a byte count as people read it, e.g. "512 MB" or "1.5 KB".
+// humanBytes writes a byte count as people read it, e.g. "512 MB", "1.5 GB" or "2 KB".
 func humanBytes(n int64) string {
 	switch {
 	case n <= 0:
@@ -666,9 +735,16 @@ func humanBytes(n int64) string {
 		return fmt.Sprintf("%d B", n)
 	case n < 1<<20:
 		return fmt.Sprintf("%d KB", (n+1<<10-1)>>10)
-	default:
-		return fmt.Sprintf("%g MB", float64(n)/(1<<20))
 	}
+	for _, unit := range []struct {
+		name  string
+		shift uint
+	}{{"TB", 40}, {"GB", 30}} {
+		if n >= 1<<unit.shift {
+			return fmt.Sprintf("%g %s", math.Round(float64(n)/float64(int64(1)<<unit.shift)*10)/10, unit.name)
+		}
+	}
+	return fmt.Sprintf("%g MB", math.Round(float64(n)/(1<<20)*10)/10)
 }
 
 // quotaText writes a limit of bytes, 0 for none.

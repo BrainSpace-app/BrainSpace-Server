@@ -43,7 +43,7 @@ func (s *Server) info(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"name":     "brainspace-sync",
 		"api":      APIVersion,
-		"features": Features,
+		"features": s.features(),
 		"auth": map[string]any{
 			"local":            s.cfg.Auth.Local.Enabled,
 			"registration":     s.cfg.Auth.Local.Registration.Form(),
@@ -442,17 +442,47 @@ func mediaDir(dataDir string, docPK int64) string {
 	return filepath.Join(dataDir, "media", strconv.FormatInt(docPK, 10))
 }
 
-// DeleteAccount deletes an account, its documents and their images. It refuses (store.ErrShared) while the account
-// owns a document shared with others: that would delete it for them too.
-func DeleteAccount(ctx context.Context, st *store.Store, dataDir string, userID int64) error {
+// DeleteAccount deletes an account, its documents and their images, also for the others the documents are shared
+// with, and returns the documents. An image folder that cannot be removed stays noted in the database
+// (store.MediaCleanups) for RemoveLeftImages to try again; the error tells which.
+func DeleteAccount(ctx context.Context, st *store.Store, dataDir string, userID int64) ([]store.DeletedDoc, error) {
 	docs, err := st.DeleteUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	pks := make([]int64, len(docs))
+	for i, d := range docs {
+		pks[i] = d.PK
+	}
+	return docs, removeImageFolders(ctx, st, dataDir, pks)
+}
+
+// RemoveLeftImages tries again to remove the image folders of deleted documents that are still on the disk.
+func RemoveLeftImages(ctx context.Context, st *store.Store, dataDir string) error {
+	left, err := st.MediaCleanups(ctx)
 	if err != nil {
 		return err
 	}
+	pks := make([]int64, len(left))
+	for i, c := range left {
+		pks[i] = c.DocPK
+	}
+	return removeImageFolders(ctx, st, dataDir, pks)
+}
+
+func removeImageFolders(ctx context.Context, st *store.Store, dataDir string, pks []int64) error {
 	var errs []error
-	for _, pk := range docs {
-		if err := os.RemoveAll(mediaDir(dataDir, pk)); err != nil {
-			errs = append(errs, fmt.Errorf("the account is deleted, but not all its images: %w", err))
+	for _, pk := range pks {
+		dir := mediaDir(dataDir, pk)
+		if err := os.RemoveAll(dir); err != nil {
+			errs = append(errs, fmt.Errorf("the images of a deleted document are left in %s: %w", dir, err))
+			if err := st.MediaCleanupFailed(ctx, pk, err.Error()); err != nil {
+				errs = append(errs, err)
+			}
+			continue
+		}
+		if err := st.MediaCleaned(ctx, pk); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
@@ -823,9 +853,9 @@ func (s *Server) putMember(w http.ResponseWriter, r *http.Request, user *store.U
 		return
 	}
 	if added {
-		s.log.Info("shared", "owner", user.Name, "doc", doc.ID, "with", other.Name, "role", body.Role)
+		s.auditInfo(r.Context(), "shared", "owner", user.Name, "doc", doc.ID, "with", other.Name, "role", body.Role)
 	} else {
-		s.log.Info("role changed", "owner", user.Name, "doc", doc.ID, "member", other.Name, "role", body.Role)
+		s.auditInfo(r.Context(), "role changed", "owner", user.Name, "doc", doc.ID, "member", other.Name, "role", body.Role)
 	}
 	s.hub.tell([]int64{other.ID}, doc.ID)
 	w.WriteHeader(http.StatusNoContent)
@@ -849,21 +879,30 @@ func (s *Server) deleteMember(w http.ResponseWriter, r *http.Request, user *stor
 		fail(w, http.StatusNotFound, "not found")
 		return
 	}
-	err := s.store.Unshare(r.Context(), doc, other.ID)
-	if errors.Is(err, store.ErrNotFound) && doc.Role == "owner" {
-		if err = s.store.Uninvite(r.Context(), doc.PK, other.ID); err == nil {
-			s.hub.invited(other.ID)
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-	}
-	if err != nil {
+	if err := s.endSharing(r.Context(), doc, user, other); err != nil {
 		s.failStore(w, err)
 		return
 	}
-	s.log.Info("sharing ended", "doc", doc.ID, "owner", doc.Owner, "member", other.Name, "by", user.Name)
-	s.hub.tell([]int64{other.ID}, doc.ID)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// endSharing takes the user off the document, or their invitation back when the caller owns it and they are no
+// member yet, and tells their apps.
+func (s *Server) endSharing(ctx context.Context, doc *store.Doc, caller *store.User, other *store.User) error {
+	err := s.store.Unshare(ctx, doc, other.ID)
+	if errors.Is(err, store.ErrNotFound) && doc.Role == "owner" {
+		if err = s.store.Uninvite(ctx, doc.PK, other.ID); err == nil {
+			s.hub.invited(other.ID)
+			return nil
+		}
+	}
+	if err != nil {
+		return err
+	}
+	s.auditInfo(ctx, "sharing ended", "doc", doc.ID, "owner", doc.Owner, "member", other.Name, "by", caller.Name)
+	s.hub.tell([]int64{other.ID}, doc.ID)
+	s.hub.invited(other.ID) // an open offer to take the deck over may have ended with it
+	return nil
 }
 
 func (s *Server) invite(w http.ResponseWriter, r *http.Request, user *store.User, doc *store.Doc, other *store.User, role string, keys []store.DocKey, again bool) {
@@ -937,9 +976,23 @@ func (s *Server) acceptInvitation(w http.ResponseWriter, r *http.Request, user *
 	if i == nil {
 		return
 	}
-	if err := s.store.Accept(r.Context(), i, user.ID); err != nil {
+	// who else was offered the deck, to tell them when the offer is taken back by a transfer
+	var alsoOffered []store.Member
+	if i.Role == "owner" {
+		offered, err := s.store.Invited(r.Context(), &store.Doc{PK: i.DocPK})
+		if err != nil {
+			s.failStore(w, err)
+			return
+		}
+		alsoOffered = offered
+	}
+	if err := s.store.Accept(r.Context(), i, user.ID, s.cfg.QuotaBytes); err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			fail(w, http.StatusConflict, "you have a deck of your own with the same origin")
+			return
+		}
+		if errors.Is(err, store.ErrQuota) {
+			storageFull(w)
 			return
 		}
 		s.failStore(w, err)
@@ -948,8 +1001,104 @@ func (s *Server) acceptInvitation(w http.ResponseWriter, r *http.Request, user *
 	if doc, err := s.store.Doc(r.Context(), user.ID, i.DocID); err == nil {
 		s.changed(r, doc)
 	}
+	if i.Role == "owner" {
+		s.auditInfo(r.Context(), "ownership transferred", "doc", i.DocID, "from", i.Owner, "to", user.Name)
+		for _, m := range alsoOffered {
+			if m.UserID != user.ID {
+				s.hub.invited(m.UserID)
+			}
+		}
+	}
 	s.hub.invited(user.ID)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// offerOwner invites a member with write to take over the document; they become its owner when they accept the
+// invitation, and the caller a member with write (feature transfer-ownership).
+func (s *Server) offerOwner(w http.ResponseWriter, r *http.Request, user *store.User) {
+	doc := s.doc(w, r, user, false)
+	if doc == nil {
+		return
+	}
+	if doc.Role != "owner" || doc.ID == "user" {
+		fail(w, http.StatusForbidden, "only the owner of a deck can offer it")
+		return
+	}
+	data, ok := readBody(w, r, 4<<10)
+	if !ok {
+		return
+	}
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(data, &body); err != nil || !ValidName(store.CleanName(body.Name)) {
+		fail(w, http.StatusBadRequest, "the body must name the new owner")
+		return
+	}
+	name := store.CleanName(body.Name)
+	if name == user.Name {
+		fail(w, http.StatusBadRequest, "the deck is already yours")
+		return
+	}
+	if !s.allowLookup(w, user) {
+		return
+	}
+	other, err := s.store.UserByName(r.Context(), name)
+	if errors.Is(err, store.ErrNotFound) {
+		noSuchUser(w)
+		return
+	}
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	if other.Disabled || other.PublicKey == "" {
+		noSuchUser(w)
+		return
+	}
+	// neither a block of the caller by the target nor one of the target by the caller allows the offer
+	blockedByTarget, err := s.store.Blocks(r.Context(), other.ID, user)
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	blockedByCaller, err := s.store.Blocks(r.Context(), user.ID, other)
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	if blockedByTarget || blockedByCaller {
+		noSuchUser(w)
+		return
+	}
+	limiterKey := strconv.FormatInt(user.ID, 10)
+	counted := s.invites != nil
+	if counted {
+		if ok, wait := s.invites.allow(limiterKey); !ok {
+			setRetryAfter(w, wait)
+			fail(w, http.StatusTooManyRequests, "too many invitations; try again later")
+			return
+		}
+	}
+	err = s.store.OfferOwner(r.Context(), doc, other.ID)
+	if counted && err != nil {
+		s.invites.giveBack(limiterKey, 1)
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		noSuchUser(w)
+		return
+	}
+	if errors.Is(err, store.ErrConflict) {
+		fail(w, http.StatusConflict, "only a member with write can take over a deck")
+		return
+	}
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	s.auditInfo(r.Context(), "ownership offered", "owner", user.Name, "doc", doc.ID, "to", other.Name)
+	s.hub.invited(other.ID)
+	writeJSON(w, http.StatusAccepted, map[string]string{"state": "invited"})
 }
 
 func (s *Server) declineInvitation(w http.ResponseWriter, r *http.Request, user *store.User) {

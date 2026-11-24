@@ -32,15 +32,28 @@ const APIVersion = 1
 
 // Features names the optional abilities of this server, which /api/v1/info lists. An app uses one only when the
 // server lists it; openapi.yaml says what each one means.
-var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients", "events-ticket", "presence", "account", "sessions", "collab", "write-limits", "login-hint", "oidc-available", "identities", "roles", "registration-mode"}
+var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients", "events-ticket", "presence", "account", "sessions", "collab", "write-limits", "login-hint", "oidc-available", "identities", "roles", "transfer-ownership", "backchannel-logout", "account-data", "registration-mode"}
+
+// WebAppFeature is the ability the web app at /app/ needs, listed in /api/v1/info only while the server serves it.
+const WebAppFeature = "web"
+
+// features is what /api/v1/info lists: Features, plus WebAppFeature while the web app is served.
+func (s *Server) features() []string {
+	if !s.cfg.ServesWebApp() {
+		return Features
+	}
+	return append(slices.Clone(Features), WebAppFeature)
+}
 
 // Server serves the sign-in pages and the API.
 type Server struct {
 	cfg   *config.Config
 	store *store.Store
 	log   *slog.Logger
-	oidc  map[string]*oidcProvider
-	hub   *hub
+	// auditLines writes the audit log's events as JSON lines, on stdout
+	auditLines *slog.Logger
+	oidc       map[string]*oidcProvider
+	hub        *hub
 	// wrong passwords by user name and address, to slow guessing down
 	failures failures
 	// requests to the sign-in routes by address; nil without a limit
@@ -123,11 +136,14 @@ func bodyTimeoutFor(maxUploadBytes int64) time.Duration {
 // New makes a server. It looks the OIDC providers up; one that cannot be reached is tried again later,
 // one that is set up wrong is an error.
 func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Logger) (*Server, error) {
-	s := &Server{cfg: cfg, store: st, log: log, hub: newHub(), bodyTimeout: bodyTimeoutFor(cfg.MaxUploadBytes),
-		formAction: formAction(cfg.Clients), corsOrigins: append(clientOrigins(cfg.Clients), cfg.CORSOrigins...),
+	s := &Server{cfg: cfg, store: st, log: log, auditLines: slog.New(slog.NewJSONHandler(os.Stdout, nil)), hub: newHub(), bodyTimeout: bodyTimeoutFor(cfg.MaxUploadBytes),
+		formAction: formAction(cfg.Clients), corsOrigins: webAppOrigins(cfg, append(clientOrigins(cfg.Clients), cfg.CORSOrigins...)),
 		pingEvery: 25 * time.Second, presence: newLimiter(int64(presencePerMinute), time.Minute),
 		presenceSenders: newLimiter(int64(presencePerSenderMinute), time.Minute)}
-	if n, err := st.DeleteTokensOfOtherClients(ctx, clientIDs(cfg.Clients)); err != nil {
+	if cfg.ServesWebApp() {
+		log.Info("serving the web app", "dir", cfg.WebAppDir, "at", "/app/")
+	}
+	if n, err := st.DeleteTokensOfOtherClients(ctx, clientIDs(cfg)); err != nil {
 		return nil, err
 	} else if n > 0 {
 		log.Info("signed out the clients no longer in the configuration", "tokens", n)
@@ -149,6 +165,11 @@ func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Log
 		s.mail = smtpMailer{cfg: cfg.Mail}
 	} else if cfg.Auth.Local.Registration.InviteLinks() {
 		log.Warn("people can create accounts but the server cannot send mail: an account keeps any email address it is given, unconfirmed; set SMTP_HOST")
+	}
+	// with AUDIT_DAYS lowered or 0, the events stored before go now, not only once another event comes
+	s.swept.once("audit", time.Hour)
+	if _, err := st.PruneAudit(ctx, s.auditSince()); err != nil {
+		return nil, err
 	}
 	if err := s.setupOIDC(ctx); err != nil {
 		return nil, err
@@ -202,16 +223,34 @@ func webOrigin(u *url.URL) string {
 	return scheme + "://" + host
 }
 
-func clientIDs(clients []config.Client) []string {
+func clientIDs(cfg *config.Config) []string {
 	ids := []string{config.BuiltInClient}
-	for _, c := range clients {
+	if cfg.ServesWebApp() {
+		ids = append(ids, config.BuiltInWebClient)
+	}
+	for _, c := range cfg.Clients {
 		ids = append(ids, c.ID)
 	}
 	return ids
 }
 
+// webAppOrigins adds the server's own origin to the origins that may call /token and the API from a browser, so
+// the web app's pages can, while it is served.
+func webAppOrigins(cfg *config.Config, origins []string) []string {
+	if !cfg.ServesWebApp() {
+		return origins
+	}
+	if u, err := url.Parse(cfg.PublicURL); err == nil {
+		if origin := webOrigin(u); origin != "" && !slices.Contains(origins, origin) {
+			origins = append(origins, origin)
+		}
+	}
+	return origins
+}
+
 // cors lets a web page of a registered client or of CORS_ORIGINS call /token and the API from another origin.
-// Tokens travel in the Authorization header, never in cookies, so no credentials are allowed.
+// Credentials are never allowed: tokens travel in the Authorization header, and the web app's refresh cookie is
+// SameSite=Strict and scoped to /token, so another origin neither gets it nor may use it here.
 func (s *Server) cors(w http.ResponseWriter, r *http.Request) bool {
 	origin := r.Header.Get("Origin")
 	if origin == "" || (r.URL.Path != "/token" && !strings.HasPrefix(r.URL.Path, "/api/")) {
@@ -257,14 +296,28 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /assets/{name}", s.asset)
 	mux.HandleFunc("GET /oidc/{provider}/start", s.oidcStart)
 	mux.HandleFunc("GET /oidc/{provider}/callback", s.oidcCallback)
+	mux.HandleFunc("POST /oidc/{provider}/logout", s.limited(s.oidcLogout))
 	mux.HandleFunc("POST /token", s.limited(s.token))
 	mux.HandleFunc("GET /account", s.limited(s.account))
 	mux.HandleFunc("POST /account/name", s.accountName)
 	mux.HandleFunc("POST /account/email", s.limited(s.accountEmail))
 	mux.HandleFunc("POST /account/password", s.limited(s.accountPassword))
 	mux.HandleFunc("POST /account/logout", s.accountLogout)
+	mux.HandleFunc("GET /account/export", s.limited(s.accountExportPage))
+	mux.HandleFunc("GET /account/delete", s.limited(s.accountDeletePage))
+	mux.HandleFunc("POST /account/delete", s.limited(s.accountDelete))
 	mux.HandleFunc("GET /account/email/confirm", s.limited(s.confirmEmail))
 	mux.HandleFunc("GET /account/signed-out", s.signedOut)
+	mux.HandleFunc("GET /account/devices", s.limited(s.accountDevices))
+	mux.HandleFunc("POST /account/devices/end", s.accountDeviceEnd)
+	mux.HandleFunc("GET /account/methods", s.limited(s.accountMethods))
+	mux.HandleFunc("POST /account/methods/link", s.limited(s.accountLink))
+	mux.HandleFunc("POST /account/methods/unlink", s.limited(s.accountUnlink))
+	mux.HandleFunc("POST /account/methods/password", s.limited(s.accountPasswordLink))
+	mux.HandleFunc("GET /account/storage", s.limited(s.accountStorage))
+	mux.HandleFunc("GET /account/decks", s.limited(s.accountDecks))
+	mux.HandleFunc("POST /account/decks/leave", s.accountLeave)
+	mux.HandleFunc("POST /account/decks/unshare", s.accountUnshareMember)
 	mux.HandleFunc("GET /admin", s.limited(s.admin))
 	mux.HandleFunc("POST /admin/disable", s.adminDisable)
 	mux.HandleFunc("POST /admin/enable", s.adminEnable)
@@ -280,6 +333,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /link/prove", s.limited(s.proveWithPassword))
 	mux.HandleFunc("POST /link/password", s.limited(s.setFirstPassword))
 
+	// the web app, when WEB_APP_DIR points at its built files
+	if s.cfg.ServesWebApp() {
+		mux.HandleFunc("GET /app/", s.webApp)
+		mux.HandleFunc("POST /app/callback", s.limited(s.webCallback))
+	}
+
 	mux.HandleFunc("GET /api/v1/info", s.info)
 	api := func(pattern string, h func(http.ResponseWriter, *http.Request, *store.User)) {
 		mux.HandleFunc(pattern, s.authenticated(h))
@@ -289,6 +348,7 @@ func (s *Server) Handler() http.Handler {
 	}
 	api("GET /api/v1/me", s.me)
 	api("PUT /api/v1/account/name", s.apiName)
+	api("GET /api/v1/account/storage", s.apiStorage)
 	// it can send a mail, so it counts toward the sign-in routes' limit
 	mux.HandleFunc("PUT /api/v1/account/email", s.limited(s.authenticated(s.apiEmail)))
 	api("POST /api/v1/logout", s.logout)
@@ -301,6 +361,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/account/password/link", s.limited(s.authenticated(s.startPasswordLink)))
 	mux.HandleFunc("DELETE /api/v1/account/identities/{id}", s.limited(s.authenticated(s.startUnlink)))
 	api("PUT /api/v1/account/password", s.setPassword)
+	api("GET /api/v1/account/export", s.accountExport)
+	// it checks the account's password, so it counts toward the sign-in routes' limit
+	mux.HandleFunc("DELETE /api/v1/account", s.limited(s.authenticated(s.apiDeleteAccount)))
 	api("GET /api/v1/keys", s.getKeys)
 	api("PUT /api/v1/keys", s.putKeys)
 	api("GET /api/v1/users/{name}/key", s.userKey)
@@ -320,6 +383,7 @@ func (s *Server) Handler() http.Handler {
 	api("GET /api/v1/docs/{doc}/members", s.getMembers)
 	api("PUT /api/v1/docs/{doc}/members/{name}", s.putMember)
 	api("DELETE /api/v1/docs/{doc}/members/{name}", s.deleteMember)
+	api("POST /api/v1/docs/{doc}/owner", s.offerOwner)
 	api("GET /api/v1/invitations", s.listInvitations)
 	api("POST /api/v1/invitations/{owner}/{doc}/accept", s.acceptInvitation)
 	api("POST /api/v1/invitations/{owner}/{doc}/decline", s.declineInvitation)

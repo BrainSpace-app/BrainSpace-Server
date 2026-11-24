@@ -12,10 +12,10 @@ import (
 	"github.com/BrainSpace-app/BrainSpace-Server/internal/config"
 )
 
-const webRedirect = "http://127.0.0.1:1/callback/web"
+const otherRedirect = "http://127.0.0.1:1/callback/other"
 
-func withWebClient(c *config.Config) {
-	c.Clients = []config.Client{{ID: "web", RedirectURIs: []string{webRedirect, "https://app.example.org/callback"}}}
+func withOtherClient(c *config.Config) {
+	c.Clients = []config.Client{{ID: "myapp", RedirectURIs: []string{otherRedirect, "https://app.example.org/callback"}}}
 }
 
 // codeFor signs in as a client with a redirect address; it returns the code the window was sent back with.
@@ -39,41 +39,41 @@ func (f *fixture) codeFor(client, redirect, name, password, verifier string) str
 func TestRegisteredClients(t *testing.T) {
 	for name, database := range databases(t) {
 		t.Run(name, func(t *testing.T) {
-			f := start(t, database, withWebClient)
+			f := start(t, database, withOtherClient)
 			f.addUser("ada", "correct horse battery")
 			authorize := func(client, redirect string) int {
 				status, _ := get(t, browser(), f.server.URL+"/authorize?"+url.Values{"client_id": {client}, "response_type": {"code"}, "redirect_uri": {redirect},
 					"state": {"xyz"}, "code_challenge": {strings.Repeat("a", 43)}, "code_challenge_method": {"S256"}}.Encode())
 				return status
 			}
-			for _, refused := range [][2]string{{"web", "https://app.example.org/other"}, {"web", "http://127.0.0.1:5555/callback"}, {"nobody", webRedirect},
+			for _, refused := range [][2]string{{"myapp", "https://app.example.org/other"}, {"myapp", "http://127.0.0.1:5555/callback"}, {"nobody", otherRedirect},
 				{"brainspace", "https://app.example.org/callback"}} {
 				if status := authorize(refused[0], refused[1]); status != 400 {
 					t.Errorf("client %s with %s: %d", refused[0], refused[1], status)
 				}
 			}
-			if status := authorize("web", "https://app.example.org/callback"); status != 200 {
-				t.Fatalf("the web client: %d", status)
+			if status := authorize("myapp", "https://app.example.org/callback"); status != 200 {
+				t.Fatalf("the other client: %d", status)
 			}
 
-			code := f.codeFor("web", webRedirect, "ada", "correct horse battery", "verifier-for-the-web-client-0123456789")
-			form := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "code_verifier": {"verifier-for-the-web-client-0123456789"}, "redirect_uri": {webRedirect}}
+			code := f.codeFor("myapp", otherRedirect, "ada", "correct horse battery", "verifier-for-the-other-client-0123456789")
+			form := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "code_verifier": {"verifier-for-the-other-client-0123456789"}, "redirect_uri": {otherRedirect}}
 			form.Set("client_id", "brainspace")
 			if _, status := f.tokens(form); status != 400 {
-				t.Fatalf("another client exchanging the web client's code: %d", status)
+				t.Fatalf("another client exchanging the other client's code: %d", status)
 			}
-			code = f.codeFor("web", webRedirect, "ada", "correct horse battery", "verifier-for-the-web-client-0123456789")
+			code = f.codeFor("myapp", otherRedirect, "ada", "correct horse battery", "verifier-for-the-other-client-0123456789")
 			form.Set("code", code)
-			form.Set("client_id", "web")
+			form.Set("client_id", "myapp")
 			tokens, status := f.tokens(form)
 			if status != 200 {
-				t.Fatalf("the web client's exchange: %d", status)
+				t.Fatalf("the other client's exchange: %d", status)
 			}
 			if _, status := f.tokens(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tokens.RefreshToken}, "client_id": {"brainspace"}}); status != 400 {
-				t.Fatalf("another client using the web client's refresh token: %d", status)
+				t.Fatalf("another client using the other client's refresh token: %d", status)
 			}
-			if _, status := f.tokens(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tokens.RefreshToken}, "client_id": {"web"}}); status != 200 {
-				t.Fatalf("the web client's refresh after another client tried it: %d", status)
+			if _, status := f.tokens(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tokens.RefreshToken}, "client_id": {"myapp"}}); status != 200 {
+				t.Fatalf("the other client's refresh after another client tried it: %d", status)
 			}
 			if _, status := f.tokens(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {"x"}, "client_id": {"nobody"}}); status != 400 {
 				t.Fatalf("an unknown client: %d", status)
@@ -83,7 +83,7 @@ func TestRegisteredClients(t *testing.T) {
 }
 
 func TestPagesMaySendTheWindowToRegisteredClients(t *testing.T) {
-	f := start(t, "", withWebClient)
+	f := start(t, "", withOtherClient)
 	res, err := http.Get(f.server.URL + "/")
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +96,7 @@ func TestPagesMaySendTheWindowToRegisteredClients(t *testing.T) {
 }
 
 func TestAWebClientElsewhereMayCallTheServer(t *testing.T) {
-	f := start(t, "", withWebClient)
+	f := start(t, "", withOtherClient)
 	preflight, _ := http.NewRequest("OPTIONS", f.server.URL+"/token", nil)
 	preflight.Header.Set("Origin", "https://app.example.org")
 	preflight.Header.Set("Access-Control-Request-Method", "POST")
@@ -133,26 +133,26 @@ func TestAWebClientElsewhereMayCallTheServer(t *testing.T) {
 }
 
 func TestClientOriginsAreWrittenAsBrowsersSendThem(t *testing.T) {
-	got := clientOrigins([]config.Client{{ID: "web", RedirectURIs: []string{"https://App.Example.org:443/cb", "HTTP://localhost:80/cb", "http://127.0.0.1:5173/cb"}}})
+	got := clientOrigins([]config.Client{{ID: "myapp", RedirectURIs: []string{"https://App.Example.org:443/cb", "HTTP://localhost:80/cb", "http://127.0.0.1:5173/cb"}}})
 	if strings.Join(got, " ") != "https://app.example.org http://localhost http://127.0.0.1:5173" {
 		t.Fatal(got)
 	}
 }
 
 func TestARemovedClientIsSignedOut(t *testing.T) {
-	f := start(t, "", withWebClient)
+	f := start(t, "", withOtherClient)
 	f.addUser("ada", "correct horse battery")
 	app := f.signIn("ada", "correct horse battery")
-	code := f.codeFor("web", webRedirect, "ada", "correct horse battery", "verifier-for-the-web-client-0123456789")
-	tokens, _ := f.tokens(url.Values{"grant_type": {"authorization_code"}, "code": {code}, "code_verifier": {"verifier-for-the-web-client-0123456789"},
-		"redirect_uri": {webRedirect}, "client_id": {"web"}})
-	web := &session{f: f, access: tokens.AccessToken}
-	web.expect(200, "GET", "/me", nil)
+	code := f.codeFor("myapp", otherRedirect, "ada", "correct horse battery", "verifier-for-the-other-client-0123456789")
+	tokens, _ := f.tokens(url.Values{"grant_type": {"authorization_code"}, "code": {code}, "code_verifier": {"verifier-for-the-other-client-0123456789"},
+		"redirect_uri": {otherRedirect}, "client_id": {"myapp"}})
+	other := &session{f: f, access: tokens.AccessToken}
+	other.expect(200, "GET", "/me", nil)
 
 	f.cfg.Clients = nil
 	if _, err := New(context.Background(), f.cfg, f.store, f.srv.log); err != nil {
 		t.Fatal(err)
 	}
-	web.expect(401, "GET", "/me", nil)
+	other.expect(401, "GET", "/me", nil)
 	app.expect(200, "GET", "/me", nil)
 }

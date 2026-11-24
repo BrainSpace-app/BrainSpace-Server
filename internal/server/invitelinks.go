@@ -84,7 +84,7 @@ func (s *Server) acceptInviteLink(w http.ResponseWriter, r *http.Request) {
 		s.failStore(w, err)
 		return
 	}
-	s.log.Info("account created through an invite link", "user", user.Name, "address", s.clientIP(r))
+	s.auditInfo(r.Context(), "account created through an invite link", "user", user.Name, "address", s.clientIP(r))
 	if s.mail == nil {
 		s.message(w, http.StatusOK, "Your account is ready", "In BrainSpace, enter this server's address under Settings › Sync and sign in as "+user.Name+".")
 		return

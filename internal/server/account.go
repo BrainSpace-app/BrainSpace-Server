@@ -29,6 +29,7 @@ var _ = must(pages.Parse(`
 {{define "account"}}{{template "head" .}}
 <h1>Your account</h1>
 <p class="muted small host">{{.Name}} on {{.Host}}</p>
+{{template "accountNav" .}}
 {{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{end}}
 {{if .Info}}<p class="notice info" role="status">{{.Info}}</p>{{end}}
 
@@ -59,6 +60,10 @@ var _ = must(pages.Parse(`
 {{else}}
 <p class="muted small">This account signs in through a provider and has no password here.</p>
 {{end}}
+
+<h2>Your data</h2>
+<p class="small"><a href="/account/export">Download everything the server holds for your account</a> — still encrypted, as one zip archive.</p>
+<p class="small"><a href="/account/delete">Delete your account</a> — asks for the account password, and deletes your decks also for those you share them with.</p>
 
 <form method="post" action="/account/logout" class="row">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -137,7 +142,8 @@ var accountNotices = map[string]string{
 
 func (s *Server) accountPage(w http.ResponseWriter, r *http.Request, status int, user *store.User, cookie, done, problem string) {
 	data := pageData{Title: "Your account", Name: user.Name, Email: user.Email, Confirmed: user.EmailVerified, Error: problem,
-		Info: accountNotices[done], CSRF: csrfToken(cookie), HasPassword: user.PasswordHash != "", IsAdmin: user.Role == store.RoleAdmin}
+		Info: accountNotices[done], CSRF: csrfToken(cookie), HasPassword: user.PasswordHash != "", Wide: true,
+		IsAdmin: user.Role == store.RoleAdmin}
 	if provider, _ := s.browserProvider(r.Context(), cookie); provider != nil {
 		data.SignOutAt = provider.config.Name
 	}
@@ -171,7 +177,7 @@ func (s *Server) finishAccount(w http.ResponseWriter, r *http.Request, request *
 	http.SetCookie(w, &http.Cookie{Name: accountAuthCookie, Path: "/", MaxAge: -1})
 	http.SetCookie(w, &http.Cookie{Name: accountCookie, Value: cookie, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		Secure: strings.HasPrefix(s.cfg.PublicURL, "https://"), MaxAge: int(browserTTL.Seconds())})
-	s.log.Info("signed in to the account page", "user", user.Name, "address", s.clientIP(r))
+	s.auditInfo(r.Context(), "signed in to the account page", "user", user.Name, "address", s.clientIP(r))
 	if next = safeNext(next); next != "" {
 		http.Redirect(w, r, next, http.StatusSeeOther)
 		return
@@ -214,7 +220,7 @@ func (s *Server) rename(ctx context.Context, user *store.User, name string) (boo
 		return false, "", err
 	}
 	s.failures.forget(user.Name)
-	s.log.Info("user name changed", "user", user.Name, "to", name)
+	s.auditInfo(ctx, "user name changed", "user", user.Name, "to", name)
 	return true, "", nil
 }
 
@@ -251,7 +257,7 @@ func (s *Server) changeEmail(r *http.Request, user *store.User, email, current s
 		}
 		if !CheckPassword(user.PasswordHash, current) {
 			s.failures.add(user.Name, client)
-			s.log.Warn("email change with a wrong password", "user", user.Name, "address", client)
+			s.auditWarn(r.Context(), "email change with a wrong password", "user", user.Name, "address", client)
 			return "", "The current password is wrong.", nil
 		}
 		s.failures.clear(user.Name, client)
@@ -267,7 +273,7 @@ func (s *Server) changeEmail(r *http.Request, user *store.User, email, current s
 		if err != nil {
 			return "", "", err
 		}
-		s.log.Info("email address changed, unconfirmed", "user", user.Name)
+		s.auditInfo(r.Context(), "email address changed, unconfirmed", "user", user.Name)
 		return "email", "", nil
 	}
 	if _, err := s.store.UserByEmail(ctx, email); err == nil || !s.mailed.once("email "+email, mailGap) {
@@ -311,7 +317,7 @@ func (s *Server) confirmEmail(w http.ResponseWriter, r *http.Request) {
 		s.message(w, http.StatusBadRequest, "This link no longer works", "It was used already or is older than a day. Change the address again on your account page.")
 		return
 	}
-	s.log.Info("email address changed", "user", before.Name)
+	s.auditInfo(r.Context(), "email address changed", "user", before.Name)
 	if before.Email != "" && before.Email != email {
 		s.send(before.Email, "Your email address for BrainSpace sync was changed", "Hello "+before.Name+",\n\nthe address of your BrainSpace sync account is now "+email+
 			". If this was not you, sign in, change your password, and ask the server's administrator for help.\n")
@@ -336,7 +342,7 @@ func (s *Server) accountPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	if !CheckPassword(user.PasswordHash, r.PostFormValue("current")) {
 		s.failures.add(user.Name, client)
-		s.log.Warn("password change with a wrong password", "user", user.Name, "address", client)
+		s.auditWarn(r.Context(), "password change with a wrong password", "user", user.Name, "address", client)
 		again(http.StatusForbidden, "The current password is wrong.")
 		return
 	}
@@ -354,7 +360,7 @@ func (s *Server) accountPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.failures.forget(user.Name, user.Email)
-	s.log.Info("password changed on the account page; other devices signed out", "user", user.Name, "address", client)
+	s.auditInfo(r.Context(), "password changed on the account page; other devices signed out", "user", user.Name, "address", client)
 	http.Redirect(w, r, "/account?done=password", http.StatusSeeOther)
 }
 

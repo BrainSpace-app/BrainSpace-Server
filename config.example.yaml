@@ -42,9 +42,10 @@ auth:
         # token the server's QUOTA_MB applies (optional).
         # quota_claim: brainspace_quota_mb
 
-# Apps other than BrainSpace's own that sign in here, such as a web app. Each one may send people back only to its
-# redirect_uris, exactly (https, or http on localhost for trying one out). The BrainSpace apps sign in as the client
-# "brainspace" and need no entry.
+# Apps other than BrainSpace's own that sign in here, such as a web app hosted somewhere else. Each one may send
+# people back only to its redirect_uris, exactly (https, or http on localhost for trying one out). The BrainSpace
+# apps sign in as the client "brainspace" and need no entry, and neither does the web app the server itself serves
+# at /app/ (WEB_APP_DIR in .env): that one signs in as the client "web", so "web" is not a free id here.
 # clients:
-#   - id: web
-#     redirect_uris: [https://sync.example.org/app/callback]
+#   - id: myapp
+#     redirect_uris: [https://app.example.org/callback]
