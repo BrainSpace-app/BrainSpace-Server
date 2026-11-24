@@ -311,7 +311,7 @@ func TestUnconfirmedAccountsDoNotHoldAnAddress(t *testing.T) {
 	}
 }
 
-func TestDeletingAnAccountKeepsWhatOthersHave(t *testing.T) {
+func TestDeletingAnAccountDeletesItsDecksForEveryone(t *testing.T) {
 	for name, database := range databases(t) {
 		t.Run(name, func(t *testing.T) {
 			f := start(t, database, nil)
@@ -335,16 +335,13 @@ func TestDeletingAnAccountKeepsWhatOthersHave(t *testing.T) {
 			}
 			images := mediaDir(f.cfg.DataDir, doc.PK)
 
-			if err := DeleteAccount(ctx, f.store, f.cfg.DataDir, user.ID); !errors.Is(err, store.ErrShared) {
-				t.Fatalf("deleting an account that shares a deck: %v", err)
-			}
-			if got := bob.updates(deck, 0); got[1] != "card" {
-				t.Fatalf("bob's shared deck after the refused deletion: %v", got)
-			}
-
-			ada.expect(204, "DELETE", "/docs/"+deck+"/members/bob", nil)
-			if err := DeleteAccount(ctx, f.store, f.cfg.DataDir, user.ID); err != nil {
+			deleted, err := DeleteAccount(ctx, f.store, f.cfg.DataDir, user.ID)
+			if err != nil {
 				t.Fatal(err)
+			}
+			bobUser, _ := f.store.UserByName(ctx, "bob")
+			if len(deleted) != 1 || deleted[0].ID != deck || len(deleted[0].Members) != 1 || deleted[0].Members[0] != bobUser.ID {
+				t.Fatalf("the deleted documents: %+v", deleted)
 			}
 			if _, err := os.Stat(images); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("the deleted account's images: %v", err)

@@ -177,7 +177,7 @@ paths:
                       leave or end sharing).
                       `account-data`: `GET /api/v1/account/export` downloads everything the server holds for the
                       account as a zip archive (still encrypted), and `DELETE /api/v1/account` deletes the account
-                      after its password, refused while it owns decks shared with others; the account page at
+                      after its password, with its decks also for those they are shared with; the account page at
                       `/account` has the same download and deletion.
                       `sessions`: `/api/v1/sessions` lists and ends sign-ins, and `/token` takes `device_name`.
                       `collab`: invitations (`?invite=1` on `PUT /members/{name}`,
@@ -280,17 +280,17 @@ paths:
       summary: Delete the account (feature `account-data`)
       description: |
         The account's password in the body; wrong ones are counted and waited on like wrong sign-in passwords
-        (429 with `Retry-After`). Refused (409) while the account owns a deck shared with others, since deleting it
-        would delete the deck for them too; the answer names the decks. An account without a password (one that
-        signs in through a provider only) is refused until one is set. Done (204): the account, its decks with
-        their updates and images are gone, and every sign-in of it ends. The account page at `/account` has the same
-        deletion at `/account/delete`.
+        (429 with `Retry-After`). An account without a password (one that signs in through a provider only) is
+        refused until one is set. Done (204): the account and the decks it owns, with their updates and images, are
+        gone, also for the members of its shared decks, whose apps get `event: doc` for each of them (and invitees
+        `event: invitations`), and every sign-in of the account ends. To keep a deck for the others, hand it over first
+        (`POST /api/v1/docs/{doc}/owner`). The account page at `/account` has the same deletion at
+        `/account/delete`, which names the shared decks first.
       requestBody: { content: { application/json: { schema: { type: object, required: [password], properties: { password: { type: string } } } } } }
       responses:
         "204": { description: Deleted; the tokens stop working }
         "400": { description: The body is not JSON }
         "403": { description: "The password is wrong, or the account has none." }
-        "409": { description: "The account owns decks shared with others; the body lists their ids as `shared`." }
         "429": { description: Too many wrong passwords; Retry-After tells when to try again. }
   /api/v1/logout:
     post:

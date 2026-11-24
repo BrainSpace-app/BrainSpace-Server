@@ -731,42 +731,64 @@ func (s *Store) SetDisabled(ctx context.Context, id int64, disabled bool) error 
 	})
 }
 
-// ErrShared is returned for an account that owns documents shared with others: deleting it would delete them for
-// everyone.
-var ErrShared = errors.New("the account owns documents that are shared with others")
+// DeletedDoc is a document that went with its owner's account: PK locates its images on disk, Members and Invited
+// are the other accounts that had it or an invitation to it, whose apps are told it is gone.
+type DeletedDoc struct {
+	PK               int64
+	ID               string
+	Members, Invited []int64
+}
 
-// DeleteUser deletes an account with its documents and returns the keys (Doc.PK) of the documents, whose images
-// the caller removes. ErrShared when one of its documents has other members.
-func (s *Store) DeleteUser(ctx context.Context, id int64) ([]int64, error) {
-	var docs []int64
+// DeleteUser deletes an account with its documents, for every member of them, and returns the documents, whose
+// images the caller removes.
+func (s *Store) DeleteUser(ctx context.Context, id int64) ([]DeletedDoc, error) {
+	var docs []DeletedDoc
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		query := `SELECT pk FROM docs WHERE owner_id = ?`
+		query := `SELECT pk, id FROM docs WHERE owner_id = ? ORDER BY pk`
 		if s.postgres {
-			// a share that starts now waits for the delete, instead of adding a member the delete cannot see
+			// a share or transfer that starts now waits for the delete, so the members it tells are all of them
 			query += ` FOR UPDATE`
 		}
 		rows, err := tx.QueryContext(ctx, s.q(query), id)
 		if err != nil {
 			return err
 		}
+		index := map[int64]int{}
 		for rows.Next() {
-			var pk int64
-			if err := rows.Scan(&pk); err != nil {
+			var d DeletedDoc
+			if err := rows.Scan(&d.PK, &d.ID); err != nil {
 				rows.Close()
 				return err
 			}
-			docs = append(docs, pk)
+			index[d.PK] = len(docs)
+			docs = append(docs, d)
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		var shared int
-		if err := s.row(ctx, tx, `SELECT COUNT(*) FROM doc_members m JOIN docs d ON d.pk = m.doc_pk WHERE d.owner_id = ? AND m.user_id <> ?`, id, id).Scan(&shared); err != nil {
+		add := func(query string, to func(d *DeletedDoc, user int64)) error {
+			rows, err := tx.QueryContext(ctx, s.q(query), id, id)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var pk, user int64
+				if err := rows.Scan(&pk, &user); err != nil {
+					return err
+				}
+				to(&docs[index[pk]], user)
+			}
+			return rows.Err()
+		}
+		if err := add(`SELECT m.doc_pk, m.user_id FROM doc_members m JOIN docs d ON d.pk = m.doc_pk WHERE d.owner_id = ? AND m.user_id <> ?`,
+			func(d *DeletedDoc, user int64) { d.Members = append(d.Members, user) }); err != nil {
 			return err
 		}
-		if shared > 0 {
-			return ErrShared
+		if err := add(`SELECT i.doc_pk, i.user_id FROM doc_invitations i JOIN docs d ON d.pk = i.doc_pk WHERE d.owner_id = ? AND i.user_id <> ?`,
+			func(d *DeletedDoc, user int64) { d.Invited = append(d.Invited, user) }); err != nil {
+			return err
 		}
 		n, err := s.exec(ctx, tx, `DELETE FROM users WHERE id = ?`, id)
 		if err == nil && n == 0 {
@@ -774,7 +796,10 @@ func (s *Store) DeleteUser(ctx context.Context, id int64) ([]int64, error) {
 		}
 		return err
 	})
-	return docs, err
+	if err != nil {
+		return nil, err
+	}
+	return docs, nil
 }
 
 // ErrKeysChanged is returned when the user's keys are no longer the ones the caller replaces.
@@ -2292,8 +2317,8 @@ func (s *Store) MemberIDs(ctx context.Context, doc *Doc) ([]int64, error) {
 
 // --- downloading and deleting the account's data ---
 
-// SharedDocs lists the ids of the account's own documents that have members besides the account: the ones a
-// deletion refuses to delete (ErrShared), since it would delete them for the others too.
+// SharedDocs lists the ids of the account's own documents that have members besides the account: the ones its
+// deletion deletes for the others too.
 func (s *Store) SharedDocs(ctx context.Context, userID int64) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, s.q(`SELECT DISTINCT d.id FROM docs d JOIN doc_members m ON m.doc_pk = d.pk
 		WHERE d.owner_id = ? AND m.user_id <> ? ORDER BY d.id`), userID, userID)

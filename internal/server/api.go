@@ -441,16 +441,20 @@ func mediaDir(dataDir string, docPK int64) string {
 	return filepath.Join(dataDir, "media", strconv.FormatInt(docPK, 10))
 }
 
-// DeleteAccount deletes an account, its documents and their images. It refuses (store.ErrShared) while the account
-// owns a document shared with others: that would delete it for them too.
-func DeleteAccount(ctx context.Context, st *store.Store, dataDir string, userID int64) error {
+// DeleteAccount deletes an account, its documents and their images, also for the others the documents are shared
+// with, and returns the documents.
+func DeleteAccount(ctx context.Context, st *store.Store, dataDir string, userID int64) ([]store.DeletedDoc, error) {
 	docs, err := st.DeleteUser(ctx, userID)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	return docs, removeImages(dataDir, docs)
+}
+
+func removeImages(dataDir string, docs []store.DeletedDoc) error {
 	var errs []error
-	for _, pk := range docs {
-		if err := os.RemoveAll(mediaDir(dataDir, pk)); err != nil {
+	for _, d := range docs {
+		if err := os.RemoveAll(mediaDir(dataDir, d.PK)); err != nil {
 			errs = append(errs, fmt.Errorf("the account is deleted, but not all its images: %w", err))
 		}
 	}

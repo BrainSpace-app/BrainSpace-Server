@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrainSpace-app/BrainSpace-Server/internal/store"
 )
@@ -262,22 +263,17 @@ func TestDeletingTheAccountOnItsPage(t *testing.T) {
 				t.Fatalf("the account was deleted with a wrong password: %v", err)
 			}
 
-			// while a deck is shared with others the deletion is refused and names the deck
-			if status, page, _ := post(t, window, f.server.URL+"/account/delete", form); status != http.StatusConflict ||
-				!strings.Contains(page, deck) || !strings.Contains(page, "shared with others") {
-				t.Fatalf("deleting while sharing a deck: %d\n%s", status, page)
+			// the page names the shared deck that the deletion deletes for bob too
+			if _, page := get(t, window, f.server.URL+"/account/delete"); !strings.Contains(page, "<li>"+deck+"</li>") ||
+				!strings.Contains(page, "deleted for\nthem too") {
+				t.Fatalf("the deletion page does not name the shared deck:\n%s", page)
 			}
-			if _, err := f.store.UserByName(ctx, "ada"); err != nil {
-				t.Fatalf("the account was deleted while it shares a deck: %v", err)
-			}
-			if got := bob.updates(deck, 0); got[1] != "card" {
-				t.Fatalf("bob's shared deck after the refused deletion: %v", got)
-			}
-
-			// once the sharing ended, the deletion goes through
-			ada.expect(204, "DELETE", "/docs/"+deck+"/members/bob", nil)
+			events := eventsOf(t, f, bob.access)
 			if status, page, _ := post(t, window, f.server.URL+"/account/delete", form); status != 200 || !strings.Contains(page, "Signed out") {
 				t.Fatalf("deleting the account: %d\n%s", status, page)
+			}
+			if got := events(); got != "event: doc\ndata: "+deck+"\n\n" {
+				t.Fatalf("bob's apps are not told the shared deck is gone: %q", got)
 			}
 			// the browser cookie is cleared
 			u, _ := url.Parse(f.server.URL)
@@ -350,28 +346,55 @@ func TestDeletingTheAccountThroughTheAPI(t *testing.T) {
 			f := start(t, database, nil)
 			f.addUser("ada", "correct horse battery")
 			f.addUser("bob", "bob's password here")
+			f.addUser("carol", "carol's password here")
 			ada := f.signIn("ada", "correct horse battery")
 			bob := f.signIn("bob", "bob's password here")
+			carol := f.signIn("carol", "carol's password here")
 			ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("card"))
 			bob.expect(204, "PUT", "/keys", []byte(`{"publicKey":"bob-public"}`))
+			carol.expect(204, "PUT", "/keys", []byte(`{"publicKey":"carol-public"}`))
 			ada.expect(204, "PUT", "/docs/"+deck+"/members/bob", []byte(`{"role":"read","keys":[]}`))
 
 			ada.expect(400, "DELETE", "/account", []byte(`not json`))
 			ada.expect(403, "DELETE", "/account", []byte(`{"password":"a wrong password"}`))
-			// while a deck is shared with others the deletion is refused and names the deck
-			body := ada.expect(409, "DELETE", "/account", []byte(`{"password":"correct horse battery"}`))
-			if !strings.Contains(string(body), `"shared"`) || !strings.Contains(string(body), deck) {
-				t.Fatalf("the refused deletion's answer: %s", body)
-			}
-			ada.expect(200, "GET", "/me", nil)
-
-			ada.expect(204, "DELETE", "/docs/"+deck+"/members/bob", nil)
+			ada.expect(202, "PUT", "/docs/"+deck+"/members/carol?invite=1", []byte(`{"role":"read","keys":[]}`))
+			bobEvents, carolEvents := eventsOf(t, f, bob.access), eventsOf(t, f, carol.access)
 			ada.expect(204, "DELETE", "/account", []byte(`{"password":"correct horse battery"}`))
+			if got := bobEvents(); got != "event: doc\ndata: "+deck+"\n\n" {
+				t.Fatalf("the member is not told the deck is gone: %q", got)
+			}
+			if got := carolEvents(); got != "event: invitations\ndata: \n\n" {
+				t.Fatalf("the invitee is not told the invitation is gone: %q", got)
+			}
+			bob.expect(404, "GET", "/docs/"+deck+"/updates?after=0", nil)
+			if got := string(carol.expect(200, "GET", "/invitations", nil)); strings.TrimSpace(got) != "[]" {
+				t.Fatalf("carol's invitations after the owner's account is deleted: %s", got)
+			}
 			ada.expect(401, "GET", "/me", nil)
 			if _, err := f.store.UserByName(context.Background(), "ada"); !errors.Is(err, store.ErrNotFound) {
 				t.Fatalf("the deleted account: %v", err)
 			}
 			bob.expect(200, "GET", "/me", nil)
 		})
+	}
+}
+
+// eventsOf opens the event stream of the token and returns a function that reads its next event.
+func eventsOf(t *testing.T, f *fixture, access string) func() string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	t.Cleanup(cancel)
+	req, _ := http.NewRequestWithContext(ctx, "GET", f.server.URL+"/api/v1/events", nil)
+	req.Header.Set("Authorization", "Bearer "+access)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { res.Body.Close() })
+	buffer := make([]byte, 256)
+	_, _ = res.Body.Read(buffer)
+	return func() string {
+		n, _ := res.Body.Read(buffer)
+		return string(buffer[:n])
 	}
 }

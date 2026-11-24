@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/BrainSpace-app/BrainSpace-Server/internal/store"
@@ -26,9 +25,11 @@ var _ = must(pages.Parse(`
 {{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{end}}
 {{if .HasPassword}}
 <p>This deletes the account, every deck it owns with all their updates and images, and ends every sign-in of it, in
-the apps and here. It is refused while a deck of yours is shared with others, because deleting it would delete the
-deck for them too. The account is deleted as soon as the password is right; wrong passwords are counted as at
+the apps and here. The account is deleted as soon as the password is right; wrong passwords are counted as at
 sign-in, with a wait after too many.</p>
+{{if .Shared}}<div class="notice error" role="alert"><p>These decks of yours are shared with others and are deleted for
+them too:</p><ul>{{range .Shared}}<li>{{.}}</li>{{end}}</ul><p>To keep one for them, hand it over to a member with
+write first.</p></div>{{end}}
 <form method="post" action="/account/delete" class="form-grid">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <label>Password of {{.Name}}<input name="password" type="password" autocomplete="current-password" required autofocus></label>
@@ -205,19 +206,24 @@ func (s *Server) accountExportPage(w http.ResponseWriter, r *http.Request) {
 	s.accountExport(w, r, user)
 }
 
-// accountDeletePage shows the form that deletes the account.
+// accountDeletePage shows the form that deletes the account, with the shared decks it deletes for others too.
 func (s *Server) accountDeletePage(w http.ResponseWriter, r *http.Request) {
 	user, cookie, ok := s.accountUser(r)
 	if !ok {
 		http.Redirect(w, r, "/account", http.StatusSeeOther)
 		return
 	}
-	s.deletePage(w, http.StatusOK, user, cookie, "")
+	s.deletePage(w, r, http.StatusOK, user, cookie, "")
 }
 
-func (s *Server) deletePage(w http.ResponseWriter, status int, user *store.User, cookie, problem string) {
+func (s *Server) deletePage(w http.ResponseWriter, r *http.Request, status int, user *store.User, cookie, problem string) {
+	shared, err := s.store.SharedDocs(r.Context(), user.ID)
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
 	s.page(w, status, "accountDelete", pageData{Title: "Delete your account", Name: user.Name, Error: problem,
-		CSRF: csrfToken(cookie), HasPassword: user.PasswordHash != ""})
+		CSRF: csrfToken(cookie), HasPassword: user.PasswordHash != "", Shared: shared})
 }
 
 // accountDelete deletes the account once its password is right, and ends the browser session with it: the account's
@@ -227,7 +233,7 @@ func (s *Server) accountDelete(w http.ResponseWriter, r *http.Request) {
 	if user == nil {
 		return
 	}
-	again := func(status int, problem string) { s.deletePage(w, status, user, cookie, problem) }
+	again := func(status int, problem string) { s.deletePage(w, r, status, user, cookie, problem) }
 	wait, problem := s.checkDeletePassword(r, user, r.PostFormValue("password"))
 	switch {
 	case wait > 0:
@@ -235,18 +241,13 @@ func (s *Server) accountDelete(w http.ResponseWriter, r *http.Request) {
 	case problem != "":
 		again(http.StatusForbidden, problem)
 	default:
-		shared, err := s.deleteTheAccount(r.Context(), user.ID)
-		switch {
-		case errors.Is(err, store.ErrShared):
-			again(http.StatusConflict, "These decks are shared with others, so the account is not deleted: "+
-				strings.Join(shared, ", ")+". End the sharing of each deck first.")
-		case err != nil:
+		if err := s.deleteTheAccount(r.Context(), user); err != nil {
 			s.failStore(w, err)
-		default:
-			s.log.Info("account deleted on the account page", "user", user.Name, "address", s.clientIP(r))
-			http.SetCookie(w, &http.Cookie{Name: accountCookie, Path: "/", MaxAge: -1})
-			http.Redirect(w, r, "/account/signed-out", http.StatusSeeOther)
+			return
 		}
+		s.log.Info("account deleted on the account page", "user", user.Name, "address", s.clientIP(r))
+		http.SetCookie(w, &http.Cookie{Name: accountCookie, Path: "/", MaxAge: -1})
+		http.Redirect(w, r, "/account/signed-out", http.StatusSeeOther)
 	}
 }
 
@@ -266,16 +267,12 @@ func (s *Server) apiDeleteAccount(w http.ResponseWriter, r *http.Request, user *
 	case problem != "":
 		fail(w, http.StatusForbidden, problem)
 	default:
-		shared, err := s.deleteTheAccount(r.Context(), user.ID)
-		switch {
-		case errors.Is(err, store.ErrShared):
-			writeJSON(w, http.StatusConflict, map[string]any{"error": "the account owns decks shared with others", "shared": shared})
-		case err != nil:
+		if err := s.deleteTheAccount(r.Context(), user); err != nil {
 			s.failStore(w, err)
-		default:
-			s.log.Info("account deleted through the API", "user", user.Name, "address", s.clientIP(r))
-			w.WriteHeader(http.StatusNoContent)
+			return
 		}
+		s.log.Info("account deleted through the API", "user", user.Name, "address", s.clientIP(r))
+		w.WriteHeader(http.StatusNoContent)
 	}
 }
 
@@ -299,16 +296,25 @@ func (s *Server) checkDeletePassword(r *http.Request, user *store.User, password
 	return 0, ""
 }
 
-// deleteTheAccount deletes the account with its documents and their images; the account's sign-ins end with its row
-// (ON DELETE CASCADE). It returns the ids of the decks shared with others when that refuses the deletion.
-func (s *Server) deleteTheAccount(ctx context.Context, userID int64) ([]string, error) {
-	err := DeleteAccount(ctx, s.store, s.cfg.DataDir, userID)
-	if errors.Is(err, store.ErrShared) {
-		shared, listErr := s.store.SharedDocs(ctx, userID)
-		if listErr != nil {
-			return nil, listErr
-		}
-		return shared, err
+// deleteTheAccount deletes the account with its documents and their images, also for the members of its shared
+// decks, and tells their apps; the account's sign-ins end with its row (ON DELETE CASCADE). Images left on disk do
+// not fail it: the account is gone by then.
+func (s *Server) deleteTheAccount(ctx context.Context, user *store.User) error {
+	docs, err := s.store.DeleteUser(ctx, user.ID)
+	if err != nil {
+		return err
 	}
-	return nil, err
+	for _, d := range docs {
+		if len(d.Members) > 0 {
+			s.log.Info("shared deck deleted with its owner's account", "doc", d.ID, "owner", user.Name, "members", len(d.Members))
+		}
+		s.hub.tell(d.Members, d.ID)
+		for _, id := range d.Invited {
+			s.hub.invited(id)
+		}
+	}
+	if err := removeImages(s.cfg.DataDir, docs); err != nil {
+		s.log.Error("deleting an account's images", "user", user.Name, "err", err)
+	}
+	return nil
 }
