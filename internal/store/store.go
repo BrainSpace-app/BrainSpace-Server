@@ -8,6 +8,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -335,6 +336,17 @@ UPDATE users SET key_version = 1 WHERE public_key <> '';
 ALTER TABLE doc_updates ADD COLUMN snapshot INTEGER NOT NULL DEFAULT 0;
 -- before updates could be deleted one by one, a first update after a gap could only be a snapshot
 UPDATE doc_updates SET snapshot = 1 WHERE seq > 1 AND seq = (SELECT MIN(u.seq) FROM doc_updates u WHERE u.doc_pk = doc_updates.doc_pk);
+`, `
+--- the audit log: sign-ins, changes to accounts and sharing, kept for AUDIT_DAYS. details is a JSON list of
+--- key and value pairs, in the order they were logged.
+CREATE TABLE audit (
+  id      {{id}},
+  at      BIGINT NOT NULL,
+  level   TEXT NOT NULL,
+  event   TEXT NOT NULL,
+  details TEXT NOT NULL
+);
+CREATE INDEX audit_at ON audit (at);
 `}
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -2106,4 +2118,67 @@ func (s *Store) MemberIDs(ctx context.Context, doc *Doc) ([]int64, error) {
 		ids[i] = m.UserID
 	}
 	return ids, nil
+}
+
+// --- audit ---
+
+// AuditEntry is one event of the audit log.
+type AuditEntry struct {
+	ID      int64
+	At      time.Time
+	Level   string
+	Event   string
+	Details []AuditDetail
+}
+
+// AuditDetail is one key and value logged with an event.
+type AuditDetail struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+// AddAudit stores an event of the audit log.
+func (s *Store) AddAudit(ctx context.Context, e AuditEntry) error {
+	details, err := json.Marshal(e.Details)
+	if err != nil {
+		return err
+	}
+	_, err = s.exec(ctx, s.db, `INSERT INTO audit (at, level, event, details) VALUES (?, ?, ?, ?)`, e.At.UnixMilli(), e.Level, e.Event, string(details))
+	return err
+}
+
+// Audit lists up to limit events of the audit log from since on, newest first; with before > 0 only those older than
+// the event of that id.
+func (s *Store) Audit(ctx context.Context, since time.Time, before int64, limit int) ([]AuditEntry, error) {
+	query := `SELECT id, at, level, event, details FROM audit WHERE at >= ?`
+	args := []any{since.UnixMilli()}
+	if before > 0 {
+		query += ` AND id < ?`
+		args = append(args, before)
+	}
+	rows, err := s.db.QueryContext(ctx, s.q(query+` ORDER BY id DESC LIMIT ?`), append(args, limit)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var entries []AuditEntry
+	for rows.Next() {
+		var e AuditEntry
+		var at int64
+		var details string
+		if err := rows.Scan(&e.ID, &at, &e.Level, &e.Event, &details); err != nil {
+			return nil, err
+		}
+		e.At = time.UnixMilli(at)
+		if err := json.Unmarshal([]byte(details), &e.Details); err != nil {
+			return nil, err
+		}
+		entries = append(entries, e)
+	}
+	return entries, rows.Err()
+}
+
+// PruneAudit deletes the events of the audit log from before a time.
+func (s *Store) PruneAudit(ctx context.Context, before time.Time) (int64, error) {
+	return s.exec(ctx, s.db, `DELETE FROM audit WHERE at < ?`, before.UnixMilli())
 }
