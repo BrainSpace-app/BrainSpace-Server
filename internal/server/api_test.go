@@ -3,11 +3,15 @@ package server
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -17,6 +21,7 @@ import (
 	"time"
 
 	"github.com/BrainSpace-app/BrainSpace-Server/internal/config"
+	"github.com/BrainSpace-app/BrainSpace-Server/internal/store"
 )
 
 func TestWhatMembersMayUpload(t *testing.T) {
@@ -426,5 +431,157 @@ func TestARefusedLargeUploadIsReadToTheEnd(t *testing.T) {
 	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
 	if err != nil || res.StatusCode != 409 {
 		t.Fatalf("answer: %v %v", res, err)
+	}
+}
+
+func TestASnapshotCountsAgainstTheQuota(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			f.addUser("ada", "password of ada")
+			ada := f.signIn("ada", "password of ada")
+			ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("one"))
+			ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("two"))
+			for range 3 {
+				ada.expect(200, "POST", "/docs/user/updates", bytes.Repeat([]byte("x"), 1<<20))
+			}
+			ada.expect(200, "POST", "/docs/user/updates", bytes.Repeat([]byte("x"), 1<<20-16))
+			usage := func() int {
+				var me struct{ UsedBytes int }
+				_ = json.Unmarshal(ada.expect(200, "GET", "/me", nil), &me)
+				return me.UsedBytes
+			}
+			before := usage()
+
+			// 10 bytes are left: a snapshot may grow by them, not by more
+			ada.expect(507, "PUT", "/docs/"+deck+"/snapshot?upto=2", bytes.Repeat([]byte("s"), 1<<20))
+			ada.expect(507, "PUT", "/docs/"+deck+"/snapshot?upto=2", []byte("one+two+three+four"))
+			doc, err := f.store.Doc(context.Background(), f.userID("ada"), deck)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.store.Snapshot(context.Background(), doc, 2, bytes.Repeat([]byte("s"), 1<<20), f.cfg.QuotaBytes); !errors.Is(err, store.ErrQuota) {
+				t.Fatalf("a snapshot over the quota in the store: %v", err)
+			}
+			if got := ada.updates(deck, 0); len(got) != 2 || usage() != before {
+				t.Fatalf("after the refused snapshots: %v, usage %d of %d", got, usage(), before)
+			}
+			ada.expect(204, "PUT", "/docs/"+deck+"/snapshot?upto=2", []byte("one+two+four"))
+
+			// over the quota, a snapshot that holds less still gives room back
+			small := int64(1 << 20)
+			if err := f.store.SetQuota(context.Background(), f.userID("ada"), &small); err != nil {
+				t.Fatal(err)
+			}
+			ada.expect(204, "PUT", "/docs/"+deck+"/snapshot?upto=2", []byte("1+2"))
+			if got := ada.updates(deck, 0); len(got) != 1 || got[2] != "1+2" || usage() != before-3 {
+				t.Fatalf("after the smaller snapshot: %v, usage %d", got, usage())
+			}
+		})
+	}
+}
+
+// Uploads without a length are not refused early, so they reach the store while the quota changes under them.
+func TestAFailedUploadKeepsTheImageAParallelOneStored(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			f.addUser("ada", "password of ada")
+			ada := f.signIn("ada", "password of ada")
+			ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("one"))
+			adaID := f.userID("ada")
+			full, unlimited := int64(1), int64(0)
+			upload := func(path string) {
+				req, _ := http.NewRequest("PUT", f.server.URL+"/api/v1"+path, io.NopCloser(strings.NewReader("image bytes")))
+				req.Header.Set("Authorization", "Bearer "+ada.access)
+				if res, err := http.DefaultClient.Do(req); err == nil {
+					res.Body.Close()
+				}
+			}
+			for round := range 40 {
+				image := fmt.Sprintf("/docs/%s/media/%064x", deck, round)
+				done := make(chan struct{})
+				var toggling sync.WaitGroup
+				toggling.Go(func() {
+					for i := 0; ; i++ {
+						select {
+						case <-done:
+							return
+						default:
+						}
+						quota := map[bool]*int64{true: &full, false: &unlimited}[i%2 == 0]
+						_ = f.store.SetQuota(context.Background(), adaID, quota)
+					}
+				})
+				var uploads sync.WaitGroup
+				for range 6 {
+					uploads.Go(func() { upload(image) })
+				}
+				uploads.Wait()
+				close(done)
+				toggling.Wait()
+				query, _ := json.Marshal([]string{fmt.Sprintf("%064x", round)})
+				listed := strings.TrimSpace(string(ada.expect(200, "POST", "/docs/"+deck+"/media/query", query))) != "[]"
+				if status, _, _ := ada.call("GET", image, nil); listed && status != 200 {
+					t.Fatalf("round %d: the image is listed, but reading it gives %d", round, status)
+				}
+			}
+		})
+	}
+}
+
+func TestASecondUploadKeepsTheStoredImage(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			f.addUser("ada", "password of ada")
+			ada := f.signIn("ada", "password of ada")
+			id := fmt.Sprintf("%064x", 1)
+			ada.expect(204, "PUT", "/docs/"+deck+"/media/"+id, []byte("first bytes"))
+			doc, err := f.store.Doc(t.Context(), f.userID("ada"), deck)
+			if err != nil {
+				t.Fatal(err)
+			}
+			later := filepath.Join(t.TempDir(), "later")
+			if err := os.WriteFile(later, []byte("other bytes, longer"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// as an upload that passed the first check before the first one was noted
+			if added, err := f.srv.place(t.Context(), doc, id, later, 19); err != nil || added {
+				t.Fatalf("placing it again: %v %v", added, err)
+			}
+			if got := ada.expect(200, "GET", "/docs/"+deck+"/media/"+id, nil); string(got) != "first bytes" {
+				t.Fatalf("the image: %q", got)
+			}
+		})
+	}
+}
+
+func TestAFailedUploadKeepsTheImageFolder(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			f.addUser("ada", "password of ada")
+			ada := f.signIn("ada", "password of ada")
+			ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("one"))
+			full := int64(1)
+			if err := f.store.SetQuota(t.Context(), f.userID("ada"), &full); err != nil {
+				t.Fatal(err)
+			}
+			req, _ := http.NewRequest("PUT", f.server.URL+"/api/v1/docs/"+deck+"/media/"+fmt.Sprintf("%064x", 1), io.NopCloser(strings.NewReader("image bytes")))
+			req.Header.Set("Authorization", "Bearer "+ada.access)
+			res, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if res.StatusCode != http.StatusInsufficientStorage {
+				t.Fatalf("an upload over the quota: %d", res.StatusCode)
+			}
+			doc, _ := f.store.Doc(t.Context(), f.userID("ada"), deck)
+			if _, err := os.Stat(mediaDir(f.srv.cfg.DataDir, doc.PK)); err != nil {
+				t.Fatalf("the folder another upload may write into: %v", err)
+			}
+		})
 	}
 }

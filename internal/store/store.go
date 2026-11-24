@@ -661,13 +661,20 @@ func (s *Store) CancelEmailChange(ctx context.Context, userID int64) error {
 	return err
 }
 
-// ChangePassword sets the account's password and ends all its sign-ins but keep, and the links sent by mail.
+// ChangePassword sets the account's password and ends all its sign-ins but keep, codes not yet exchanged, and the
+// links sent by mail.
 func (s *Store) ChangePassword(ctx context.Context, userID int64, hash, keep string) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
+		if err := s.lockUser(ctx, tx, userID); err != nil {
+			return err
+		}
 		if _, err := s.exec(ctx, tx, `UPDATE users SET password_hash = ? WHERE id = ?`, hash, userID); err != nil {
 			return err
 		}
 		if _, err := s.exec(ctx, tx, `DELETE FROM mail_tokens WHERE user_id = ?`, userID); err != nil {
+			return err
+		}
+		if _, err := s.exec(ctx, tx, `DELETE FROM auth_requests WHERE user_id = ?`, userID); err != nil {
 			return err
 		}
 		_, err := s.exec(ctx, tx, `DELETE FROM tokens WHERE user_id = ? AND session <> ?`, userID, keep)
@@ -765,10 +772,22 @@ func (s *Store) DeleteUser(ctx context.Context, id int64) ([]int64, error) {
 	return docs, err
 }
 
-// SetKeys stores the user's encrypted key material and the public key others share with.
-func (s *Store) SetKeys(ctx context.Context, id int64, keys, publicKey string) error {
-	_, err := s.exec(ctx, s.db, `UPDATE users SET keys = ?, key_version = key_version + CASE WHEN public_key = ? THEN 0 ELSE 1 END, public_key = ? WHERE id = ?`, keys, publicKey, publicKey, id)
-	return err
+// ErrKeysChanged is returned when the user's keys are no longer the ones the caller replaces.
+var ErrKeysChanged = fmt.Errorf("%w: the keys were changed meanwhile", ErrConflict)
+
+// SetKeys stores the user's encrypted key material and the public key others share with, in place of the keys the
+// caller last saw ("" for none). ErrKeysChanged when the stored keys are others by now, ErrNotFound when the user is
+// gone.
+func (s *Store) SetKeys(ctx context.Context, id int64, seen, keys, publicKey string) error {
+	n, err := s.exec(ctx, s.db, `UPDATE users SET keys = ?, key_version = key_version + CASE WHEN public_key = ? THEN 0 ELSE 1 END, public_key = ? WHERE id = ? AND keys = ?`, keys, publicKey, publicKey, id, seen)
+	if err != nil || n > 0 {
+		return err
+	}
+	var exists int
+	if err := s.row(ctx, s.db, `SELECT 1 FROM users WHERE id = ?`, id).Scan(&exists); err != nil {
+		return notFound(err)
+	}
+	return ErrKeysChanged
 }
 
 // Identity is a provider's account that signs in to an account here.
@@ -1243,8 +1262,9 @@ func (s *Store) TokenUser(ctx context.Context, hash, kind string) (*User, string
 
 // Session is a sign-in of an account, as its owner sees it.
 type Session struct {
-	ID   string
-	Name string
+	ID          string
+	Name        string
+	AccountPage bool
 	// CreatedAt and LastUsedAt are zero for a sign-in from before they were noted.
 	CreatedAt, LastUsedAt, EndsAt time.Time
 }
@@ -1252,9 +1272,9 @@ type Session struct {
 // Sessions lists the account's sign-ins that still have a token, the most recently used first.
 func (s *Store) Sessions(ctx context.Context, userID int64) ([]Session, error) {
 	rows, err := s.db.QueryContext(ctx, s.q(`SELECT t.session, COALESCE(MAX(x.name), ''), COALESCE(MAX(x.created_at), 0), COALESCE(MAX(x.last_used_at), 0),
-		  MAX(CASE WHEN t.session_ends > 0 THEN t.session_ends ELSE t.expires_at END)
+		  MAX(CASE WHEN t.session_ends > 0 THEN t.session_ends ELSE t.expires_at END), MAX(CASE WHEN t.kind = 'browser' THEN 1 ELSE 0 END)
 		FROM tokens t LEFT JOIN sessions x ON x.id = t.session
-		WHERE t.user_id = ? AND t.expires_at >= ? AND (t.kind = 'refresh' OR t.used_at = 0)
+		WHERE t.user_id = ? AND t.expires_at >= ? AND (t.kind IN ('refresh', 'browser') OR (t.kind = 'access' AND t.used_at = 0))
 		GROUP BY t.session ORDER BY 4 DESC, 1`), userID, now())
 	if err != nil {
 		return nil, err
@@ -1269,10 +1289,11 @@ func (s *Store) Sessions(ctx context.Context, userID int64) ([]Session, error) {
 	}
 	for rows.Next() {
 		var x Session
-		var created, used, ends int64
-		if err := rows.Scan(&x.ID, &x.Name, &created, &used, &ends); err != nil {
+		var created, used, ends, accountPage int64
+		if err := rows.Scan(&x.ID, &x.Name, &created, &used, &ends, &accountPage); err != nil {
 			return nil, err
 		}
+		x.AccountPage = accountPage == 1
 		x.CreatedAt, x.LastUsedAt, x.EndsAt = millis(created), millis(used), millis(ends)
 		out = append(out, x)
 	}
@@ -1300,12 +1321,6 @@ func (s *Store) DeleteSessionOf(ctx context.Context, userID int64, session strin
 // TouchSession notes that the sign-in was used now.
 func (s *Store) TouchSession(ctx context.Context, session string) error {
 	_, err := s.exec(ctx, s.db, `UPDATE sessions SET last_used_at = ? WHERE id = ?`, now(), session)
-	return err
-}
-
-// DeleteOtherSessions signs the account out everywhere but in the sign-in keep.
-func (s *Store) DeleteOtherSessions(ctx context.Context, userID int64, keep string) error {
-	_, err := s.exec(ctx, s.db, `DELETE FROM tokens WHERE user_id = ? AND session <> ?`, userID, keep)
 	return err
 }
 
@@ -1426,6 +1441,12 @@ func scanDoc(row interface{ Scan(...any) error }) (*Doc, error) {
 }
 
 // Doc finds the user's document of that id: their own, or one shared with them.
+func (s *Store) DocExists(ctx context.Context, pk int64) (bool, error) {
+	var n int
+	err := s.row(ctx, s.db, `SELECT COUNT(*) FROM docs WHERE pk = ?`, pk).Scan(&n)
+	return n > 0, err
+}
+
 func (s *Store) Doc(ctx context.Context, userID int64, id string) (*Doc, error) {
 	return scanDoc(s.row(ctx, s.db, `SELECT `+docColumns+` FROM doc_members m JOIN docs d ON d.pk = m.doc_pk WHERE m.user_id = ? AND m.doc_id = ?`, userID, id))
 }
@@ -1605,15 +1626,30 @@ func (s *Store) deleteUpdates(ctx context.Context, tx *sql.Tx, doc *Doc, upto in
 	return freed, n, rows.Err()
 }
 
-// Snapshot replaces the updates up to a number by one that holds them all.
-func (s *Store) Snapshot(ctx context.Context, doc *Doc, upto int64, data []byte) error {
+func (s *Store) UpdatesSize(ctx context.Context, doc *Doc, upto int64) (int64, error) {
+	var n int64
+	err := s.row(ctx, s.db, `SELECT COALESCE(SUM(LENGTH(data)), 0) FROM doc_updates WHERE doc_pk = ? AND seq <= ?`, doc.PK, upto).Scan(&n)
+	return n, err
+}
+
+// Snapshot replaces the updates up to a number by one that holds them all; ErrQuota when it holds more than they
+// did and the difference does not fit into the owner's quota. One that holds less is always taken: it gives room back.
+func (s *Store) Snapshot(ctx context.Context, doc *Doc, upto int64, data []byte, defaultQuota int64) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
+		if err := s.lockOwner(ctx, tx, doc); err != nil {
+			return err
+		}
 		freed, n, err := s.deleteUpdates(ctx, tx, doc, upto)
 		if err != nil {
 			return err
 		}
 		if n == 0 {
 			return ErrNotFound
+		}
+		if growth := int64(len(data)) - freed; growth > 0 {
+			if err := s.fits(ctx, tx, doc, growth, defaultQuota); err != nil {
+				return err
+			}
 		}
 		if _, err := s.exec(ctx, tx, `INSERT INTO doc_updates (doc_pk, seq, data, created_at, snapshot) VALUES (?, ?, ?, ?, 1)`, doc.PK, upto, data, now()); err != nil {
 			return err
