@@ -26,6 +26,16 @@
   at `/account/delete` and names the shared decks it deletes for others. Image folders of deleted decks that cannot
   be removed from the disk are noted in the new table `media_cleanup` and logged as errors; the server tries again at
   start and every hour.
+- With `WEB_APP_DIR` (a directory of a built web app's static files, with an `index.html`) the server serves a web
+  app at `<PUBLIC_URL>/app/`, and `WEB_APP=false` switches it off again (feature `web`). The app's answers carry
+  their own strict Content-Security-Policy (no inline script unless hashed, `connect-src 'self'`, forms only to the
+  registered redirect), and the shell, service worker and manifest are sent `no-cache`. The web app signs in as the
+  built-in client `web`, whose only redirect address is `<PUBLIC_URL>/app/callback` (`web` is no longer a free id
+  for a registered client): `POST /app/callback` completes the sign-in and sets the refresh token as an `HttpOnly`,
+  `Secure`, `SameSite=Strict` cookie scoped to `/token`, so script in the page cannot read it; renewing at `/token`
+  with `client_id=web` takes the refresh token only from that cookie and answers with the next one in the cookie,
+  never in the body. The event stream opens with an `events-ticket` ticket, as a browser stream cannot send the
+  Authorization header.
 - Stored password hashes whose parameters cost much more than the server's own (more than four times the memory
   times passes), or that are not written exactly in the usual format, are refused.
 - Request bodies have 10 minutes to arrive (more with a `MAX_UPLOAD_MB` above 64) and get `408` after that, and idle

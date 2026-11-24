@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -78,8 +79,9 @@ type Auth struct {
 	} `yaml:"oidc"`
 }
 
-// Client is an app other than BrainSpace's own that signs in to the server, such as a web app: it may send
-// people back only to its registered redirect addresses.
+// Client is an app other than BrainSpace's own that signs in to the server, such as a web app hosted
+// elsewhere: it may send people back only to its registered redirect addresses. The server's own web app at
+// /app/ signs in as the built-in client BuiltInWebClient and needs no entry.
 type Client struct {
 	ID           string   `yaml:"id"`
 	RedirectURIs []string `yaml:"redirect_uris"`
@@ -88,6 +90,10 @@ type Client struct {
 // BuiltInClient is the client id of the BrainSpace apps, which sign in through a port on the same computer or
 // the brainspace: scheme and need no registration.
 const BuiltInClient = "brainspace"
+
+// BuiltInWebClient is the client id of the web app the server itself serves at /app/, whose only redirect
+// address is <PUBLIC_URL>/app/callback. It needs no registration either.
+const BuiltInWebClient = "web"
 
 type file struct {
 	Auth    Auth     `yaml:"auth"`
@@ -130,10 +136,17 @@ type Config struct {
 	TrustedProxies []netip.Prefix
 	// CORSOrigins are the web origins, like https://app.example.org, whose pages may call the API.
 	CORSOrigins []string
-	Auth        Auth
-	Mail        Mail
-	Clients     []Client
+	// WebAppDir is the directory with the built web app's static files, served at /app/; empty for none.
+	WebAppDir string
+	// WebAppDisabled is true when WEB_APP=false switches the web app off even with WEB_APP_DIR set.
+	WebAppDisabled bool
+	Auth           Auth
+	Mail           Mail
+	Clients        []Client
 }
+
+// ServesWebApp tells whether the server serves the web app at /app/: WEB_APP_DIR set, and WEB_APP not false.
+func (c *Config) ServesWebApp() bool { return c.WebAppDir != "" && !c.WebAppDisabled }
 
 // Mail is how the server sends mail: links to confirm an address and to set a new password. Without a host it
 // sends none; accounts then cannot reset their password themselves.
@@ -261,6 +274,14 @@ func Load() (*Config, error) {
 	if c.CORSOrigins, err = origins(env("CORS_ORIGINS", "")); err != nil {
 		return nil, err
 	}
+	if c.WebAppDir = env("WEB_APP_DIR", ""); c.WebAppDir != "" {
+		c.WebAppDir = strings.TrimRight(c.WebAppDir, "/")
+	}
+	enabled, err := strconv.ParseBool(env("WEB_APP", "true"))
+	if err != nil {
+		return nil, fmt.Errorf("WEB_APP must be true or false, not %q", os.Getenv("WEB_APP"))
+	}
+	c.WebAppDisabled = !enabled
 	c.Auth.Local.Enabled = true
 	c.Mail = Mail{Host: env("SMTP_HOST", ""), Port: env("SMTP_PORT", ""), User: env("SMTP_USER", ""), Password: os.Getenv("SMTP_PASSWORD"),
 		From: env("SMTP_FROM", ""), TLS: strings.ToLower(env("SMTP_TLS", "starttls"))}
@@ -373,6 +394,18 @@ func (c *Config) validate() error {
 	if err := c.validateClients(); err != nil {
 		return err
 	}
+	if c.ServesWebApp() {
+		info, err := os.Stat(c.WebAppDir)
+		switch {
+		case err != nil:
+			return fmt.Errorf("WEB_APP_DIR: %w", err)
+		case !info.IsDir():
+			return fmt.Errorf("WEB_APP_DIR %q is no directory", c.WebAppDir)
+		}
+		if _, err := os.Stat(filepath.Join(c.WebAppDir, "index.html")); err != nil {
+			return fmt.Errorf("WEB_APP_DIR %q holds no index.html to serve at /app/: %w", c.WebAppDir, err)
+		}
+	}
 	if !c.Auth.Local.Enabled && len(c.Auth.OIDC.Providers) == 0 {
 		return errors.New("nobody could sign in: enable auth.local or auth.oidc with at least one provider")
 	}
@@ -388,11 +421,13 @@ func (p OIDCProvider) CreatesUsers() bool { return p.CreateUsers != nil && *p.Cr
 var clientIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
 func (c *Config) validateClients() error {
-	seen := map[string]bool{BuiltInClient: true}
+	seen := map[string]bool{BuiltInClient: true, BuiltInWebClient: true}
 	for i, client := range c.Clients {
 		switch {
 		case client.ID == BuiltInClient:
 			return fmt.Errorf("clients[%d]: the id %q is the BrainSpace apps' own", i, client.ID)
+		case client.ID == BuiltInWebClient:
+			return fmt.Errorf("clients[%d]: the id %q is the web app's own, served at /app/", i, client.ID)
 		case seen[client.ID]:
 			return fmt.Errorf("clients[%d]: the id %q is used twice", i, client.ID)
 		case !clientIDPattern.MatchString(client.ID):

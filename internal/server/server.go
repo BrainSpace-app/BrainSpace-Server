@@ -34,6 +34,17 @@ const APIVersion = 1
 // server lists it; openapi.yaml says what each one means.
 var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients", "events-ticket", "presence", "account", "sessions", "collab", "write-limits", "login-hint", "oidc-available", "identities", "roles", "transfer-ownership", "backchannel-logout", "account-data"}
 
+// WebAppFeature is the ability the web app at /app/ needs, listed in /api/v1/info only while the server serves it.
+const WebAppFeature = "web"
+
+// features is what /api/v1/info lists: Features, plus WebAppFeature while the web app is served.
+func (s *Server) features() []string {
+	if !s.cfg.ServesWebApp() {
+		return Features
+	}
+	return append(slices.Clone(Features), WebAppFeature)
+}
+
 // Server serves the sign-in pages and the API.
 type Server struct {
 	cfg   *config.Config
@@ -124,10 +135,13 @@ func bodyTimeoutFor(maxUploadBytes int64) time.Duration {
 // one that is set up wrong is an error.
 func New(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Logger) (*Server, error) {
 	s := &Server{cfg: cfg, store: st, log: log, auditLines: slog.New(slog.NewJSONHandler(os.Stdout, nil)), hub: newHub(), bodyTimeout: bodyTimeoutFor(cfg.MaxUploadBytes),
-		formAction: formAction(cfg.Clients), corsOrigins: append(clientOrigins(cfg.Clients), cfg.CORSOrigins...),
+		formAction: formAction(cfg.Clients), corsOrigins: webAppOrigins(cfg, append(clientOrigins(cfg.Clients), cfg.CORSOrigins...)),
 		pingEvery: 25 * time.Second, presence: newLimiter(int64(presencePerMinute), time.Minute),
 		presenceSenders: newLimiter(int64(presencePerSenderMinute), time.Minute)}
-	if n, err := st.DeleteTokensOfOtherClients(ctx, clientIDs(cfg.Clients)); err != nil {
+	if cfg.ServesWebApp() {
+		log.Info("serving the web app", "dir", cfg.WebAppDir, "at", "/app/")
+	}
+	if n, err := st.DeleteTokensOfOtherClients(ctx, clientIDs(cfg)); err != nil {
 		return nil, err
 	} else if n > 0 {
 		log.Info("signed out the clients no longer in the configuration", "tokens", n)
@@ -207,16 +221,34 @@ func webOrigin(u *url.URL) string {
 	return scheme + "://" + host
 }
 
-func clientIDs(clients []config.Client) []string {
+func clientIDs(cfg *config.Config) []string {
 	ids := []string{config.BuiltInClient}
-	for _, c := range clients {
+	if cfg.ServesWebApp() {
+		ids = append(ids, config.BuiltInWebClient)
+	}
+	for _, c := range cfg.Clients {
 		ids = append(ids, c.ID)
 	}
 	return ids
 }
 
+// webAppOrigins adds the server's own origin to the origins that may call /token and the API from a browser, so
+// the web app's pages can, while it is served.
+func webAppOrigins(cfg *config.Config, origins []string) []string {
+	if !cfg.ServesWebApp() {
+		return origins
+	}
+	if u, err := url.Parse(cfg.PublicURL); err == nil {
+		if origin := webOrigin(u); origin != "" && !slices.Contains(origins, origin) {
+			origins = append(origins, origin)
+		}
+	}
+	return origins
+}
+
 // cors lets a web page of a registered client or of CORS_ORIGINS call /token and the API from another origin.
-// Tokens travel in the Authorization header, never in cookies, so no credentials are allowed.
+// Credentials are never allowed: tokens travel in the Authorization header, and the web app's refresh cookie is
+// SameSite=Strict and scoped to /token, so another origin neither gets it nor may use it here.
 func (s *Server) cors(w http.ResponseWriter, r *http.Request) bool {
 	origin := r.Header.Get("Origin")
 	if origin == "" || (r.URL.Path != "/token" && !strings.HasPrefix(r.URL.Path, "/api/")) {
@@ -292,6 +324,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /link", s.limited(s.link))
 	mux.HandleFunc("POST /link/prove", s.limited(s.proveWithPassword))
 	mux.HandleFunc("POST /link/password", s.limited(s.setFirstPassword))
+
+	// the web app, when WEB_APP_DIR points at its built files
+	if s.cfg.ServesWebApp() {
+		mux.HandleFunc("GET /app/", s.webApp)
+		mux.HandleFunc("POST /app/callback", s.limited(s.webCallback))
+	}
 
 	mux.HandleFunc("GET /api/v1/info", s.info)
 	api := func(pattern string, h func(http.ResponseWriter, *http.Request, *store.User)) {

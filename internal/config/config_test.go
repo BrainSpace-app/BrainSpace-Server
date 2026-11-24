@@ -10,7 +10,7 @@ import (
 
 func load(t *testing.T, yaml string, env map[string]string) (*Config, error) {
 	t.Helper()
-	for _, name := range []string{"PORT", "PUBLIC_URL", "DATABASE_URL", "TLS_CERT", "TLS_KEY", "MAX_UPLOAD_MB", "QUOTA_MB", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM", "SMTP_TLS", "RATE_LIMIT", "TRUSTED_PROXY", "SESSION_MAX_DAYS", "MEMBER_WRITES_PER_MINUTE", "MEMBER_MB_PER_DAY"} {
+	for _, name := range []string{"PORT", "PUBLIC_URL", "DATABASE_URL", "TLS_CERT", "TLS_KEY", "MAX_UPLOAD_MB", "QUOTA_MB", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM", "SMTP_TLS", "RATE_LIMIT", "TRUSTED_PROXY", "SESSION_MAX_DAYS", "MEMBER_WRITES_PER_MINUTE", "MEMBER_MB_PER_DAY", "WEB_APP_DIR", "WEB_APP"} {
 		t.Setenv(name, "")
 	}
 	file := filepath.Join(t.TempDir(), "config.yaml")
@@ -174,12 +174,13 @@ func TestAuditRetention(t *testing.T) {
 }
 
 func TestClients(t *testing.T) {
-	c, err := load(t, "clients:\n  - { id: web, redirect_uris: [\"https://sync.example.org/app/callback\", \"http://localhost:5173/callback\"] }\n", nil)
+	c, err := load(t, "clients:\n  - { id: myapp, redirect_uris: [\"https://sync.example.org/app/callback\", \"http://localhost:5173/callback\"] }\n", nil)
 	if err != nil || len(c.Clients) != 1 || len(c.Clients[0].RedirectURIs) != 2 {
 		t.Fatalf("clients: %+v %v", c, err)
 	}
 	for _, bad := range []string{
 		`[{ id: brainspace, redirect_uris: ["https://a.example/cb"] }]`,
+		`[{ id: web, redirect_uris: ["https://a.example/cb"] }]`,
 		`[{ id: web, redirect_uris: ["https://a.example/cb"] }, { id: web, redirect_uris: ["https://b.example/cb"] }]`,
 		`[{ id: Web, redirect_uris: ["https://a.example/cb"] }]`,
 		`[{ id: web, redirect_uris: [] }]`,
@@ -228,5 +229,48 @@ func TestCORSOrigins(t *testing.T) {
 	}
 	if strings.Join(c.CORSOrigins, " ") != "https://app.example.org capacitor://localhost" {
 		t.Fatalf("origins: %v", c.CORSOrigins)
+	}
+}
+
+func TestWebApp(t *testing.T) {
+	// unset: no web app
+	c, err := load(t, "", nil)
+	if err != nil || c.ServesWebApp() || c.WebAppDir != "" || c.WebAppDisabled {
+		t.Fatalf("default: %+v %v", c, err)
+	}
+	// a directory with an index.html: served
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<html>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err = load(t, "", map[string]string{"WEB_APP_DIR": dir + "/"})
+	if err != nil || !c.ServesWebApp() || c.WebAppDir != dir {
+		t.Fatalf("WEB_APP_DIR: %+v %v", c, err)
+	}
+	// switched off
+	c, err = load(t, "", map[string]string{"WEB_APP_DIR": dir, "WEB_APP": "false"})
+	if err != nil || c.ServesWebApp() || !c.WebAppDisabled {
+		t.Fatalf("WEB_APP=false: %+v %v", c, err)
+	}
+	c, err = load(t, "", map[string]string{"WEB_APP": "0"})
+	if err != nil || c.ServesWebApp() {
+		t.Fatalf("WEB_APP=0 without a dir: %+v %v", c, err)
+	}
+	// refused
+	for name, c := range map[string]struct {
+		yaml string
+		env  map[string]string
+		want string
+	}{
+		"a WEB_APP that is no boolean":        {"", map[string]string{"WEB_APP": "maybe"}, "WEB_APP"},
+		"a WEB_APP_DIR that is no directory":  {"", map[string]string{"WEB_APP_DIR": filepath.Join(dir, "index.html")}, "no directory"},
+		"a WEB_APP_DIR that is missing":       {"", map[string]string{"WEB_APP_DIR": filepath.Join(dir, "nowhere")}, "WEB_APP_DIR"},
+		"a WEB_APP_DIR without an index.html": {"", map[string]string{"WEB_APP_DIR": t.TempDir()}, "index.html"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := load(t, c.yaml, c.env); err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("got %v, want an error with %q", err, c.want)
+			}
+		})
 	}
 }

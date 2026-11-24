@@ -191,21 +191,59 @@ Not tested with each provider; from their documentation. Register a confidential
 ### Other clients
 
 The BrainSpace apps sign in as the client `brainspace`, which may send the window back only to a port on the same
-computer or to the mobile app (`brainspace:`). Another app, such as a web app, needs an entry in `config.yaml`:
+computer or to the mobile app (`brainspace:`). Another app, such as a web app hosted somewhere else, needs an entry
+in `config.yaml`:
 
 ```yaml
 clients:
-  - id: web
-    redirect_uris: [https://sync.example.org/app/callback]
+  - id: myapp
+    redirect_uris: [https://app.example.org/callback]
 ```
 
-It may then sign in with `client_id: web` and be sent back to one of its `redirect_uris`, exactly. Codes and refresh
+It may then sign in with `client_id: myapp` and be sent back to one of its `redirect_uris`, exactly. (The id `web`
+is the web app the server itself can serve at `/app/` — see below — and is not free for an entry.) Codes and refresh
 tokens belong to the client they were issued to: another client cannot use them. Clients have no secret, so they
 sign in with PKCE like the apps. A redirect is `https://`, or `http://` to `localhost` or `127.0.0.1`; its host is a
 name or an IPv4 address. A web page on the origin of one of the `redirect_uris` may call `/token` and the API
 from the browser (CORS); the sign-in pages stay closed to other origins. Removing a client from `config.yaml` signs
 it out everywhere at the next start, so every instance on one database needs the same `clients`, also during an
 update.
+
+### The web app in a browser
+
+The server can serve a built web app itself, so a browser — a phone, a school computer, a friend's laptop — can
+sign in at the server's address and study the decks that sync with it. Point `WEB_APP_DIR` in `.env` at the built
+app's static files (a directory with an `index.html`, for example a copy of the app's `dist/`, bind-mounted into
+the container), and the server serves them at `<PUBLIC_URL>/app/`:
+
+```dotenv
+WEB_APP_DIR=/webapp
+# WEB_APP=false switches the web app off without removing WEB_APP_DIR
+```
+
+The server needs `PUBLIC_URL` to be the exact `https://` address people use (it already needs it for the provider
+callbacks): the web app signs in as the built-in client `web`, whose only redirect address is
+`<PUBLIC_URL>/app/callback`, and it needs no entry in `config.yaml`. `WEB_APP_DIR` set but no `index.html` in it,
+or a `WEB_APP` that is neither true nor false, keeps the server from starting.
+
+What the browser gets at `/app/`:
+
+- Its own strict Content-Security-Policy: no inline script (a build may add the hashes of its own inline
+  scripts), `connect-src 'self'`, `worker-src 'self'`, and forms may be sent only to the registered redirect
+  `<PUBLIC_URL>/app/callback`. The shell, the service worker and the manifest are sent `no-cache`, so an update
+  is picked up; other files may be cached for a few minutes.
+- After signing in at `/authorize` as the client `web`, the browser lands on `/app/callback?code=…`, the app's
+  page posts the code there, and the server sets the refresh token as an `HttpOnly`, `Secure`, `SameSite=Strict`
+  cookie named `bs_web_refresh`, scoped to the path `/token` — script in the page cannot read it. The answer's body
+  carries only the access token, which the app keeps in memory and renews at `/token` with the cookie. The event
+  stream opens with a one-time ticket from `POST /api/v1/events/ticket`, because a browser stream cannot send the
+  Authorization header.
+- `/api/v1/info` lists the feature `web` while the web app is served.
+
+A web page is the weakest place to type the sync password into: a compromised server could serve script that
+steals it. The decks themselves are safe — everything is encrypted in the browser before it is sent — but prefer
+signing in on your own devices, and on a shared computer use a read-only share, or "forget this browser" in the
+app afterwards, which deletes the browser's data and the cookie.
 
 ### Mail: confirming addresses and forgotten passwords
 

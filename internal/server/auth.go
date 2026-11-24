@@ -376,7 +376,7 @@ func (s *Server) home(w http.ResponseWriter, _ *http.Request) {
 
 // validRedirect tells whether the client may be sent back to the address: one of a registered client's addresses,
 // exactly; for BrainSpace's own apps, a port on the same computer (desktop apps listen there for the answer) or
-// the mobile app's own scheme, nothing on the network.
+// the mobile app's own scheme, nothing on the network; for the web app at /app/, its own callback address.
 func (s *Server) validRedirect(clientID, raw string) bool {
 	if clientID == config.BuiltInClient {
 		return appRedirect(raw)
@@ -386,13 +386,25 @@ func (s *Server) validRedirect(clientID, raw string) bool {
 			return slices.Contains(c.RedirectURIs, raw)
 		}
 	}
+	if clientID == config.BuiltInWebClient {
+		return s.cfg.ServesWebApp() && raw == s.webCallbackURL()
+	}
 	return false
 }
 
 // knownClient tells whether the client may sign in.
 func (s *Server) knownClient(clientID string) bool {
-	return clientID == config.BuiltInClient || slices.ContainsFunc(s.cfg.Clients, func(c config.Client) bool { return c.ID == clientID })
+	if clientID == config.BuiltInClient {
+		return true
+	}
+	if slices.ContainsFunc(s.cfg.Clients, func(c config.Client) bool { return c.ID == clientID }) {
+		return true
+	}
+	return clientID == config.BuiltInWebClient && s.cfg.ServesWebApp()
 }
+
+// webCallbackURL is the web app's only redirect address.
+func (s *Server) webCallbackURL() string { return s.cfg.PublicURL + webCallbackPath }
 
 func appRedirect(raw string) bool {
 	u, err := url.Parse(raw)
@@ -1369,41 +1381,49 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, "invalid_client")
 		return
 	}
+	// the web app's client while the web app is served: its refresh token travels only in the cookie scoped to
+	// /token, never in a body (a client named "web" in the config is refused there, so this is never ambiguous)
+	web := client == config.BuiltInWebClient && s.cfg.ServesWebApp()
 	switch r.PostFormValue("grant_type") {
 
 	case "authorization_code":
-		request, err := s.store.TakeAuthCode(r.Context(), hashToken(r.PostFormValue("code")))
-		if err != nil {
-			oauthError(w, "invalid_grant")
+		response, grant, ok := s.exchangeCode(w, r, client, r.PostFormValue("code"), r.PostFormValue("code_verifier"), r.PostFormValue("redirect_uri"))
+		if !ok {
 			return
 		}
-		sum := sha256.Sum256([]byte(r.PostFormValue("code_verifier")))
-		challenge := base64.RawURLEncoding.EncodeToString(sum[:])
-		if subtle.ConstantTimeCompare([]byte(challenge), []byte(request.Challenge)) != 1 || r.PostFormValue("redirect_uri") != request.RedirectURI || client != request.ClientID {
-			oauthError(w, "invalid_grant")
-			return
-		}
-		grant := store.Grant{ClientID: client, UserID: request.UserID, Session: randomToken(), SessionEnds: s.sessionEnds(request.Provider), DeviceName: deviceName(r.PostFormValue("device_name")), SID: request.SID}
-		response, tokens := newTokens()
-		if err := s.store.AddTokens(r.Context(), grant, tokens...); err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				oauthError(w, "invalid_grant")
-				return
-			}
-			s.failStore(w, err)
+		if web {
+			s.webTokens(w, response, grant)
 			return
 		}
 		issued(w, response, grant)
 	case "refresh_token":
+		refresh := r.PostFormValue("refresh_token")
+		if web {
+			// only the cookie: script in the web app cannot read it, so a page taken over cannot keep
+			// signing in with it
+			cookie, err := r.Cookie(webRefreshCookie)
+			if err != nil || cookie.Value == "" {
+				s.clearWebCookie(w)
+				oauthError(w, "invalid_grant")
+				return
+			}
+			refresh = cookie.Value
+		}
 		// a refresh token works once: the app gets a new one with the new access token
 		response, tokens := newTokens()
-		grant, err := s.store.UseRefreshToken(r.Context(), client, hashToken(r.PostFormValue("refresh_token")), refreshGrace, s.sessionEnds(""), tokens...)
+		grant, err := s.store.UseRefreshToken(r.Context(), client, hashToken(refresh), refreshGrace, s.sessionEnds(""), tokens...)
 		switch {
 		case errors.Is(err, store.ErrReused):
 			s.auditWarn(r.Context(), "a used refresh token came again: its sign-in was ended")
+			if web {
+				s.clearWebCookie(w)
+			}
 			oauthError(w, "invalid_grant")
 			return
 		case errors.Is(err, store.ErrNotFound):
+			if web {
+				s.clearWebCookie(w)
+			}
 			oauthError(w, "invalid_grant")
 			return
 		case err != nil:
@@ -1415,10 +1435,17 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 		grant.DeviceName = deviceName(r.PostFormValue("device_name"))
 		if err := s.store.AddTokens(r.Context(), *grant); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
+				if web {
+					s.clearWebCookie(w)
+				}
 				oauthError(w, "invalid_grant")
 				return
 			}
 			s.failStore(w, err)
+			return
+		}
+		if web {
+			s.webTokens(w, response, *grant)
 			return
 		}
 		issued(w, response, *grant)
@@ -1428,11 +1455,42 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// exchangeCode checks a code with its PKCE verifier, the redirect address and the client it was issued to, and
+// stores the sign-in's tokens; it answers itself and returns ok=false when it refuses.
+func (s *Server) exchangeCode(w http.ResponseWriter, r *http.Request, client, code, verifier, redirect string) (tokenResponse, store.Grant, bool) {
+	request, err := s.store.TakeAuthCode(r.Context(), hashToken(code))
+	if err != nil {
+		oauthError(w, "invalid_grant")
+		return tokenResponse{}, store.Grant{}, false
+	}
+	sum := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+	if subtle.ConstantTimeCompare([]byte(challenge), []byte(request.Challenge)) != 1 || redirect != request.RedirectURI || client != request.ClientID {
+		oauthError(w, "invalid_grant")
+		return tokenResponse{}, store.Grant{}, false
+	}
+	grant := store.Grant{ClientID: client, UserID: request.UserID, Session: randomToken(), SessionEnds: s.sessionEnds(request.Provider), DeviceName: deviceName(r.PostFormValue("device_name")), SID: request.SID}
+	response, tokens := newTokens()
+	if err := s.store.AddTokens(r.Context(), grant, tokens...); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			oauthError(w, "invalid_grant")
+			return tokenResponse{}, store.Grant{}, false
+		}
+		s.failStore(w, err)
+		return tokenResponse{}, store.Grant{}, false
+	}
+	return response, grant, true
+}
+
 func (s *Server) logout(w http.ResponseWriter, r *http.Request, _ *store.User) {
 	session, _ := r.Context().Value(sessionKey{}).(string)
 	if err := s.store.DeleteSession(r.Context(), session); err != nil {
 		s.failStore(w, err)
 		return
+	}
+	// the web app's browser keeps no refresh cookie of the ended sign-in
+	if s.cfg.ServesWebApp() {
+		s.clearWebCookie(w)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -1442,6 +1500,9 @@ func (s *Server) logoutAll(w http.ResponseWriter, r *http.Request, user *store.U
 	if err := s.store.DeleteSessions(r.Context(), user.ID); err != nil {
 		s.failStore(w, err)
 		return
+	}
+	if s.cfg.ServesWebApp() {
+		s.clearWebCookie(w)
 	}
 	s.auditInfo(r.Context(), "signed out everywhere", "user", user.Name)
 	w.WriteHeader(http.StatusNoContent)
