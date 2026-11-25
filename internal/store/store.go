@@ -379,6 +379,15 @@ CREATE TABLE invite_links (
 ALTER TABLE users ADD COLUMN pending INTEGER NOT NULL DEFAULT 0;
 -- an account made with an invite link, which used the link up: it is kept while its address is unconfirmed
 ALTER TABLE users ADD COLUMN invited INTEGER NOT NULL DEFAULT 0;
+`, `
+-- a name the account shows besides its user name, empty for none
+ALTER TABLE users ADD COLUMN display_name TEXT NOT NULL DEFAULT '';
+-- when an account its owner deleted is deleted for good, 0 while it is not to be deleted. Until then it cannot
+-- sign in to the apps, and its owner can keep it on the account page.
+ALTER TABLE users ADD COLUMN delete_at BIGINT NOT NULL DEFAULT 0;
+-- when the account last signed in on a device or the account page, 0 for not since this was noted
+ALTER TABLE users ADD COLUMN last_sign_in_at BIGINT NOT NULL DEFAULT 0;
+UPDATE users SET last_sign_in_at = COALESCE((SELECT MAX(s.created_at) FROM sessions s WHERE s.user_id = users.id), 0);
 `}
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -435,24 +444,40 @@ type User struct {
 	// Quota is what the account's documents may hold in bytes, 0 for no limit; nil for the server's default.
 	Quota *int64
 	// Pending tells that the account waits for an administrator's approval; it is Disabled until then.
-	Pending   bool
-	CreatedAt time.Time
+	Pending bool
+	// DisplayName is an optional name besides the user name, which others share with.
+	DisplayName string
+	// DeleteAt is when the account is deleted for good, zero while it is not to be deleted.
+	DeleteAt time.Time
+	// LastSignIn is when the account last signed in, zero when that is not known.
+	LastSignIn time.Time
+	CreatedAt  time.Time
 }
+
+// Deleting tells that the account is to be deleted: it cannot sign in to the apps until its owner keeps it.
+func (u *User) Deleting() bool { return !u.DeleteAt.IsZero() }
 
 const (
 	RoleUser  = "user"
 	RoleAdmin = "admin"
 )
 
-const userColumns = `id, name, email, password_hash, disabled, email_verified, keys, public_key, key_version, role, quota_bytes, pending, created_at`
+const userColumns = `id, name, email, password_hash, disabled, email_verified, keys, public_key, key_version, role, quota_bytes, pending, display_name, delete_at, last_sign_in_at, created_at`
 
 func scanUser(row interface{ Scan(...any) error }) (*User, error) {
 	var u User
 	var disabled, verified, pending int
 	var quota sql.NullInt64
-	var created int64
-	if err := row.Scan(&u.ID, &u.Name, &u.Email, &u.PasswordHash, &disabled, &verified, &u.Keys, &u.PublicKey, &u.KeyVersion, &u.Role, &quota, &pending, &created); err != nil {
+	var created, deleteAt, signedIn int64
+	if err := row.Scan(&u.ID, &u.Name, &u.Email, &u.PasswordHash, &disabled, &verified, &u.Keys, &u.PublicKey, &u.KeyVersion, &u.Role, &quota, &pending,
+		&u.DisplayName, &deleteAt, &signedIn, &created); err != nil {
 		return nil, notFound(err)
+	}
+	if deleteAt != 0 {
+		u.DeleteAt = time.UnixMilli(deleteAt)
+	}
+	if signedIn != 0 {
+		u.LastSignIn = time.UnixMilli(signedIn)
 	}
 	u.Disabled = disabled != 0
 	u.EmailVerified = verified != 0
@@ -788,7 +813,11 @@ func (s *Store) ChangePassword(ctx context.Context, userID int64, hash, keep str
 
 // Users lists all accounts.
 func (s *Store) Users(ctx context.Context) ([]*User, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+userColumns+` FROM users ORDER BY name`)
+	return s.users(ctx, `SELECT `+userColumns+` FROM users ORDER BY name`)
+}
+
+func (s *Store) users(ctx context.Context, query string, args ...any) ([]*User, error) {
+	rows, err := s.db.QueryContext(ctx, s.q(query), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -802,6 +831,41 @@ func (s *Store) Users(ctx context.Context) ([]*User, error) {
 		out = append(out, u)
 	}
 	return out, rows.Err()
+}
+
+// SetDisplayName sets the name the account shows besides its user name; empty removes it.
+func (s *Store) SetDisplayName(ctx context.Context, id int64, name string) error {
+	_, err := s.exec(ctx, s.db, `UPDATE users SET display_name = ? WHERE id = ?`, name, id)
+	return err
+}
+
+// MarkForDeletion signs the account out everywhere and notes that it is deleted at the given time; until then it
+// cannot sign in to the apps.
+func (s *Store) MarkForDeletion(ctx context.Context, id int64, at time.Time) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if err := s.signOut(ctx, tx, id); err != nil {
+			return err
+		}
+		n, err := s.exec(ctx, tx, `UPDATE users SET delete_at = ? WHERE id = ?`, at.UnixMilli(), id)
+		if err == nil && n == 0 {
+			return ErrNotFound
+		}
+		return err
+	})
+}
+
+// KeepAccount takes back the deletion of an account marked for it; ErrNotFound when it is not marked.
+func (s *Store) KeepAccount(ctx context.Context, id int64) error {
+	n, err := s.exec(ctx, s.db, `UPDATE users SET delete_at = 0 WHERE id = ? AND delete_at <> 0`, id)
+	if err == nil && n == 0 {
+		return ErrNotFound
+	}
+	return err
+}
+
+// DueForDeletion lists the accounts marked for deletion at or before the given time.
+func (s *Store) DueForDeletion(ctx context.Context, at time.Time) ([]*User, error) {
+	return s.users(ctx, `SELECT `+userColumns+` FROM users WHERE delete_at <> 0 AND delete_at <= ? ORDER BY id`, at.UnixMilli())
 }
 
 // SetPassword sets the account's password hash; reset links sent before stop working, so they cannot set it back.
@@ -988,6 +1052,25 @@ func identities(ctx context.Context, s *Store, db queryer, userID int64) ([]Iden
 			return nil, err
 		}
 		out = append(out, i)
+	}
+	return out, rows.Err()
+}
+
+// AllIdentities lists the identities of every account, by account.
+func (s *Store) AllIdentities(ctx context.Context) (map[int64][]Identity, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT user_id, issuer, subject FROM identities ORDER BY user_id, issuer, subject`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64][]Identity{}
+	for rows.Next() {
+		var id int64
+		var i Identity
+		if err := rows.Scan(&id, &i.Issuer, &i.Subject); err != nil {
+			return nil, err
+		}
+		out[id] = append(out[id], i)
 	}
 	return out, rows.Err()
 }
@@ -1297,6 +1380,14 @@ func (s *Store) AddTokens(ctx context.Context, grant Grant, tokens ...NewToken) 
 			}
 			// a sign-in from before sessions were noted gets no made-up beginning
 			created = 0
+		} else {
+			n, err := s.exec(ctx, tx, `UPDATE users SET last_sign_in_at = ? WHERE id = ? AND delete_at = 0`, created, grant.UserID)
+			if err != nil {
+				return err
+			}
+			if n == 0 {
+				return ErrNotFound
+			}
 		}
 		if _, err := s.exec(ctx, tx, `INSERT INTO sessions (id, user_id, name, sid, created_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?)
 			ON CONFLICT (id) DO UPDATE SET last_used_at = excluded.last_used_at,
@@ -1397,7 +1488,7 @@ func (s *Store) UseRefreshToken(ctx context.Context, clientID, hash string, grac
 		if err != nil {
 			return notFound(err)
 		}
-		if u.Disabled {
+		if u.Disabled || u.Deleting() {
 			return ErrNotFound
 		}
 		return s.addTokens(ctx, tx, *grant, tokens)
@@ -1433,7 +1524,8 @@ func (s *Store) TokenUser(ctx context.Context, hash, kind string) (*User, string
 	if err != nil {
 		return nil, "", err
 	}
-	if u.Disabled {
+	// the account page stays open to an account marked for deletion, so its owner can keep it
+	if u.Disabled || (kind != "browser" && u.Deleting()) {
 		return nil, "", ErrNotFound
 	}
 	return u, session, nil
@@ -1550,7 +1642,7 @@ func (s *Store) SessionUser(ctx context.Context, session string) (*User, error) 
 	if err != nil {
 		return nil, err
 	}
-	if u.Disabled {
+	if u.Disabled || u.Deleting() {
 		return nil, ErrNotFound
 	}
 	return u, nil
@@ -1561,9 +1653,14 @@ func (s *Store) SessionUser(ctx context.Context, session string) (*User, error) 
 func (s *Store) AddBrowserSession(ctx context.Context, hash string, userID int64, provider, idToken string, ttl time.Duration) error {
 	_, _ = s.exec(ctx, s.db, `DELETE FROM tokens WHERE expires_at < ?`, now())
 	expires := time.Now().Add(ttl).UnixMilli()
-	_, err := s.exec(ctx, s.db, `INSERT INTO tokens (hash, user_id, kind, session, session_ends, expires_at, provider, id_token) VALUES (?, ?, 'browser', ?, ?, ?, ?, ?)`,
-		hash, userID, hash, expires, expires, provider, idToken)
-	return err
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if _, err := s.exec(ctx, tx, `UPDATE users SET last_sign_in_at = ? WHERE id = ?`, now(), userID); err != nil {
+			return err
+		}
+		_, err := s.exec(ctx, tx, `INSERT INTO tokens (hash, user_id, kind, session, session_ends, expires_at, provider, id_token) VALUES (?, ?, 'browser', ?, ?, ?, ?, ?)`,
+			hash, userID, hash, expires, expires, provider, idToken)
+		return err
+	})
 }
 
 // BrowserSession returns the provider a valid browser session went through and its identity token.

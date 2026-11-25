@@ -347,3 +347,101 @@ func TestAPendingAccountWaitsForApproval(t *testing.T) {
 		t.Fatalf("the blocked account: %+v", u)
 	}
 }
+
+func TestAnAccountMarkedForDeletion(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, "", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ada, _ := s.CreateUser(ctx, "ada", "", "hash")
+	bob, _ := s.CreateUser(ctx, "bob", "", "hash")
+	grant := Grant{ClientID: "brainspace", UserID: ada.ID, Session: "s1", SessionEnds: time.Now().Add(time.Hour)}
+	if err := s.AddTokens(ctx, grant, NewToken{Hash: "refresh1", Kind: "refresh", TTL: time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+	if u, _ := s.User(ctx, ada.ID); u.LastSignIn.IsZero() || u.Deleting() {
+		t.Fatalf("after signing in: %+v", u)
+	}
+	at := time.Now().Add(time.Hour)
+	if err := s.MarkForDeletion(ctx, ada.ID, at); err != nil {
+		t.Fatal(err)
+	}
+	if u, _ := s.User(ctx, ada.ID); u.DeleteAt.UnixMilli() != at.UnixMilli() {
+		t.Fatalf("the marked account: %+v", u)
+	}
+	if sessions, _ := s.Sessions(ctx, ada.ID); len(sessions) != 0 {
+		t.Fatalf("the marked account is still signed in: %v", sessions)
+	}
+	// it signs in to the account page only
+	grant.Session = "s2"
+	if err := s.AddTokens(ctx, grant, NewToken{Hash: "refresh2", Kind: "refresh", TTL: time.Hour}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a sign-in of the marked account: %v", err)
+	}
+	if err := s.AddBrowserSession(ctx, "browser", ada.ID, "", "", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.TokenUser(ctx, "browser", "browser"); err != nil {
+		t.Fatalf("the account page of the marked account: %v", err)
+	}
+	if due, _ := s.DueForDeletion(ctx, time.Now()); len(due) != 0 {
+		t.Fatalf("due before its time: %v", due)
+	}
+	if due, _ := s.DueForDeletion(ctx, at); len(due) != 1 || due[0].ID != ada.ID {
+		t.Fatalf("due at its time: %v", due)
+	}
+	if err := s.KeepAccount(ctx, ada.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.KeepAccount(ctx, ada.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("keeping twice: %v", err)
+	}
+	if err := s.KeepAccount(ctx, bob.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("keeping an account not marked: %v", err)
+	}
+	if err := s.AddTokens(ctx, grant, NewToken{Hash: "refresh2", Kind: "refresh", TTL: time.Hour}); err != nil {
+		t.Fatalf("a sign-in of the kept account: %v", err)
+	}
+	if err := s.SetDisplayName(ctx, ada.ID, "Ada Lovelace"); err != nil {
+		t.Fatal(err)
+	}
+	if u, _ := s.User(ctx, ada.ID); u.DisplayName != "Ada Lovelace" || u.Deleting() {
+		t.Fatalf("the kept account: %+v", u)
+	}
+}
+
+func TestTheLastSignInMigrationStartsFromTheSessions(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	all := migrations
+	defer func() { migrations = all }()
+	cut := slices.IndexFunc(all, func(m string) bool { return strings.Contains(m, "last_sign_in_at") })
+	migrations = all[:cut]
+	s, err := Open(ctx, "", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		`INSERT INTO users (name, created_at) VALUES ('ada', 1)`,
+		`INSERT INTO users (name, created_at) VALUES ('bob', 1)`,
+		`INSERT INTO sessions (id, user_id, created_at, last_used_at) VALUES ('a', 1, 1000, 5000)`,
+		`INSERT INTO sessions (id, user_id, created_at, last_used_at) VALUES ('b', 1, 3000, 4000)`,
+	} {
+		if _, err := s.Exec(ctx, statement); err != nil {
+			t.Fatal(statement, err)
+		}
+	}
+	s.Close()
+	migrations = all
+	if s, err = Open(ctx, "", dir); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if ada, _ := s.UserByName(ctx, "ada"); ada.LastSignIn.UnixMilli() != 3000 {
+		t.Fatalf("ada's last sign-in: %v", ada.LastSignIn)
+	}
+	if bob, _ := s.UserByName(ctx, "bob"); !bob.LastSignIn.IsZero() {
+		t.Fatalf("bob's last sign-in: %v", bob.LastSignIn)
+	}
+}
