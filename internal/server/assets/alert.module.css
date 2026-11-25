@@ -1,0 +1,42 @@
+@layer chatBase, chatControls, chatElements, chatViews;
+@layer chatControls.base, chatControls.composed;
+
+@layer chatControls.composed {
+.alert {
+  position: relative;
+  display: grid;
+  width: 100%;
+  grid-template-columns: 0 1fr;
+  align-items: flex-start;
+  row-gap: 0.125rem;
+  border-radius: .75rem;
+  border: 1px solid var(--border);
+  padding-inline: 1rem;
+  padding-block: 0.75rem;
+  font-size: .875rem;
+  &:has(>svg) { grid-template-columns: calc(var(--spacing)*4) 1fr; column-gap: 0.75rem; }
+  &>svg { width: 1rem; height: 1rem; transform: translateY(0.125rem); color: currentColor; }
+}
+
+.variant-default {
+  background-color: var(--surface);
+  color: var(--text);
+}
+
+.variant-destructive {
+  background-color: var(--surface);
+  color: var(--again);
+  & > *[data-slot=alert-description] { color: color-mix(in srgb, var(--again) 90%, transparent); }
+  &>svg { color: currentColor; }
+}
+
+.alertDescription {
+  grid-column-start: 2;
+  display: grid;
+  justify-items: start;
+  gap: 0.25rem;
+  font-size: .875rem;
+  color: var(--muted);
+  & p { line-height: 1.625; }
+}
+}

@@ -1,0 +1,23 @@
+@layer chatBase, chatControls, chatElements, chatViews;
+@layer chatControls.base, chatControls.composed;
+
+@layer chatControls.base {
+.input {
+  width: 100%;
+  min-width: 0;
+  height: 2.6667rem;
+  padding: 0 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5333rem;
+  background-color: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 1rem;
+  outline: none;
+  transition: border-color .15s, box-shadow .15s;
+  &::placeholder { color: var(--muted); }
+  &:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent); }
+  &:disabled { pointer-events: none; opacity: 0.5; }
+  &[aria-invalid=true] { border-color: var(--again); }
+}
+}

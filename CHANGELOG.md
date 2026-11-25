@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The sign-in, account and administration pages are built from the app's shadcn components (Card, Button, Input,
+  Alert and Badge), whose CSS modules are copied from the app like `theme.css` and served as `/assets/components.css`.
+  States such as blocked, admin or invited show as badges, and messages as the app's alerts.
 - `POST /api/v1/docs/{doc}/owner` (feature `transfer-ownership`) offers a deck to a member with `write`; when they
   accept the invitation, they become its owner, the old owner a member with `write`, and the deck's bytes count toward
   the new owner's storage (refused with 507 when that is full). Until then nothing changes; sharing with the member

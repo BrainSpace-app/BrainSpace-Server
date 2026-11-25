@@ -1,0 +1,43 @@
+@layer chatBase, chatControls, chatElements, chatViews;
+@layer chatControls.base, chatControls.composed;
+
+@layer chatControls.base {
+.badge {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 0.2667rem;
+  width: fit-content;
+  min-width: 1.4667rem;
+  height: 1.3333rem;
+  padding-inline: 0.4667rem;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  & svg { width: 0.8rem; height: 0.8rem; pointer-events: none; }
+}
+
+.variant-default {
+  background-color: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+
+.variant-secondary {
+  background-color: var(--surface-2);
+  color: var(--text);
+}
+
+.variant-outline {
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.variant-destructive {
+  background-color: color-mix(in srgb, var(--again) 18%, transparent);
+  color: var(--again);
+}
+}

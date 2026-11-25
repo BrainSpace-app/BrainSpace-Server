@@ -27,6 +27,10 @@ end-to-end encrypted. See `README.md` and `docs/self-hosting.md`.
 - A new ability is added to `features` in `/api/v1/info` and documented in `openapi.yaml`; the app uses it only when
   the server lists it. Keep what older apps rely on working.
 - A change the app needs: merge it here first and tag a release, then raise `server-version.json` in the app.
-- `internal/server/assets/theme.css` and `icon.svg` are copies of the app's files (`assets/app.json` names the app
-  commit). Update them with `scripts/update-assets.sh <app-ref>`, not by hand.
+- `internal/server/assets/theme.css`, `icon.svg` and the `*.module.css` of the app's shadcn components are copies of
+  the app's files (`assets/app.json` names the app commit). Update them with `scripts/update-assets.sh <app-ref>`, not
+  by hand.
+- The pages build on the app's components as the app does: the template functions `button`, `input`, `alert`,
+  `badge` and `card` (`internal/server/components.go`) give an element the attributes the app's component gives it.
+  `pages.css` only lays the pages out; it does not restyle the components or set colors of its own.
 - New dependencies must be MIT, BSD, ISC, Apache-2.0 or MPL-2.0 (the CI's license check).

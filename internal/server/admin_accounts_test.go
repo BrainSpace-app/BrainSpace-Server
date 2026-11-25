@@ -139,7 +139,7 @@ func TestDeletingAnAccountOnTheAdminPage(t *testing.T) {
 				t.Fatal("the user list does not offer to delete an account")
 			}
 			status, page := get(t, window, f.server.URL+"/admin/delete?user="+bobID)
-			if status != 200 || !strings.Contains(page, "<h1>Delete bob</h1>") || !strings.Contains(page, "<li>"+deck+"</li>") || !strings.Contains(page, "Your password (ada)") {
+			if status != 200 || !strings.Contains(page, ">Delete bob</h1>") || !strings.Contains(page, "<li>"+deck+"</li>") || !strings.Contains(page, "Your password (ada)") {
 				t.Fatalf("the deletion page: %d\n%s", status, page)
 			}
 			if status, _ := get(t, window, f.server.URL+"/admin/delete?user=424242"); status != http.StatusNotFound {
@@ -259,7 +259,7 @@ func TestTheUserListShowsHowAccountsSignIn(t *testing.T) {
 	if olga := row(oidc.Name); !strings.Contains(olga, "<td>idp.example.org\n") || !strings.Contains(olga, "not signed in yet") {
 		t.Errorf("olga's row:\n%s", olga)
 	}
-	if carol := row("carol"); !strings.Contains(carol, "deleted on 2 Jan 2030 03:04") {
+	if carol := row("carol"); !strings.Contains(carol, "to be deleted</span><br><span class=\"muted small\">on 2 Jan 2030 03:04") {
 		t.Errorf("carol's row:\n%s", carol)
 	}
 }
