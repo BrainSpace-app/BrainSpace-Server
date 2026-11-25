@@ -292,7 +292,7 @@ func (s *Server) accountDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	again := func(status int, problem string) { s.deletePage(w, r, status, user, cookie, problem) }
-	wait, problem := s.checkDeletePassword(r, user, r.PostFormValue("password"))
+	wait, problem := s.checkDeletePassword(r, user, r.PostFormValue("password"), "account deletion with a wrong password")
 	switch {
 	case wait > 0:
 		again(http.StatusTooManyRequests, problem)
@@ -322,7 +322,7 @@ func (s *Server) apiDeleteAccount(w http.ResponseWriter, r *http.Request, user *
 	if !readJSON(w, r, &body) {
 		return
 	}
-	wait, problem := s.checkDeletePassword(r, user, body.Password)
+	wait, problem := s.checkDeletePassword(r, user, body.Password, "account deletion with a wrong password")
 	switch {
 	case wait > 0:
 		setRetryAfter(w, wait)
@@ -341,7 +341,7 @@ func (s *Server) apiDeleteAccount(w http.ResponseWriter, r *http.Request, user *
 // checkDeletePassword checks the account's password for a deletion, as the sign-in checks it: wrong ones are counted
 // per user name and address. It returns how long to wait before another try, and what is wrong, empty when the
 // password is right.
-func (s *Server) checkDeletePassword(r *http.Request, user *store.User, password string) (time.Duration, string) {
+func (s *Server) checkDeletePassword(r *http.Request, user *store.User, password, event string) (time.Duration, string) {
 	if user.PasswordHash == "" {
 		return 0, "This account has no password. Set one first, in an app or on the account page, to delete the account."
 	}
@@ -351,7 +351,7 @@ func (s *Server) checkDeletePassword(r *http.Request, user *store.User, password
 	}
 	if !CheckPassword(user.PasswordHash, password) {
 		s.failures.add(user.Name, client)
-		s.auditWarn(r.Context(), "account deletion with a wrong password", "user", user.Name, "address", client)
+		s.auditWarn(r.Context(), event, "user", user.Name, "address", client)
 		return 0, "The password is wrong."
 	}
 	s.failures.clear(user.Name, client)

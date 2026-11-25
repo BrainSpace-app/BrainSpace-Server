@@ -49,6 +49,9 @@
   `/api/v1/info`). It is signed out everywhere at once and cannot sign in to the apps meanwhile; signing in on the
   account page offers to keep it, and a confirmed address is mailed the date. `user delete` still deletes at once, and
   `user list` shows the accounts that wait.
+- The administration page adds accounts (a password, or a link mailed to set one) and deletes them at once after the
+  administrator's own password, naming the shared decks it deletes for others. Its user list shows each account's
+  display name, how it signs in (password, providers) and its last sign-in, which the server now notes.
 - Stored password hashes whose parameters cost much more than the server's own (more than four times the memory
   times passes), or that are not written exactly in the usual format, are refused.
 - Request bodies have 10 minutes to arrive (more with a `MAX_UPLOAD_MB` above 64) and get `408` after that, and idle

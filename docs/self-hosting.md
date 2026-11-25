@@ -323,7 +323,9 @@ An administrator signs in at `<PUBLIC_URL>/account` as usual and opens `<PUBLIC_
 there). A window without a session is sent to sign in first, and an account that is not an administrator gets 403.
 The pages need no JavaScript; every form carries a CSRF token of the browser session.
 
-The user list shows each account's name, email address, role, quota, storage used and whether it is blocked, and can:
+The user list shows each account's name (and display name), email address, role, quota, storage used, how it signs
+in (a password, the providers of its linked identities) and when it last signed in, whether it is blocked or waits
+to be deleted, and can:
 
 - block or unblock an account, like `user disable` and `user enable`: blocking signs the account out on every device
   at once;
@@ -331,6 +333,13 @@ The user list shows each account's name, email address, role, quota, storage use
 - mail the account a link to set a new password, the same link "Forgot your password?" sends, only to an address the
   account has confirmed, so the link cannot go to someone else;
 - send a test mail through the configured mailer, to the address in the form or the administrator's own.
+- delete an account at once, like `user delete`: the page names the decks it deletes for others too and asks for the
+  administrator's own password, counted like a wrong sign-in password (an administrator without a password uses the
+  command line). The administrator's own account is deleted on the account page.
+
+Under the list, "Add an account" adds one like `user add`: a user name, an optional address, which counts as
+confirmed, a password of at least 10 characters and whether it is an administrator. With mail and an address, the
+password can stay empty: the account is mailed a link to set one, which works for a day.
 
 With `registration: approval`, accounts made on the sign-in page are listed under "Waiting for approval", with their
 address, whether it is confirmed, and when they registered, and not in the user list. "Approve" lets the account sign

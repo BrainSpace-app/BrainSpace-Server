@@ -331,6 +331,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/password", s.limited(s.adminPassword))
 	mux.HandleFunc("POST /admin/mail", s.limited(s.adminMail))
 	mux.HandleFunc("POST /admin/approve", s.adminApprove)
+	// they hash or check a password, so they count toward the sign-in routes' limit
+	mux.HandleFunc("POST /admin/users", s.limited(s.adminAddUser))
+	mux.HandleFunc("GET /admin/delete", s.limited(s.adminDeletePage))
+	mux.HandleFunc("POST /admin/delete", s.limited(s.adminDelete))
 	mux.HandleFunc("GET /link", s.limited(s.link))
 	mux.HandleFunc("POST /link/prove", s.limited(s.proveWithPassword))
 	mux.HandleFunc("POST /link/password", s.limited(s.setFirstPassword))
