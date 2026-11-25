@@ -92,7 +92,7 @@ func TestRegisteringWithAnIdentitysAddress(t *testing.T) {
 	idp := newIssuer(t)
 	f := start(t, "", func(c *config.Config) {
 		withProvider(idp, nil)(c)
-		c.Auth.Local.Registration = true
+		c.Auth.Local.Registration = config.RegistrationOpen
 	})
 	res, verifier := f.throughProvider("idp")
 	f.exchange(res, verifier)
@@ -240,7 +240,7 @@ func (f *fixture) register(name, email, password string) (int, string) {
 func TestUnconfirmedAccountsDoNotHoldAnAddress(t *testing.T) {
 	for name, database := range databases(t) {
 		t.Run(name, func(t *testing.T) {
-			f := start(t, database, func(c *config.Config) { c.Auth.Local.Registration = true })
+			f := start(t, database, func(c *config.Config) { c.Auth.Local.Registration = config.RegistrationOpen })
 			box := f.withMail()
 			ctx := context.Background()
 
@@ -368,7 +368,7 @@ func TestAConfirmedAddressReplacesAnUnconfirmedOne(t *testing.T) {
 	idp := newIssuer(t)
 	f := start(t, "", func(c *config.Config) {
 		withProvider(idp, nil)(c)
-		c.Auth.Local.Registration = true
+		c.Auth.Local.Registration = config.RegistrationOpen
 	})
 	ctx := context.Background()
 	// without mail an address is taken as given, unconfirmed
@@ -414,7 +414,7 @@ func TestNewAccountsAreLogged(t *testing.T) {
 	idp := newIssuer(t)
 	f := start(t, "", func(c *config.Config) {
 		withProvider(idp, nil)(c)
-		c.Auth.Local.Registration = true
+		c.Auth.Local.Registration = config.RegistrationOpen
 	})
 	window, page, _ := f.authorize()
 	post(t, window, f.server.URL+"/register", url.Values{"request": {formValue(page, "request")}, "username": {"eve"},

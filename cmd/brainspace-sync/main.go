@@ -6,7 +6,7 @@
 //	brainspace-sync user email <name> <email> set the address the account signs in and resets its password with
 //	brainspace-sync user passwd <name>       set another password
 //	brainspace-sync user disable <name>      block an account and sign it out everywhere
-//	brainspace-sync user enable <name>
+//	brainspace-sync user enable <name>       unblock an account, or approve one that waits for approval
 //	brainspace-sync user signout <name>      sign the account out on every device, without blocking it
 //	brainspace-sync user delete <name>       delete an account and its decks after asking for the name again;
 //	                                         shared decks are deleted for their members too
@@ -172,7 +172,10 @@ func user(ctx context.Context, cfg *config.Config, st *store.Store, args []strin
 			default:
 				state += fmt.Sprintf("  (quota %d MB)", (*u.Quota+1<<20-1)>>20)
 			}
-			if u.Disabled {
+			switch {
+			case u.Pending:
+				state += "  (waiting for approval)"
+			case u.Disabled:
 				state += "  (blocked)"
 			}
 			fmt.Printf("%s\t%s%s\n", u.Name, u.Email, state)

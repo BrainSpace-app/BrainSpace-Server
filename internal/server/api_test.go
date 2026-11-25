@@ -87,7 +87,10 @@ func TestInfoTellsNoVersion(t *testing.T) {
 	if strings.Contains(info, "1.2.3") || strings.Contains(info, `"version"`) || !strings.Contains(info, `"api":1`) {
 		t.Fatalf("info: %s", info)
 	}
-	if !strings.Contains(info, `"features":["share","events","snapshot-owner","oidc-pkce","logout-all","clients","events-ticket","presence","account","sessions","collab","write-limits","login-hint","oidc-available","identities","roles","transfer-ownership","backchannel-logout","account-data"]`) {
+	if !strings.Contains(info, `"registration":false,"registrationMode":"closed"`) {
+		t.Fatalf("info has no registration mode: %s", info)
+	}
+	if !strings.Contains(info, `"features":["share","events","snapshot-owner","oidc-pkce","logout-all","clients","events-ticket","presence","account","sessions","collab","write-limits","login-hint","oidc-available","identities","roles","transfer-ownership","backchannel-logout","account-data","registration-mode"]`) {
 		t.Fatalf("info lists other features: %s", info)
 	}
 }

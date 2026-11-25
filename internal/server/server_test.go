@@ -110,7 +110,7 @@ func start(t *testing.T, database string, change func(*config.Config)) *fixture 
 	}
 	if database != "" {
 		// every test starts with an empty Postgres
-		for _, table := range []string{"audit", "user_blocks", "doc_invitations", "mail_tokens", "media", "doc_keys", "doc_updates", "doc_members", "docs", "tokens", "sessions", "auth_requests", "identities", "users"} {
+		for _, table := range []string{"invite_links", "audit", "user_blocks", "doc_invitations", "mail_tokens", "media", "doc_keys", "doc_updates", "doc_members", "docs", "tokens", "sessions", "auth_requests", "identities", "users"} {
 			if _, err := st.Exec(ctx, "DELETE FROM "+table); err != nil {
 				t.Fatal(err)
 			}
@@ -431,7 +431,7 @@ func TestSwitchingSignInWaysOff(t *testing.T) {
 		t.Fatalf("registering while switched off: %d", res.StatusCode)
 	}
 
-	f = start(t, "", func(c *config.Config) { c.Auth.Local.Registration = true })
+	f = start(t, "", func(c *config.Config) { c.Auth.Local.Registration = config.RegistrationOpen })
 	window, page, verifier := f.authorize()
 	if !strings.Contains(page, "Create an account") || strings.Contains(page, "Forgot your password") {
 		t.Fatal("no link to create an account")
@@ -956,7 +956,7 @@ func get(t *testing.T, window *http.Client, address string) (int, string) {
 func TestEmailAccounts(t *testing.T) {
 	for name, database := range databases(t) {
 		t.Run(name, func(t *testing.T) {
-			f := start(t, database, func(c *config.Config) { c.Auth.Local.Registration = true })
+			f := start(t, database, func(c *config.Config) { c.Auth.Local.Registration = config.RegistrationOpen })
 			box := f.withMail()
 			base := f.server.URL
 
@@ -1068,7 +1068,7 @@ func TestEmailAccounts(t *testing.T) {
 
 func TestWithoutMail(t *testing.T) {
 	// a server that cannot send mail: no reset, and a new account is signed in at once
-	f := start(t, "", func(c *config.Config) { c.Auth.Local.Registration = true })
+	f := start(t, "", func(c *config.Config) { c.Auth.Local.Registration = config.RegistrationOpen })
 	window, page, verifier := f.authorize()
 	if strings.Contains(page, "Forgot your password") {
 		t.Fatal("a reset link without mail")

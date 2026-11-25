@@ -2,14 +2,18 @@ package server
 
 import (
 	"crypto/subtle"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
+	"github.com/BrainSpace-app/BrainSpace-Server/internal/config"
 	"github.com/BrainSpace-app/BrainSpace-Server/internal/store"
 )
 
@@ -54,11 +58,66 @@ var _ = must(pages.Parse(`
 </tbody>
 </table>
 
+{{if .Admin.Pending}}<h2>Waiting for approval</h2>
+<table class="users">
+<thead><tr><th>User</th><th>Email</th><th>Registered</th><th></th></tr></thead>
+<tbody>
+{{range .Admin.Pending}}<tr>
+<td>{{.Name}}</td>
+<td>{{.Email}}{{if not .Confirmed}} <span class="muted small">(not confirmed)</span>{{end}}</td>
+<td>{{.Registered}}</td>
+<td class="actions">
+  <form method="post" action="/admin/approve">
+    <input type="hidden" name="csrf" value="{{$.Admin.CSRF}}"><input type="hidden" name="user" value="{{.ID}}">
+    <button class="primary">Approve</button>
+  </form>
+  <form method="post" action="/admin/reject">
+    <input type="hidden" name="csrf" value="{{$.Admin.CSRF}}"><input type="hidden" name="user" value="{{.ID}}">
+    <button>Reject and delete</button>
+  </form>
+</td>
+</tr>{{end}}
+</tbody>
+</table>
+{{end}}
+
+<h2>Invite links</h2>
+{{if .Admin.InviteLinks}}
+{{if .Admin.NewLink}}<p class="notice info" role="status">The new invite link. It is shown only now: copy it and send it to the person it is for.</p>
+<p><input readonly value="{{.Admin.NewLink}}" aria-label="The new invite link"></p>{{end}}
+<p class="muted small">An invite link creates one account, without approval, and gives it the quota set here.</p>
+<form method="post" action="/admin/invite" class="form-grid">
+  <input type="hidden" name="csrf" value="{{.Admin.CSRF}}">
+  <label><span>For <span class="hint">· a note for you, optional</span></span><input name="note" maxlength="100" value="{{.Admin.InviteNote}}"></label>
+  <label><span>Works for <span class="hint">· days, 1 to 90</span></span><input name="days" inputmode="numeric" value="{{.Admin.InviteDays}}"></label>
+  <label><span>Quota <span class="hint">· MB, 0 for no limit, or default</span></span><input name="quota" value="{{.Admin.InviteQuota}}" autocapitalize="none" spellcheck="false"></label>
+  <button>Create an invite link</button>
+</form>
+{{if .Admin.Links}}<table class="users">
+<thead><tr><th>For</th><th>Made by</th><th>Works until</th><th>Quota</th><th></th></tr></thead>
+<tbody>
+{{range .Admin.Links}}<tr>
+<td>{{if .Note}}{{.Note}}{{else}}<span class="muted">—</span>{{end}}</td>
+<td>{{if .CreatedBy}}{{.CreatedBy}}{{else}}<span class="muted">—</span>{{end}}</td>
+<td>{{.Expires}}</td>
+<td>{{.Quota}}</td>
+<td class="actions">
+  <form method="post" action="/admin/invite/withdraw">
+    <input type="hidden" name="csrf" value="{{$.Admin.CSRF}}"><input type="hidden" name="link" value="{{.ID}}">
+    <button>Withdraw</button>
+  </form>
+</td>
+</tr>{{end}}
+</tbody>
+</table>{{end}}
+{{else}}<p class="muted small">Invite links work once <code>auth.local.registration</code> in config.yaml is <code>invite</code>, <code>approval</code> or <code>true</code>.</p>
+{{end}}
+
 <h2>Settings</h2>
 <dl class="settings">
 <dt>Public URL</dt><dd>{{.Admin.PublicURL}}</dd>
 <dt>Password sign-in</dt><dd>{{if .Admin.Local}}on{{else}}off{{end}}</dd>
-<dt>Registration</dt><dd>{{if .Admin.Registration}}open{{else}}closed{{end}}</dd>
+<dt>Registration</dt><dd>{{.Admin.Registration}}</dd>
 <dt>Mail</dt><dd>{{if .Admin.Mail}}on ({{.Admin.MailHost}}){{else}}off{{end}}</dd>
 {{range .Admin.Providers}}<dt>Provider {{.Name}}</dt><dd>{{if .Available}}reachable{{else}}not reached{{end}}</dd>{{end}}
 <dt>Max upload</dt><dd>{{.Admin.MaxUpload}}</dd>
@@ -108,6 +167,20 @@ type adminUser struct {
 	Disabled   bool
 }
 
+// adminPending is an account that waits for approval.
+type adminPending struct {
+	ID          int64
+	Name, Email string
+	Confirmed   bool
+	Registered  string
+}
+
+// adminLink is an invite link that still works.
+type adminLink struct {
+	ID                              int64
+	Note, CreatedBy, Expires, Quota string
+}
+
 type adminProvider struct {
 	Name      string
 	Available bool
@@ -115,13 +188,19 @@ type adminProvider struct {
 
 // adminPage is what the administration page shows: the users and the read-only settings.
 type adminPage struct {
-	Users                                                                               []adminUser
+	Users   []adminUser
+	Pending []adminPending
+	Links   []adminLink
+	// InviteLinks tells that the registration mode lets invite links make accounts; NewLink is a link just made,
+	// and the Invite… fields fill the form to make one
+	InviteLinks                                                                         bool
+	NewLink, InviteNote, InviteDays, InviteQuota                                        string
 	CSRF                                                                                string
 	Self                                                                                int64
 	SelfEmail                                                                           string
 	PublicURL                                                                           string
-	Local, Registration, Mail                                                           bool
-	MailHost                                                                            string
+	Local, Mail                                                                         bool
+	Registration, MailHost                                                              string
 	Providers                                                                           []adminProvider
 	MaxUpload, DefaultQuota, RateLimit, Session, MemberWrites, MemberBytes, Invitations string
 	Audit                                                                               auditPage
@@ -150,6 +229,10 @@ var adminNotices = map[string]string{
 	"quota":    "The quota is changed.",
 	"password": "Check your mail: we sent the account a link to set a new password. It works for an hour.",
 	"mail":     "The test mail is on its way. It can take a minute; look in the spam folder too.",
+	"approve":  "The account is approved and can sign in.",
+	"reject":   "The registration is rejected and the account deleted.",
+	"withdraw": "The invite link is withdrawn.",
+	"invite":   "The invite link is made.",
 }
 
 // admin shows the administration page. A window without a browser session is sent to sign in first.
@@ -191,40 +274,63 @@ func (s *Server) adminForm(w http.ResponseWriter, r *http.Request) (*store.User,
 
 // showAdmin renders the administration page; problem is shown as an error, done's notice as information.
 func (s *Server) showAdmin(w http.ResponseWriter, r *http.Request, status int, user *store.User, cookie, done, problem string) {
-	ctx := r.Context()
-	users, err := s.store.Users(ctx)
+	data, err := s.adminData(r, user, cookie)
 	if err != nil {
 		s.failStore(w, err)
 		return
 	}
-	data := pageData{Title: "Administration", Wide: true, IsAdmin: true, Error: problem, Info: adminNotices[done],
+	data.Error, data.Info = problem, adminNotices[done]
+	if done == "invite" {
+		data.Admin.NewLink = s.newLinks.take(hashToken(cookie), r.URL.Query().Get("link"))
+	}
+	s.page(w, status, "admin", data)
+}
+
+// adminData is what the administration page shows, with an empty form to make an invite link.
+func (s *Server) adminData(r *http.Request, user *store.User, cookie string) (pageData, error) {
+	ctx := r.Context()
+	users, err := s.store.Users(ctx)
+	if err != nil {
+		return pageData{}, err
+	}
+	data := pageData{Title: "Administration", Wide: true, IsAdmin: true,
 		Admin: &adminPage{CSRF: csrfToken(cookie), Self: user.ID, SelfEmail: user.Email, PublicURL: s.cfg.PublicURL,
-			Local: s.cfg.Auth.Local.Enabled, Registration: s.cfg.Auth.Local.Registration, Mail: s.cfg.Mail.Enabled(), MailHost: s.cfg.Mail.Host}}
+			Local: s.cfg.Auth.Local.Enabled, Registration: registrationText(s.cfg.Auth.Local.Registration), Mail: s.cfg.Mail.Enabled(), MailHost: s.cfg.Mail.Host,
+			InviteLinks: s.cfg.Auth.Local.Registration.InviteLinks(), InviteDays: strconv.Itoa(defaultInviteDays), InviteQuota: "default"}}
 	for _, p := range s.cfg.Auth.OIDC.Providers {
 		data.Admin.Providers = append(data.Admin.Providers, adminProvider{Name: p.Name, Available: s.oidc[p.ID].available()})
 	}
 	for _, u := range users {
+		if u.Pending {
+			data.Admin.Pending = append(data.Admin.Pending, adminPending{ID: u.ID, Name: u.Name, Email: u.Email, Confirmed: u.EmailVerified, Registered: adminTime(u.CreatedAt)})
+			continue
+		}
 		used, err := s.store.Usage(ctx, u.ID)
 		if err != nil {
-			s.failStore(w, err)
-			return
+			return pageData{}, err
 		}
-		row := adminUser{ID: u.ID, Name: u.Name, Email: u.Email, Role: u.Role, Used: humanBytes(used), Disabled: u.Disabled}
+		row := adminUser{ID: u.ID, Name: u.Name, Email: u.Email, Role: u.Role, Quota: s.quotaLabel(u.Quota), Used: humanBytes(used), Disabled: u.Disabled}
 		switch {
 		case u.Quota == nil:
-			row.Quota = "default (" + quotaText(s.cfg.QuotaBytes) + ")"
 			row.QuotaValue = "default"
 		case *u.Quota == 0:
-			row.Quota, row.QuotaValue = "no limit", "0"
+			row.QuotaValue = "0"
 		default:
-			row.Quota = humanBytes(*u.Quota)
 			row.QuotaValue = strconv.FormatInt((*u.Quota+1<<20-1)>>20, 10)
 		}
 		data.Admin.Users = append(data.Admin.Users, row)
 	}
+	if data.Admin.InviteLinks {
+		links, err := s.store.InviteLinks(ctx)
+		if err != nil {
+			return pageData{}, err
+		}
+		for _, l := range links {
+			data.Admin.Links = append(data.Admin.Links, adminLink{ID: l.ID, Note: l.Note, CreatedBy: l.CreatedBy, Expires: adminTime(l.ExpiresAt), Quota: s.quotaLabel(l.Quota)})
+		}
+	}
 	if data.Admin.Audit, err = s.auditPage(r); err != nil {
-		s.failStore(w, err)
-		return
+		return pageData{}, err
 	}
 	settings := data.Admin
 	settings.MaxUpload = quotaText(s.cfg.MaxUploadBytes)
@@ -247,7 +353,34 @@ func (s *Server) showAdmin(w http.ResponseWriter, r *http.Request, status int, u
 	} else {
 		settings.Invitations = fmt.Sprintf("optional, at most %d an hour", s.cfg.InviteLimit)
 	}
-	s.page(w, status, "admin", data)
+	return data, nil
+}
+
+// quotaLabel writes an account's quota: bytes, 0 for no limit, nil for the server's default.
+func (s *Server) quotaLabel(quota *int64) string {
+	switch {
+	case quota == nil:
+		return "default (" + quotaText(s.cfg.QuotaBytes) + ")"
+	case *quota == 0:
+		return "no limit"
+	}
+	return humanBytes(*quota)
+}
+
+func adminTime(t time.Time) string { return t.Format("2 Jan 2006 15:04") }
+
+// parseQuota reads a quota from a form: a number of megabytes, 0 for no limit, or default (or nothing) for the
+// server's, which is nil.
+func parseQuota(value string) (*int64, bool) {
+	if value == "" || value == "default" {
+		return nil, true
+	}
+	mb, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || mb < 0 || mb > 1<<40 {
+		return nil, false
+	}
+	bytes := mb << 20
+	return &bytes, true
 }
 
 // auditPage reads the page of the audit log the address names with before.
@@ -335,15 +468,10 @@ func (s *Server) adminQuota(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	value := strings.TrimSpace(r.PostFormValue("quota"))
-	var quota *int64
-	if value != "" && value != "default" {
-		mb, err := strconv.ParseInt(value, 10, 64)
-		if err != nil || mb < 0 || mb > 1<<40 {
-			s.showAdmin(w, r, http.StatusBadRequest, user, cookie, "", "The quota is a number of megabytes (0 for no limit) or default, not “"+value+"”.")
-			return
-		}
-		bytes := mb << 20
-		quota = &bytes
+	quota, ok := parseQuota(value)
+	if !ok {
+		s.showAdmin(w, r, http.StatusBadRequest, user, cookie, "", quotaProblem(value))
+		return
 	}
 	if err := s.store.SetQuota(r.Context(), target.ID, quota); err != nil {
 		s.failStore(w, err)
@@ -351,6 +479,182 @@ func (s *Server) adminQuota(w http.ResponseWriter, r *http.Request) {
 	}
 	s.auditInfo(r.Context(), "quota set on the administration page", "user", target.Name, "by", user.Name, "quota", value)
 	http.Redirect(w, r, "/admin?done=quota", http.StatusSeeOther)
+}
+
+func quotaProblem(value string) string {
+	return "The quota is a number of megabytes (0 for no limit) or default, not “" + value + "”."
+}
+
+const (
+	defaultInviteDays = 7
+	maxInviteDays     = 90
+	maxInviteNote     = 100
+)
+
+// adminInviteLink makes an invite link and shows it once; only its hash is stored.
+func (s *Server) adminInviteLink(w http.ResponseWriter, r *http.Request) {
+	user, cookie := s.adminForm(w, r)
+	if user == nil {
+		return
+	}
+	note := strings.TrimSpace(r.PostFormValue("note"))
+	days, quotaValue := strings.TrimSpace(r.PostFormValue("days")), strings.TrimSpace(r.PostFormValue("quota"))
+	again := func(problem string) {
+		data, err := s.adminData(r, user, cookie)
+		if err != nil {
+			s.failStore(w, err)
+			return
+		}
+		data.Error = problem
+		data.Admin.InviteNote, data.Admin.InviteDays, data.Admin.InviteQuota = note, days, quotaValue
+		s.page(w, http.StatusBadRequest, "admin", data)
+	}
+	n, err := strconv.Atoi(days)
+	quota, quotaOK := parseQuota(quotaValue)
+	switch {
+	case !s.cfg.Auth.Local.Registration.InviteLinks():
+		again("Invite links are switched off: set auth.local.registration in config.yaml to invite, approval or true.")
+		return
+	case err != nil || n < 1 || n > maxInviteDays:
+		again(fmt.Sprintf("An invite link works for 1 to %d days, not “%s”.", maxInviteDays, days))
+		return
+	case !quotaOK:
+		again(quotaProblem(quotaValue))
+		return
+	case utf8.RuneCountInString(note) > maxInviteNote:
+		again(fmt.Sprintf("The note has at most %d characters.", maxInviteNote))
+		return
+	}
+	token := randomToken()
+	if err := s.store.AddInviteLink(r.Context(), hashToken(token), user.ID, note, quota, time.Duration(n)*24*time.Hour); err != nil {
+		s.failStore(w, err)
+		return
+	}
+	s.auditInfo(r.Context(), "invite link made on the administration page", "by", user.Name, "days", n, "quota", quotaValue)
+	// redirected, so reloading the page does not make another link; the page shows this one once
+	shown := s.newLinks.put(hashToken(cookie), s.cfg.PublicURL+"/invite?token="+token)
+	http.Redirect(w, r, "/admin?done=invite&link="+shown, http.StatusSeeOther)
+}
+
+// shownOnce keeps values for one browser session to take once, within a few minutes.
+type shownOnce struct {
+	mu     sync.Mutex
+	values map[string]shownValue
+}
+
+type shownValue struct {
+	session, value string
+	until          time.Time
+}
+
+const shownFor = 5 * time.Minute
+
+// put keeps the value for the session and returns the id to take it with.
+func (o *shownOnce) put(session, value string) string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	now := time.Now()
+	if o.values == nil {
+		o.values = map[string]shownValue{}
+	}
+	for id, v := range o.values {
+		if now.After(v.until) {
+			delete(o.values, id)
+		}
+	}
+	id := randomToken()
+	o.values[id] = shownValue{session: session, value: value, until: now.Add(shownFor)}
+	return id
+}
+
+// take returns the value kept under the id for the session and forgets it; empty when there is none.
+func (o *shownOnce) take(session, id string) string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	v, ok := o.values[id]
+	if !ok || v.session != session || time.Now().After(v.until) {
+		return ""
+	}
+	delete(o.values, id)
+	return v.value
+}
+
+// adminWithdrawInviteLink deletes an invite link that was not used yet.
+func (s *Server) adminWithdrawInviteLink(w http.ResponseWriter, r *http.Request) {
+	user, _ := s.adminForm(w, r)
+	if user == nil {
+		return
+	}
+	id, err := strconv.ParseInt(r.PostFormValue("link"), 10, 64)
+	if err == nil {
+		err = s.store.DeleteInviteLink(r.Context(), id)
+	}
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		s.failStore(w, err)
+		return
+	}
+	if err != nil {
+		s.message(w, http.StatusNotFound, "No such invite link", "Open the administration page again; the link may have been used or withdrawn.")
+		return
+	}
+	s.auditInfo(r.Context(), "invite link withdrawn on the administration page", "by", user.Name)
+	http.Redirect(w, r, "/admin?done=withdraw", http.StatusSeeOther)
+}
+
+// adminPendingTarget finds the account waiting for approval that a form names; it answers itself when there is none.
+func (s *Server) adminPendingTarget(w http.ResponseWriter, r *http.Request) (*store.User, *store.User) {
+	user, _ := s.adminForm(w, r)
+	if user == nil {
+		return nil, nil
+	}
+	target, err := s.adminTarget(r)
+	if err == nil && !target.Pending {
+		err = store.ErrNotFound
+	}
+	if err != nil {
+		s.adminPendingFailed(w, err)
+		return nil, nil
+	}
+	return user, target
+}
+
+func (s *Server) adminPendingFailed(w http.ResponseWriter, err error) {
+	if !errors.Is(err, store.ErrNotFound) {
+		s.failStore(w, err)
+		return
+	}
+	s.message(w, http.StatusNotFound, "No such registration", "Open the administration page again; the account may have been approved or deleted already.")
+}
+
+// adminApprove lets an account that waits for approval sign in, and tells it so by mail at a confirmed address.
+func (s *Server) adminApprove(w http.ResponseWriter, r *http.Request) {
+	user, target := s.adminPendingTarget(w, r)
+	if user == nil {
+		return
+	}
+	if err := s.store.Approve(r.Context(), target.ID); err != nil {
+		s.adminPendingFailed(w, err)
+		return
+	}
+	s.auditInfo(r.Context(), "account approved on the administration page", "user", target.Name, "by", user.Name)
+	if target.EmailVerified {
+		s.send(target.Email, "Your BrainSpace sync account is ready", "Hello "+target.Name+",\n\nan administrator approved your account. Sign in from BrainSpace under Settings › Sync.\n")
+	}
+	http.Redirect(w, r, "/admin?done=approve", http.StatusSeeOther)
+}
+
+// adminReject deletes an account that waits for approval.
+func (s *Server) adminReject(w http.ResponseWriter, r *http.Request) {
+	user, target := s.adminPendingTarget(w, r)
+	if user == nil {
+		return
+	}
+	if err := s.store.DeletePending(r.Context(), target.ID); err != nil {
+		s.adminPendingFailed(w, err)
+		return
+	}
+	s.auditInfo(r.Context(), "registration rejected on the administration page; account deleted", "user", target.Name, "by", user.Name)
+	http.Redirect(w, r, "/admin?done=reject", http.StatusSeeOther)
 }
 
 // adminPassword mails the account a link to set a new password, the same link "Forgot your password?" sends. It goes
@@ -408,6 +712,18 @@ func (s *Server) adminMail(w http.ResponseWriter, r *http.Request) {
 		s.auditInfo(r.Context(), "test mail sent from the administration page", "to", to, "by", user.Name)
 		http.Redirect(w, r, "/admin?done=mail", http.StatusSeeOther)
 	}
+}
+
+func registrationText(mode config.Registration) string {
+	switch mode {
+	case config.RegistrationOpen:
+		return "open"
+	case config.RegistrationInvite:
+		return "with an invite link"
+	case config.RegistrationApproval:
+		return "open, approved by an administrator"
+	}
+	return "closed"
 }
 
 // humanBytes writes a byte count as people read it, e.g. "512 MB", "1.5 GB" or "2 KB".

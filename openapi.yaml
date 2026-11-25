@@ -251,13 +251,24 @@ paths:
                       with the redirect `<PUBLIC_URL>/app/callback` (POST `/app/callback` completes it), its refresh
                       token is kept in an HttpOnly, Secure, SameSite=Strict cookie scoped to `/token`, and its event
                       stream opens with an `events-ticket` ticket.
-                    examples: [[share, events, snapshot-owner, oidc-pkce, logout-all, clients, events-ticket, presence, account, sessions, collab, write-limits, login-hint, oidc-available, identities, roles, transfer-ownership, backchannel-logout, account-data, web]]
+                      `registration-mode`: `auth.registrationMode` says who may create an account.
+                    examples: [[share, events, snapshot-owner, oidc-pkce, logout-all, clients, events-ticket, presence, account, sessions, collab, write-limits, login-hint, oidc-available, identities, roles, transfer-ownership, backchannel-logout, account-data, registration-mode, web]]
                   maxUploadBytes: { type: integer }
                   auth:
                     type: object
                     properties:
                       local: { type: boolean }
-                      registration: { type: boolean }
+                      registration: { type: boolean, description: "Whether the sign-in page offers to create an account (`registrationMode` open or approval)." }
+                      registrationMode:
+                        type: string
+                        enum: [closed, open, invite, approval]
+                        description: |
+                          Who may create an account with a password. `closed`: nobody, an administrator adds accounts.
+                          `open`: anyone, on the sign-in page. `invite`: only someone with an invite link from an
+                          administrator, which opens `/invite` in a browser. `approval`: anyone, but the account signs
+                          in only once an administrator approves it; until then the sign-in page says so. Invite links
+                          work with open, invite and approval. Without the feature `registration-mode`, the field is
+                          missing.
                       passwordReset: { type: boolean, description: Whether the server can mail a link to set a new password. }
                       oidc: { type: array, items: { type: object, properties: { id: { type: string }, name: { type: string }, available: { type: boolean, description: "false while the server could not look the provider up; signing in through it is tried again then." } } } }
   /api/v1/me:
