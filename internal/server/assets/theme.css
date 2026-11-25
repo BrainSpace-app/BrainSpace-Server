@@ -1,11 +1,15 @@
 /* The look BrainSpace shares with the sign-in pages of its sync server: colors (light and dark), type, form
-   controls and panels. The server serves this file as it is (server/internal/server/assets/theme.css is a copy:
-   run `pnpm server:assets` after a change here, the server's tests fail until then). Only what a plain page
+   controls and panels. The server serves a copy of this file (BrainSpace-Server, internal/server/assets/: update it
+   with scripts/update-assets.sh there after a change here). Only what a plain page
    can use belongs here; everything about the app's own layout stays in styles.css. */
 :root {
   color-scheme: light dark;
-  --bg-base: #f4f5f9;
-  --surface: #ffffff;
+  --light-bg: #f4f5f9;
+  --light-surface: #ffffff;
+  --dark-bg: #0d0f14;
+  --dark-surface: #161920;
+  --bg-base: var(--light-bg);
+  --surface: var(--light-surface);
   --surface-2-base: #eef0f6;
   --text: #171a22;
   --muted: #697184;
@@ -46,8 +50,8 @@
 :root { --gap: 2rem; --pad: 1.6rem; --sidebar-w: 17.6rem; }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
-    --bg-base: #0d0f14;
-    --surface: #161920;
+    --bg-base: var(--dark-bg);
+    --surface: var(--dark-surface);
     --surface-2-base: #1f232c;
     --text: #e9ebf1;
     --muted: #9099aa;
@@ -65,8 +69,8 @@
   }
 }
 :root[data-theme='dark'] {
-  --bg-base: #0d0f14;
-  --surface: #161920;
+  --bg-base: var(--dark-bg);
+  --surface: var(--dark-surface);
   --surface-2-base: #1f232c;
   --text: #e9ebf1;
   --muted: #9099aa;

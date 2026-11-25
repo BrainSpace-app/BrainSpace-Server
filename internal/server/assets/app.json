@@ -1,9 +1,15 @@
 {
   "repository": "BrainSpace-app/BrainSpace",
   "ref": "feat/sync-server",
-  "commit": "51ea3def6e3c288ee5467f089aa1ecfe7335d9f8",
+  "commit": "02e30d4bae0f739eee350bce1c7d74de121eb2db",
   "files": {
     "theme.css": "src/renderer/src/theme.css",
-    "icon.svg": "resources/icon.svg"
+    "icon.svg": "resources/icon.svg",
+    "shadcnBase.module.css": "src/renderer/src/css/shadcnBase.module.css",
+    "button.module.css": "src/renderer/src/css/button.module.css",
+    "input.module.css": "src/renderer/src/css/input.module.css",
+    "alert.module.css": "src/renderer/src/css/alert.module.css",
+    "badge.module.css": "src/renderer/src/css/badge.module.css",
+    "card.module.css": "src/renderer/src/css/card.module.css"
   }
 }
