@@ -89,6 +89,7 @@ func TestRefused(t *testing.T) {
 		"an invitation limit below 0":       {"", map[string]string{"INVITE_LIMIT": "-1"}, "INVITE_LIMIT"},
 		"audit days that are no number":     {"", map[string]string{"AUDIT_DAYS": "forever"}, "AUDIT_DAYS"},
 		"audit days past a time.Duration":   {"", map[string]string{"AUDIT_DAYS": "999999"}, "AUDIT_DAYS"},
+		"deletion days below 0":             {"", map[string]string{"ACCOUNT_DELETION_DAYS": "-1"}, "ACCOUNT_DELETION_DAYS"},
 		"member writes that are no number":  {"", map[string]string{"MEMBER_WRITES_PER_MINUTE": "-5"}, "MEMBER_WRITES_PER_MINUTE"},
 		"member bytes that are no number":   {"", map[string]string{"MEMBER_MB_PER_DAY": "a lot"}, "MEMBER_MB_PER_DAY"},
 		"member bytes below one upload":     {"", map[string]string{"MEMBER_MB_PER_DAY": "10", "MAX_UPLOAD_MB": "64"}, "at least MAX_UPLOAD_MB"},
@@ -170,6 +171,13 @@ func TestAuditRetention(t *testing.T) {
 	c, err = load(t, "", map[string]string{"AUDIT_DAYS": "0"})
 	if err != nil || c.AuditRetention != 0 {
 		t.Fatalf("none: %+v %v", c, err)
+	}
+	if c.DeletionDelay != 7*24*time.Hour {
+		t.Fatalf("the default deletion delay: %v", c.DeletionDelay)
+	}
+	c, err = load(t, "", map[string]string{"ACCOUNT_DELETION_DAYS": "0"})
+	if err != nil || c.DeletionDelay != 0 {
+		t.Fatalf("deleting at once: %+v %v", c, err)
 	}
 }
 

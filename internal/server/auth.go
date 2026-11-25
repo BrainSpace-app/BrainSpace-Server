@@ -336,6 +336,9 @@ type pageData struct {
 	Decks       []deckRow
 	// Shared names the account's decks that its deletion deletes for others too
 	Shared []string
+	// DeletionWait is how long a deleted account waits before it is deleted for good, empty for not at all;
+	// DeleteAt when an account marked for deletion is deleted
+	DeletionWait, DeleteAt string
 	// Account links back to the account page on a message page, when the window has its session there
 	Account bool
 	// Admin is the administration page's data; nil on the other pages
@@ -517,6 +520,12 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, request *store.A
 	}
 	if request.ForAccount {
 		s.finishAccount(w, r, request, user, "", "", next)
+		return
+	}
+	if user.Deleting() {
+		s.auditWarn(r.Context(), "sign-in to an account marked for deletion", "user", user.Name, "with", with, "address", s.clientIP(r))
+		s.message(w, http.StatusForbidden, "Account to be deleted", "This account is deleted for good on "+deletionTime(user.DeleteAt)+
+			". To keep it, sign in on the account page at "+s.cfg.PublicURL+"/account before then.")
 		return
 	}
 	provider := with

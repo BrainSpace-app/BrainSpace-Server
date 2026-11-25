@@ -139,12 +139,17 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request) {
 		s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID, ForAccount: true, Next: safeNext(r.URL.Query().Get("next"))})
 		return
 	}
+	if user.Deleting() {
+		s.deletingPage(w, http.StatusOK, user, cookie, "")
+		return
+	}
 	s.accountPage(w, r, http.StatusOK, user, cookie, r.URL.Query().Get("done"), "")
 }
 
 var accountNotices = map[string]string{
 	"name":      "Your user name is changed.",
 	"display":   "Your display name is changed.",
+	"kept":      "Your account is kept. Sign in to the apps again.",
 	"password":  "Your password is changed. Your other devices were signed out.",
 	"email":     "Your email address is changed.",
 	"emailsent": "Check your mail: open the link we sent to the new address to change it. It works for a day.",

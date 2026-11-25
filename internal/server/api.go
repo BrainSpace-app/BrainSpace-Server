@@ -51,7 +51,8 @@ func (s *Server) info(w http.ResponseWriter, _ *http.Request) {
 			"passwordReset":    s.cfg.Auth.Local.Enabled && s.mail != nil,
 			"oidc":             providers,
 		},
-		"maxUploadBytes": s.cfg.MaxUploadBytes,
+		"maxUploadBytes":      s.cfg.MaxUploadBytes,
+		"accountDeletionDays": int(s.cfg.DeletionDelay.Hours() / 24),
 	})
 }
 
@@ -446,7 +447,11 @@ func mediaDir(dataDir string, docPK int64) string {
 // with, and returns the documents. An image folder that cannot be removed stays noted in the database
 // (store.MediaCleanups) for RemoveLeftImages to try again; the error tells which.
 func DeleteAccount(ctx context.Context, st *store.Store, dataDir string, userID int64) ([]store.DeletedDoc, error) {
-	docs, err := st.DeleteUser(ctx, userID)
+	return removeAccount(ctx, st, dataDir, func() ([]store.DeletedDoc, error) { return st.DeleteUser(ctx, userID) })
+}
+
+func removeAccount(ctx context.Context, st *store.Store, dataDir string, del func() ([]store.DeletedDoc, error)) ([]store.DeletedDoc, error) {
+	docs, err := del()
 	if err != nil {
 		return nil, err
 	}

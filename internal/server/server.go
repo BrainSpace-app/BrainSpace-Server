@@ -32,7 +32,7 @@ const APIVersion = 1
 
 // Features names the optional abilities of this server, which /api/v1/info lists. An app uses one only when the
 // server lists it; openapi.yaml says what each one means.
-var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients", "events-ticket", "presence", "account", "sessions", "collab", "write-limits", "login-hint", "oidc-available", "identities", "roles", "transfer-ownership", "backchannel-logout", "account-data", "registration-mode", "display-name"}
+var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients", "events-ticket", "presence", "account", "sessions", "collab", "write-limits", "login-hint", "oidc-available", "identities", "roles", "transfer-ownership", "backchannel-logout", "account-data", "registration-mode", "display-name", "deletion-delay"}
 
 // WebAppFeature is the ability the web app at /app/ needs, listed in /api/v1/info only while the server serves it.
 const WebAppFeature = "web"
@@ -307,6 +307,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /account/export", s.limited(s.accountExportPage))
 	mux.HandleFunc("GET /account/delete", s.limited(s.accountDeletePage))
 	mux.HandleFunc("POST /account/delete", s.limited(s.accountDelete))
+	mux.HandleFunc("POST /account/keep", s.accountKeep)
 	mux.HandleFunc("GET /account/email/confirm", s.limited(s.confirmEmail))
 	mux.HandleFunc("GET /account/signed-out", s.signedOut)
 	mux.HandleFunc("GET /account/devices", s.limited(s.accountDevices))

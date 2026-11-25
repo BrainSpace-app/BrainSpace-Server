@@ -423,6 +423,13 @@ Deleting an account deletes every deck it owns, also for the others it is shared
 deck is gone for them, as are open invitations to it. `user delete` and the deletion page name those decks first. To
 keep a deck for the others, the owner offers it to a member with `write` beforehand and lets them take it over.
 
+When the owner deletes the account themselves, on the account page or in an app, it waits `ACCOUNT_DELETION_DAYS`
+(in `.env`, default 7, 0 for deleting at once) before it is deleted for good: it is signed out everywhere at once,
+cannot sign in to the apps meanwhile, and a confirmed address gets a mail that says when it goes. Signing in on the
+account page in that time shows the date and a button that keeps the account; the decks stay as they were. The
+server deletes the accounts whose time is up within ten minutes, as it would have at once; `user list` shows the
+waiting ones with their date. `user delete` and the administration page delete at once.
+
 The images of the deleted decks are removed from `media/` right after. A folder that cannot be removed (for example
 because of its permissions) does not stop the deletion: it is noted in the table `media_cleanup` with the number of
 tries and the last error, logged as an error, and the server tries again when it starts and every hour, until the

@@ -906,6 +906,16 @@ type DeletedDoc struct {
 // DeleteUser deletes an account with its documents, for every member of them, and returns the documents, whose
 // images the caller removes.
 func (s *Store) DeleteUser(ctx context.Context, id int64) ([]DeletedDoc, error) {
+	return s.deleteUser(ctx, id, "", nil)
+}
+
+// DeleteDueUser deletes an account as DeleteUser does, but only while it is marked for deletion at or before the
+// given time; ErrNotFound when it is not, e.g. because its owner kept it meanwhile.
+func (s *Store) DeleteDueUser(ctx context.Context, id int64, at time.Time) ([]DeletedDoc, error) {
+	return s.deleteUser(ctx, id, ` AND delete_at <> 0 AND delete_at <= ?`, []any{at.UnixMilli()})
+}
+
+func (s *Store) deleteUser(ctx context.Context, id int64, condition string, args []any) ([]DeletedDoc, error) {
 	var docs []DeletedDoc
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		query := `SELECT pk, id FROM docs WHERE owner_id = ? ORDER BY pk`
@@ -958,7 +968,7 @@ func (s *Store) DeleteUser(ctx context.Context, id int64) ([]DeletedDoc, error) 
 			SELECT d.pk, u.name, ? FROM docs d JOIN users u ON u.id = d.owner_id WHERE d.owner_id = ?`, now(), id); err != nil {
 			return err
 		}
-		n, err := s.exec(ctx, tx, `DELETE FROM users WHERE id = ?`, id)
+		n, err := s.exec(ctx, tx, `DELETE FROM users WHERE id = ?`+condition, append([]any{id}, args...)...)
 		if err == nil && n == 0 {
 			return ErrNotFound
 		}

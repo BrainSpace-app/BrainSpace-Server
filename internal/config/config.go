@@ -185,6 +185,9 @@ type Config struct {
 	InviteLimit int
 	// AuditRetention is how long the audit log keeps its events in the database; 0 keeps none there.
 	AuditRetention time.Duration
+	// DeletionDelay is how long an account its owner deleted waits before it is deleted for good, during which the
+	// owner can keep it; 0 deletes it at once.
+	DeletionDelay time.Duration
 	// TrustedProxies are the reverse proxies whose X-Forwarded-For names the client's address.
 	TrustedProxies []netip.Prefix
 	// CORSOrigins are the web origins, like https://app.example.org, whose pages may call the API.
@@ -321,6 +324,11 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("AUDIT_DAYS must be a number of days up to %d, not %q", maxAuditDays, os.Getenv("AUDIT_DAYS"))
 	}
 	c.AuditRetention = time.Duration(auditDays) * 24 * time.Hour
+	deletionDays, err := strconv.Atoi(env("ACCOUNT_DELETION_DAYS", "7"))
+	if err != nil || deletionDays < 0 || deletionDays > maxAuditDays {
+		return nil, fmt.Errorf("ACCOUNT_DELETION_DAYS must be a number of days up to %d, not %q", maxAuditDays, os.Getenv("ACCOUNT_DELETION_DAYS"))
+	}
+	c.DeletionDelay = time.Duration(deletionDays) * 24 * time.Hour
 	if c.TrustedProxies, err = prefixes(env("TRUSTED_PROXY", "")); err != nil {
 		return nil, err
 	}

@@ -44,6 +44,11 @@
 - An account has an optional display name besides its user name (feature `display-name`): `/api/v1/me` returns it
   as `displayName`, and `PUT /api/v1/account/display-name` and the account page at `/account` change it. The
   account's download names it too.
+- An account its owner deletes, through `DELETE /api/v1/account` or on the account page, waits `ACCOUNT_DELETION_DAYS`
+  (default 7, 0 for at once) before it is deleted for good (feature `deletion-delay`, `accountDeletionDays` in
+  `/api/v1/info`). It is signed out everywhere at once and cannot sign in to the apps meanwhile; signing in on the
+  account page offers to keep it, and a confirmed address is mailed the date. `user delete` still deletes at once, and
+  `user list` shows the accounts that wait.
 - Stored password hashes whose parameters cost much more than the server's own (more than four times the memory
   times passes), or that are not written exactly in the usual format, are refused.
 - Request bodies have 10 minutes to arrive (more with a `MAX_UPLOAD_MB` above 64) and get `408` after that, and idle

@@ -102,6 +102,7 @@ func serve(ctx context.Context, cfg *config.Config, st *store.Store) error {
 	httpServer := &http.Server{Addr: cfg.Listen, Handler: srv.Handler(), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: 2 * time.Minute}
 	failed := make(chan error, 1)
 	go srv.RemoveLeftImages(ctx)
+	go srv.DeleteDueAccounts(ctx)
 	go func() {
 		database := "SQLite"
 		if cfg.DatabaseURL != "" {
@@ -175,6 +176,8 @@ func user(ctx context.Context, cfg *config.Config, st *store.Store, args []strin
 			switch {
 			case u.Pending:
 				state += "  (waiting for approval)"
+			case u.Deleting():
+				state += "  (to be deleted " + u.DeleteAt.UTC().Format(time.DateOnly) + ")"
 			case u.Disabled:
 				state += "  (blocked)"
 			}

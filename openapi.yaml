@@ -254,8 +254,15 @@ paths:
                       `registration-mode`: `auth.registrationMode` says who may create an account.
                       `display-name`: `/api/v1/me` has `displayName`, which `PUT /api/v1/account/display-name` and
                       the account page at `/account` change.
-                    examples: [[share, events, snapshot-owner, oidc-pkce, logout-all, clients, events-ticket, presence, account, sessions, collab, write-limits, login-hint, oidc-available, identities, roles, transfer-ownership, backchannel-logout, account-data, registration-mode, display-name, web]]
+                      `deletion-delay`: `DELETE /api/v1/account` waits `accountDeletionDays` before the account is
+                      deleted for good, during which its owner keeps it on the account page.
+                    examples: [[share, events, snapshot-owner, oidc-pkce, logout-all, clients, events-ticket, presence, account, sessions, collab, write-limits, login-hint, oidc-available, identities, roles, transfer-ownership, backchannel-logout, account-data, registration-mode, display-name, deletion-delay, web]]
                   maxUploadBytes: { type: integer }
+                  accountDeletionDays:
+                    type: integer
+                    description: |
+                      With the feature `deletion-delay`: how many days an account its owner deleted waits before it
+                      is deleted for good, 0 for at once.
                   auth:
                     type: object
                     properties:
@@ -362,9 +369,11 @@ paths:
       description: |
         The account's password in the body; wrong ones are counted and waited on like wrong sign-in passwords
         (429 with `Retry-After`). An account without a password (one that signs in through a provider only) is
-        refused until one is set. Done (204): the account and the decks it owns, with their updates and images, are
-        gone, also for the members of its shared decks, whose apps get `event: doc` for each of them (and invitees
-        `event: invitations`), and every sign-in of the account ends. To keep a deck for the others, hand it over first
+        refused until one is set. Done (204): every sign-in of the account ends, and the account and the decks it
+        owns, with their updates and images, are gone, also for the members of its shared decks, whose apps get
+        `event: doc` for each of them (and invitees `event: invitations`). With `accountDeletionDays` above 0 (feature
+        `deletion-delay`), that happens only after so many days: until then the account cannot sign in to the apps
+        (the sign-in page says so), and signing in on the account page at `/account` offers to keep it. To keep a deck for the others, hand it over first
         (`POST /api/v1/docs/{doc}/owner`). The account page at `/account` has the same deletion at
         `/account/delete`, which names the shared decks first.
       requestBody: { content: { application/json: { schema: { type: object, required: [password], properties: { password: { type: string } } } } } }
