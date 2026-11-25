@@ -30,40 +30,40 @@ const (
 
 var _ = must(pages.Parse(`
 {{define "account"}}{{template "head" .}}
-<h1>Your account</h1>
-<p class="muted small host">{{.Name}} on {{.Host}}</p>
+<div {{card "header"}}><h1 {{card "title"}}>Your account</h1><p {{card "description" "host"}}>{{.Name}} on {{.Host}}</p></div>
+<div {{card "content" "body"}}>
 {{template "accountNav" .}}
-{{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{end}}
-{{if .Info}}<p class="notice info" role="status">{{.Info}}</p>{{end}}
+{{template "error" .Error}}
+{{template "info" .Info}}
 
 <form method="post" action="/account/name" class="form-grid">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <label><span>User name <span class="hint">· others enter it to share a deck with you</span></span><input name="username" autocomplete="nickname" autocapitalize="none" spellcheck="false" required value="{{.Name}}"></label>
-  <button>Change user name</button>
+  <label><span>User name <span class="hint">· others enter it to share a deck with you</span></span><input {{input}} name="username" autocomplete="nickname" autocapitalize="none" spellcheck="false" required value="{{.Name}}"></label>
+  <button {{button "outline" "default"}}>Change user name</button>
 </form>
 <p class="muted small">The decks shared with you stay shared. People who share with you later need the new name.</p>
 
 <form method="post" action="/account/display-name" class="form-grid">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <label><span>Display name <span class="hint">· optional, how you are called besides your user name</span></span><input name="display" autocomplete="name" maxlength="64" value="{{.DisplayName}}"></label>
-  <button>Change display name</button>
+  <label><span>Display name <span class="hint">· optional, how you are called besides your user name</span></span><input {{input}} name="display" autocomplete="name" maxlength="64" value="{{.DisplayName}}"></label>
+  <button {{button "outline" "default"}}>Change display name</button>
 </form>
 
 <form method="post" action="/account/email" class="form-grid">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <label><span>Email {{if and .Email (not .Confirmed)}}<span class="hint">· not confirmed</span>{{end}}</span><input name="email" type="email" autocomplete="email" required value="{{.Email}}"></label>
-  {{if .HasPassword}}<label>Current password<input name="current" type="password" autocomplete="current-password" required></label>{{end}}
-  <button>Change email</button>
+  <label><span>Email {{if and .Email (not .Confirmed)}} <span {{badge "outline"}}>not confirmed</span>{{end}}</span><input {{input}} name="email" type="email" autocomplete="email" required value="{{.Email}}"></label>
+  {{if .HasPassword}}<label>Current password<input {{input}} name="current" type="password" autocomplete="current-password" required></label>{{end}}
+  <button {{button "outline" "default"}}>Change email</button>
 </form>
 
 <h2>Password</h2>
 {{if .HasPassword}}
 <form method="post" action="/account/password" class="form-grid">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <label>Current password<input name="current" type="password" autocomplete="current-password" required></label>
-  <label><span>New password <span class="hint">· at least 10 characters</span></span><input name="password" type="password" autocomplete="new-password" required minlength="10"></label>
-  <label>Repeat the new password<input name="repeat" type="password" autocomplete="new-password" required minlength="10"></label>
-  <button>Change password</button>
+  <label>Current password<input {{input}} name="current" type="password" autocomplete="current-password" required></label>
+  <label><span>New password <span class="hint">· at least 10 characters</span></span><input {{input}} name="password" type="password" autocomplete="new-password" required minlength="10"></label>
+  <label>Repeat the new password<input {{input}} name="repeat" type="password" autocomplete="new-password" required minlength="10"></label>
+  <button {{button "outline" "default"}}>Change password</button>
 </form>
 <p class="muted small">Changing it signs out your other devices. Your sync password, which encrypts your decks, stays as it is.</p>
 {{else}}
@@ -76,8 +76,8 @@ var _ = must(pages.Parse(`
 
 <form method="post" action="/account/logout" class="row">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <button name="at" value="">Sign out</button>
-  {{if .SignOutAt}}<button name="at" value="provider">Sign out at {{.SignOutAt}} too</button>{{end}}
+  <button {{button "outline" "default"}} name="at" value="">Sign out</button>
+  {{if .SignOutAt}}<button {{button "outline" "default"}} name="at" value="provider">Sign out at {{.SignOutAt}} too</button>{{end}}
 </form>
 {{if .IsAdmin}}<p class="row small"><a href="/admin">Administration</a></p>{{end}}
 {{template "foot" .}}{{end}}

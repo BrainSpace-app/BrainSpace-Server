@@ -1113,7 +1113,7 @@ func TestPagesLookLikeTheApp(t *testing.T) {
 	if strings.Contains(page, "<style") || strings.Contains(page, "style=") {
 		t.Error("the page has styles of its own")
 	}
-	for name, kind := range map[string]string{"theme.css": "text/css; charset=utf-8", "pages.css": "text/css; charset=utf-8", "icon.svg": "image/svg+xml"} {
+	for name, kind := range map[string]string{"theme.css": "text/css; charset=utf-8", "components.css": "text/css; charset=utf-8", "pages.css": "text/css; charset=utf-8", "icon.svg": "image/svg+xml"} {
 		address := "/assets/" + name + "?v=" + look
 		if !strings.Contains(page, `"`+address+`"`) {
 			t.Errorf("the page does not use %s", address)
@@ -1128,13 +1128,22 @@ func TestPagesLookLikeTheApp(t *testing.T) {
 			t.Errorf("%s: %d %s, %d bytes", name, res.StatusCode, res.Header.Get("Content-Type"), len(body))
 		}
 	}
-	res, err := http.Get(f.server.URL + "/assets/auth.go")
-	if err != nil {
-		t.Fatal(err)
+	// the controls are the app's components, with the attributes the app gives them
+	for _, want := range []string{`<button data-slot="button" data-variant="default" data-size="default" class="button-button button-variant-default button-size-default">Sign in</button>`,
+		`<input data-slot="input" class="input-input" name="username"`, `<div data-slot="card" class="card-card page">`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the sign-in page lacks %s", want)
+		}
 	}
-	res.Body.Close()
-	if res.StatusCode != 404 {
-		t.Errorf("a file that is no asset: %d", res.StatusCode)
+	for _, name := range []string{"auth.go", "button.module.css"} {
+		res, err := http.Get(f.server.URL + "/assets/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != 404 {
+			t.Errorf("/assets/%s: %d", name, res.StatusCode)
+		}
 	}
 }
 
@@ -1157,7 +1166,11 @@ func TestAssetsAreTheApps(t *testing.T) {
 	if app.Repository == "" || app.Ref == "" || !regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(app.Commit) {
 		t.Errorf("assets/app.json names no repository, ref and commit: %+v", app)
 	}
-	for _, copied := range []string{"theme.css", "icon.svg"} {
+	copies := []string{"theme.css", "icon.svg"}
+	for _, module := range componentModules {
+		copies = append(copies, module+".module.css")
+	}
+	for _, copied := range copies {
 		if app.Files[copied] == "" {
 			t.Errorf("assets/app.json does not say where assets/%s comes from", copied)
 		}
@@ -1167,10 +1180,29 @@ func TestAssetsAreTheApps(t *testing.T) {
 	}
 	// what the pages lay out with is in the app's stylesheet
 	theme, _ := assetFiles.ReadFile("assets/theme.css")
-	for _, want := range []string{"--accent:", "prefers-color-scheme: dark", "button.primary", ".panel", ".form-grid", "a.button"} {
+	for _, want := range []string{"--accent:", "prefers-color-scheme: dark", ".form-grid", ".muted", ".small"} {
 		if !bytes.Contains(theme, []byte(want)) {
 			t.Errorf("the app's stylesheet lacks %q, which the pages use", want)
 		}
+	}
+}
+
+// the classes the template functions name are in the app's components
+func TestComponentsAreTheAppsModules(t *testing.T) {
+	for _, class := range []string{".button-button", ".button-variant-destructive", ".button-size-sm", ".input-input", ".alert-alert",
+		".alert-variant-destructive", ".alert-alertDescription", ".badge-badge", ".badge-variant-outline", ".card-card", ".card-cardHeader",
+		".card-cardTitle", ".card-cardDescription", ".card-cardContent", "button[data-slot]"} {
+		if !bytes.Contains(componentsCSS, []byte(class+" ")) && !bytes.Contains(componentsCSS, []byte(class+",")) {
+			t.Errorf("components.css lacks %s", class)
+		}
+	}
+	if bytes.Contains(componentsCSS, []byte(":global")) {
+		t.Error("components.css keeps :global")
+	}
+	got := string(scopeModule("button", []byte(`/* a .comment */ .button { gap: .5rem; width: 0.75rem; background: url("a.svg"); &:has(>.icon) {} } :global(.page) .x {}`)))
+	want := `/* a .comment */ .button-button { gap: .5rem; width: 0.75rem; background: url("a.svg"); &:has(>.button-icon) {} } .page .button-x {}`
+	if got != want {
+		t.Errorf("scopeModule:\n got %s\nwant %s", got, want)
 	}
 }
 

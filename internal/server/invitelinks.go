@@ -13,16 +13,16 @@ import (
 
 var _ = must(pages.Parse(`
 {{define "invite"}}{{template "head" .}}
-<h1>Create an account</h1>
-<p class="muted small host">You are invited to sync with {{.Host}}</p>
-{{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{end}}
+<div {{card "header"}}><h1 {{card "title"}}>Create an account</h1><p {{card "description" "host"}}>You are invited to sync with {{.Host}}</p></div>
+<div {{card "content" "body"}}>
+{{template "error" .Error}}
 <form method="post" action="/invite" class="form-grid">
   <input type="hidden" name="token" value="{{.Token}}">
-  <label>Email<input name="email" type="email" autocomplete="email" required autofocus value="{{.Email}}"></label>
-  <label><span>User name <span class="hint">· others enter it to share a deck with you</span></span><input name="username" autocomplete="nickname" autocapitalize="none" spellcheck="false" required value="{{.Name}}"></label>
-  <label><span>Password <span class="hint">· at least 10 characters</span></span><input name="password" type="password" autocomplete="new-password" required minlength="10"></label>
-  <label>Repeat the password<input name="repeat" type="password" autocomplete="new-password" required minlength="10"></label>
-  <button class="primary">Create account</button>
+  <label>Email<input {{input}} name="email" type="email" autocomplete="email" required autofocus value="{{.Email}}"></label>
+  <label><span>User name <span class="hint">· others enter it to share a deck with you</span></span><input {{input}} name="username" autocomplete="nickname" autocapitalize="none" spellcheck="false" required value="{{.Name}}"></label>
+  <label><span>Password <span class="hint">· at least 10 characters</span></span><input {{input}} name="password" type="password" autocomplete="new-password" required minlength="10"></label>
+  <label>Repeat the password<input {{input}} name="repeat" type="password" autocomplete="new-password" required minlength="10"></label>
+  <button {{button "default" "default"}}>Create account</button>
 </form>
 <p class="muted small">The link works for one account. Afterwards, enter this server's address in BrainSpace under Settings › Sync and sign in.</p>
 {{template "foot" .}}{{end}}

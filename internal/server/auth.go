@@ -121,48 +121,54 @@ func ValidName(name string) bool { return namePattern.MatchString(name) }
 
 // --- the pages ---
 
-// The pages look like the app they open in: assets/theme.css (colors, light and dark, type, controls, panels) and
-// assets/icon.svg are copies of the app's own files, at the app commit assets/app.json names; update them with
-// scripts/update-assets.sh. assets/pages.css only lays the pages out.
-var pages = template.Must(template.New("pages").Parse(`
+// The pages look like the app they open in: assets/theme.css (colors, light and dark, type, panels), the CSS
+// modules of the app's shadcn components (components.go) and assets/icon.svg are copies of the app's own files, at
+// the app commit assets/app.json names; update them with scripts/update-assets.sh. assets/pages.css only lays the
+// pages out, as the app's own CSS modules do.
+var pages = template.Must(template.New("pages").Funcs(componentFuncs).Parse(`
 {{define "head"}}<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.Title}} · BrainSpace</title>
 <link rel="icon" href="/assets/icon.svg?v={{.Look}}">
 <link rel="stylesheet" href="/assets/theme.css?v={{.Look}}">
+<link rel="stylesheet" href="/assets/components.css?v={{.Look}}">
 <link rel="stylesheet" href="/assets/pages.css?v={{.Look}}">
-</head><body><main{{if .Wide}} class="wide"{{end}}>
+</head><body><main{{if .Wide}} class="wide{{if .Admin}} admin{{end}}"{{end}}>
 <div class="brand"><img src="/assets/icon.svg?v={{.Look}}" alt=""><span>BrainSpace</span></div>
-<div class="panel">{{end}}
+<div {{card "" "page"}}>{{end}}
 
 {{define "foot"}}</div>
+</div>
 <p class="muted small foot">Your decks are encrypted on your device. This server cannot read them.</p>
 </main></body></html>{{end}}
 
+{{define "error"}}{{if .}}<div {{alert "destructive"}}><div {{alertDescription}}>{{.}}</div></div>{{end}}{{end}}
+{{define "info"}}{{if .}}<div {{alert "default"}}><div {{alertDescription}}>{{.}}</div></div>{{end}}{{end}}
+
 {{define "login"}}{{template "head" .}}
-<h1>Sign in</h1>
-<p class="muted small host">to sync with {{.Host}}</p>
-{{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{end}}
-{{if .Info}}<p class="notice info" role="status">{{.Info}}</p>{{end}}
+<div {{card "header"}}><h1 {{card "title"}}>Sign in</h1><p {{card "description" "host"}}>to sync with {{.Host}}</p></div>
+<div {{card "content" "body"}}>
+{{template "error" .Error}}
+{{template "info" .Info}}
 {{if .Unverified}}
 <form method="post" action="/verify/resend" class="inline">
   <input type="hidden" name="request" value="{{.Request}}">
   <input type="hidden" name="login" value="{{.Name}}">
-  <p class="small">No mail? <button class="link">Send the link again</button></p>
+  <p class="small">No mail? <button {{button "link" "xs" "inline"}}>Send the link again</button></p>
 </form>
 {{end}}
 {{if .Local}}
 <form method="post" action="/login" class="form-grid">
   <input type="hidden" name="request" value="{{.Request}}">
   {{if .Next}}<input type="hidden" name="next" value="{{.Next}}">{{end}}
-  <label>Email or user name<input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus value="{{.Name}}"></label>
-  <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
-  <button class="primary">Sign in</button>
+  <label>Email or user name<input {{input}} name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus value="{{.Name}}"></label>
+  <label>Password<input {{input}} name="password" type="password" autocomplete="current-password" required></label>
+  <button {{button "default" "default"}}>Sign in</button>
 </form>
 {{end}}
 {{if and .Local .Providers}}<p class="or small">or</p>{{end}}
 {{if .Providers}}<div class="providers">
-  {{range .Providers}}<a class="button" href="/oidc/{{.ID}}/start{{if $.ForAccount}}?account=1{{end}}">Continue with {{.Name}}</a>{{end}}
+  {{range .Providers}}<a {{button "outline" "default"}} href="/oidc/{{.ID}}/start{{if $.ForAccount}}?account=1{{end}}">Continue with {{.Name}}</a>{{end}}
 </div>{{end}}
 {{if .Local}}{{if or .Registration .Reset}}<p class="row small">
   {{if .Reset}}<a href="/forgot">Forgot your password?</a>{{end}}
@@ -171,90 +177,91 @@ var pages = template.Must(template.New("pages").Parse(`
 {{template "foot" .}}{{end}}
 
 {{define "register"}}{{template "head" .}}
-<h1>Create an account</h1>
-<p class="muted small host">on {{.Host}}</p>
-{{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{end}}
+<div {{card "header"}}><h1 {{card "title"}}>Create an account</h1><p {{card "description" "host"}}>on {{.Host}}</p></div>
+<div {{card "content" "body"}}>
+{{template "error" .Error}}
 <form method="post" action="/register" class="form-grid">
   <input type="hidden" name="request" value="{{.Request}}">
-  <label>Email<input name="email" type="email" autocomplete="email" required autofocus value="{{.Email}}"></label>
-  <label><span>User name <span class="hint">· others enter it to share a deck with you</span></span><input name="username" autocomplete="nickname" autocapitalize="none" spellcheck="false" required value="{{.Name}}"></label>
-  <label><span>Password <span class="hint">· at least 10 characters</span></span><input name="password" type="password" autocomplete="new-password" required minlength="10"></label>
-  <label>Repeat the password<input name="repeat" type="password" autocomplete="new-password" required minlength="10"></label>
-  <button class="primary">Create account</button>
+  <label>Email<input {{input}} name="email" type="email" autocomplete="email" required autofocus value="{{.Email}}"></label>
+  <label><span>User name <span class="hint">· others enter it to share a deck with you</span></span><input {{input}} name="username" autocomplete="nickname" autocapitalize="none" spellcheck="false" required value="{{.Name}}"></label>
+  <label><span>Password <span class="hint">· at least 10 characters</span></span><input {{input}} name="password" type="password" autocomplete="new-password" required minlength="10"></label>
+  <label>Repeat the password<input {{input}} name="repeat" type="password" autocomplete="new-password" required minlength="10"></label>
+  <button {{button "default" "default"}}>Create account</button>
 </form>
 <p class="small"><a href="/login">Back to signing in</a></p>
 {{template "foot" .}}{{end}}
 
 {{define "forgot"}}{{template "head" .}}
-<h1>Forgot your password?</h1>
-<p class="muted small host">Enter the email address of your account on {{.Host}}. We send you a link to set a new password.</p>
-{{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{end}}
+<div {{card "header"}}><h1 {{card "title"}}>Forgot your password?</h1><p {{card "description" "host"}}>Enter the email address of your account on {{.Host}}. We send you a link to set a new password.</p></div>
+<div {{card "content" "body"}}>
+{{template "error" .Error}}
 <form method="post" action="/forgot" class="form-grid">
-  <label>Email<input name="email" type="email" autocomplete="email" required autofocus value="{{.Email}}"></label>
-  <button class="primary">Send the link</button>
+  <label>Email<input {{input}} name="email" type="email" autocomplete="email" required autofocus value="{{.Email}}"></label>
+  <button {{button "default" "default"}}>Send the link</button>
 </form>
 <p class="small"><a href="/login">Back to signing in</a></p>
 {{template "foot" .}}{{end}}
 
 {{define "reset"}}{{template "head" .}}
-<h1>Set a new password</h1>
-<p class="muted small host">for {{.Name}} on {{.Host}}</p>
-{{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{end}}
+<div {{card "header"}}><h1 {{card "title"}}>Set a new password</h1><p {{card "description" "host"}}>for {{.Name}} on {{.Host}}</p></div>
+<div {{card "content" "body"}}>
+{{template "error" .Error}}
 <form method="post" action="/reset" class="form-grid">
   <input type="hidden" name="token" value="{{.Token}}">
-  <label><span>New password <span class="hint">· at least 10 characters</span></span><input name="password" type="password" autocomplete="new-password" required minlength="10" autofocus></label>
-  <label>Repeat the password<input name="repeat" type="password" autocomplete="new-password" required minlength="10"></label>
-  <button class="primary">Set password</button>
+  <label><span>New password <span class="hint">· at least 10 characters</span></span><input {{input}} name="password" type="password" autocomplete="new-password" required minlength="10" autofocus></label>
+  <label>Repeat the password<input {{input}} name="repeat" type="password" autocomplete="new-password" required minlength="10"></label>
+  <button {{button "default" "default"}}>Set password</button>
 </form>
 <p class="muted small">This changes the password of your account. Your sync password, which encrypts your decks, stays as it is.</p>
 {{template "foot" .}}{{end}}
 
 {{define "linkProve"}}{{template "head" .}}
-<h1>Confirm it is you</h1>
-<p class="muted small host">{{.Message}}</p>
-{{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{end}}
+<div {{card "header"}}><h1 {{card "title"}}>Confirm it is you</h1><p {{card "description" "host"}}>{{.Message}}</p></div>
+<div {{card "content" "body"}}>
+{{template "error" .Error}}
 {{if .PasswordProof}}
 <form method="post" action="/link/prove" class="form-grid">
   <input type="hidden" name="request" value="{{.Request}}">
-  <label>Password of {{.Name}}<input name="password" type="password" autocomplete="current-password" required autofocus></label>
-  <button class="primary">Continue</button>
+  <label>Password of {{.Name}}<input {{input}} name="password" type="password" autocomplete="current-password" required autofocus></label>
+  <button {{button "default" "default"}}>Continue</button>
 </form>
 {{end}}
 {{if and .PasswordProof .LinkProviders}}<p class="or small">or</p>{{end}}
 {{if .LinkProviders}}<div class="providers">
-  {{range .LinkProviders}}<a class="button" href="/oidc/{{.ID}}/start?link=1">Continue with {{.Name}}</a>{{end}}
+  {{range .LinkProviders}}<a {{button "outline" "default"}} href="/oidc/{{.ID}}/start?link=1">Continue with {{.Name}}</a>{{end}}
 </div>{{end}}
 <p class="muted small">If you did not start this in BrainSpace yourself, close this window.</p>
 {{template "foot" .}}{{end}}
 
 {{define "linkContinue"}}{{template "head" .}}
-<h1>Link {{.Name}}</h1>
-<p class="muted small host">It is you. Now sign in to the {{.Name}} account to link.</p>
-<div class="providers"><a class="button primary" href="{{.Continue}}">Continue with {{.Name}}</a></div>
+<div {{card "header"}}><h1 {{card "title"}}>Link {{.Name}}</h1><p {{card "description" "host"}}>It is you. Now sign in to the {{.Name}} account to link.</p></div>
+<div {{card "content" "body"}}>
+<div class="providers"><a {{button "default" "default"}} href="{{.Continue}}">Continue with {{.Name}}</a></div>
 {{template "foot" .}}{{end}}
 
 {{define "linkPassword"}}{{template "head" .}}
-<h1>Set a password</h1>
-<p class="muted small host">for {{.Name}} on {{.Host}}</p>
-{{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{end}}
+<div {{card "header"}}><h1 {{card "title"}}>Set a password</h1><p {{card "description" "host"}}>for {{.Name}} on {{.Host}}</p></div>
+<div {{card "content" "body"}}>
+{{template "error" .Error}}
 <form method="post" action="/link/password" class="form-grid">
   <input type="hidden" name="request" value="{{.Request}}">
-  <label><span>Password <span class="hint">· at least 10 characters</span></span><input name="password" type="password" autocomplete="new-password" required minlength="10" autofocus></label>
-  <label>Repeat the password<input name="repeat" type="password" autocomplete="new-password" required minlength="10"></label>
-  <button class="primary">Set password</button>
+  <label><span>Password <span class="hint">· at least 10 characters</span></span><input {{input}} name="password" type="password" autocomplete="new-password" required minlength="10" autofocus></label>
+  <label>Repeat the password<input {{input}} name="repeat" type="password" autocomplete="new-password" required minlength="10"></label>
+  <button {{button "default" "default"}}>Set password</button>
 </form>
 <p class="muted small">With it, the account signs in with its user name or address and this password too, also without the provider.</p>
 {{template "foot" .}}{{end}}
 
 {{define "message"}}{{template "head" .}}
-<h1>{{.Title}}</h1>
+<div {{card "header"}}><h1 {{card "title"}}>{{.Title}}</h1></div>
+<div {{card "content" "body"}}>
 <p>{{.Message}}</p>
 {{if .Back}}<p class="small"><a href="/login">Back to signing in</a></p>{{end}}
 {{if .Account}}<p class="small"><a href="/account">Back to your account</a></p>{{end}}
 {{template "foot" .}}{{end}}
 `))
 
-//go:embed assets/icon.svg assets/theme.css assets/pages.css
+//go:embed assets/icon.svg assets/theme.css assets/pages.css assets/*.module.css
 var assetFiles embed.FS
 
 var assetTypes = map[string]string{".svg": "image/svg+xml", ".css": "text/css; charset=utf-8"}
@@ -269,13 +276,17 @@ var look = func() string {
 		}
 		sum.Write(data)
 	}
+	sum.Write(componentsCSS)
 	return hex.EncodeToString(sum.Sum(nil))[:12]
 }()
 
 func (s *Server) asset(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	data, err := assetFiles.ReadFile("assets/" + name)
-	if err != nil {
+	if name == "components.css" {
+		data, err = componentsCSS, nil
+	}
+	if err != nil || strings.HasSuffix(name, ".module.css") {
 		http.NotFound(w, r)
 		return
 	}

@@ -24,10 +24,10 @@ import (
 
 var _ = must(pages.Parse(`
 {{define "admin"}}{{template "head" .}}
-<h1>Administration</h1>
-<p class="muted small host">{{.Host}}</p>
-{{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{end}}
-{{if .Info}}<p class="notice info" role="status">{{.Info}}</p>{{end}}
+<div {{card "header"}}><h1 {{card "title"}}>Administration</h1><p {{card "description" "host"}}>{{.Host}}</p></div>
+<div {{card "content" "body"}}>
+{{template "error" .Error}}
+{{template "info" .Info}}
 
 <h2>Users</h2>
 <table class="list users">
@@ -36,30 +36,30 @@ var _ = must(pages.Parse(`
 {{range .Admin.Users}}<tr>
 <td>{{.Name}}{{if .DisplayName}}<br><span class="muted small">{{.DisplayName}}</span>{{end}}</td>
 <td>{{if .Email}}{{.Email}}{{else}}<span class="muted">—</span>{{end}}</td>
-<td>{{.Role}}</td>
+<td>{{if eq .Role "admin"}}<span {{badge "default"}}>admin</span>{{else}}{{.Role}}{{end}}</td>
 <td>{{.Quota}}</td>
 <td>{{.Used}}</td>
 <td>{{if .Methods}}{{range $i, $m := .Methods}}{{if $i}}, {{end}}{{$m}}{{end}}{{else}}<span class="muted">no way</span>{{end}}
   <br><span class="muted small">{{if .LastSignIn}}last {{.LastSignIn}}{{else}}not signed in yet{{end}}</span></td>
-<td>{{if .DeleteAt}}deleted on {{.DeleteAt}}{{else if .Disabled}}blocked{{else}}<span class="muted">—</span>{{end}}</td>
+<td>{{if .DeleteAt}}<span {{badge "destructive"}}>to be deleted</span><br><span class="muted small">on {{.DeleteAt}}</span>{{else if .Disabled}}<span {{badge "destructive"}}>blocked</span>{{else}}<span class="muted">—</span>{{end}}</td>
 <td class="actions">
-  {{if eq .ID $.Admin.Self}}<span class="muted small">you</span>
+  {{if eq .ID $.Admin.Self}}<span {{badge "secondary"}}>you</span>
   {{else}}<form method="post" action="/admin/{{if .Disabled}}enable{{else}}disable{{end}}">
     <input type="hidden" name="csrf" value="{{$.Admin.CSRF}}"><input type="hidden" name="user" value="{{.ID}}">
-    <button>{{if .Disabled}}Enable{{else}}Disable{{end}}</button>
+    <button {{button "outline" "sm"}}>{{if .Disabled}}Enable{{else}}Disable{{end}}</button>
   </form>{{end}}
   <form method="post" action="/admin/quota">
     <input type="hidden" name="csrf" value="{{$.Admin.CSRF}}"><input type="hidden" name="user" value="{{.ID}}">
-    <input name="quota" value="{{.QuotaValue}}" placeholder="MB or default" autocapitalize="none" spellcheck="false">
-    <button>Set quota</button>
+    <input {{input}} name="quota" value="{{.QuotaValue}}" placeholder="MB or default" autocapitalize="none" spellcheck="false">
+    <button {{button "outline" "sm"}}>Set quota</button>
   </form>
   <form method="post" action="/admin/password">
     <input type="hidden" name="csrf" value="{{$.Admin.CSRF}}"><input type="hidden" name="user" value="{{.ID}}">
-    <button>Mail a reset link</button>
+    <button {{button "outline" "sm"}}>Mail a reset link</button>
   </form>
   {{if ne .ID $.Admin.Self}}<form method="get" action="/admin/delete">
     <input type="hidden" name="user" value="{{.ID}}">
-    <button class="danger">Delete…</button>
+    <button {{button "destructive" "default"}}>Delete…</button>
   </form>{{end}}
 </td>
 </tr>{{end}}
@@ -69,11 +69,11 @@ var _ = must(pages.Parse(`
 <h2>Add an account</h2>
 <form method="post" action="/admin/users" class="form-grid">
   <input type="hidden" name="csrf" value="{{.Admin.CSRF}}">
-  <label><span>User name <span class="hint">· 2 to 63 letters, digits, dots, dashes or underscores</span></span><input name="username" autocapitalize="none" spellcheck="false" autocomplete="off" required value="{{.Admin.NewName}}"></label>
-  <label><span>Email <span class="hint">· optional, counts as confirmed</span></span><input name="email" type="email" autocomplete="off" value="{{.Admin.NewEmail}}"></label>
-  <label><span>Password <span class="hint">· at least 10 characters{{if .Admin.Mail}}; empty to mail a link to set one{{end}}</span></span><input name="password" type="password" autocomplete="new-password" minlength="10"{{if not .Admin.Mail}} required{{end}}></label>
+  <label><span>User name <span class="hint">· 2 to 63 letters, digits, dots, dashes or underscores</span></span><input {{input}} name="username" autocapitalize="none" spellcheck="false" autocomplete="off" required value="{{.Admin.NewName}}"></label>
+  <label><span>Email <span class="hint">· optional, counts as confirmed</span></span><input {{input}} name="email" type="email" autocomplete="off" value="{{.Admin.NewEmail}}"></label>
+  <label><span>Password <span class="hint">· at least 10 characters{{if .Admin.Mail}}; empty to mail a link to set one{{end}}</span></span><input {{input}} name="password" type="password" autocomplete="new-password" minlength="10"{{if not .Admin.Mail}} required{{end}}></label>
   <label class="check"><input type="checkbox" name="admin" value="1"{{if .Admin.NewAdmin}} checked{{end}}> An administrator</label>
-  <button>Add the account</button>
+  <button {{button "outline" "default"}}>Add the account</button>
 </form>
 
 {{if .Admin.Pending}}<h2>Waiting for approval</h2>
@@ -82,16 +82,16 @@ var _ = must(pages.Parse(`
 <tbody>
 {{range .Admin.Pending}}<tr>
 <td>{{.Name}}</td>
-<td>{{.Email}}{{if not .Confirmed}} <span class="muted small">(not confirmed)</span>{{end}}</td>
+<td>{{.Email}}{{if not .Confirmed}} <span {{badge "outline"}}>not confirmed</span>{{end}}</td>
 <td>{{.Registered}}</td>
 <td class="actions">
   <form method="post" action="/admin/approve">
     <input type="hidden" name="csrf" value="{{$.Admin.CSRF}}"><input type="hidden" name="user" value="{{.ID}}">
-    <button class="primary">Approve</button>
+    <button {{button "default" "sm"}}>Approve</button>
   </form>
   <form method="post" action="/admin/reject">
     <input type="hidden" name="csrf" value="{{$.Admin.CSRF}}"><input type="hidden" name="user" value="{{.ID}}">
-    <button>Reject and delete</button>
+    <button {{button "outline" "sm"}}>Reject and delete</button>
   </form>
 </td>
 </tr>{{end}}
@@ -101,15 +101,15 @@ var _ = must(pages.Parse(`
 
 <h2>Invite links</h2>
 {{if .Admin.InviteLinks}}
-{{if .Admin.NewLink}}<p class="notice info" role="status">The new invite link. It is shown only now: copy it and send it to the person it is for.</p>
-<p><input readonly value="{{.Admin.NewLink}}" aria-label="The new invite link"></p>{{end}}
+{{if .Admin.NewLink}}{{template "info" "The new invite link. It is shown only now: copy it and send it to the person it is for."}}
+<p><input {{input}} readonly value="{{.Admin.NewLink}}" aria-label="The new invite link"></p>{{end}}
 <p class="muted small">An invite link creates one account, without approval, and gives it the quota set here.</p>
 <form method="post" action="/admin/invite" class="form-grid">
   <input type="hidden" name="csrf" value="{{.Admin.CSRF}}">
-  <label><span>For <span class="hint">· a note for you, optional</span></span><input name="note" maxlength="100" value="{{.Admin.InviteNote}}"></label>
-  <label><span>Works for <span class="hint">· days, 1 to 90</span></span><input name="days" inputmode="numeric" value="{{.Admin.InviteDays}}"></label>
-  <label><span>Quota <span class="hint">· MB, 0 for no limit, or default</span></span><input name="quota" value="{{.Admin.InviteQuota}}" autocapitalize="none" spellcheck="false"></label>
-  <button>Create an invite link</button>
+  <label><span>For <span class="hint">· a note for you, optional</span></span><input {{input}} name="note" maxlength="100" value="{{.Admin.InviteNote}}"></label>
+  <label><span>Works for <span class="hint">· days, 1 to 90</span></span><input {{input}} name="days" inputmode="numeric" value="{{.Admin.InviteDays}}"></label>
+  <label><span>Quota <span class="hint">· MB, 0 for no limit, or default</span></span><input {{input}} name="quota" value="{{.Admin.InviteQuota}}" autocapitalize="none" spellcheck="false"></label>
+  <button {{button "outline" "default"}}>Create an invite link</button>
 </form>
 {{if .Admin.Links}}<table class="users">
 <thead><tr><th>For</th><th>Made by</th><th>Works until</th><th>Quota</th><th></th></tr></thead>
@@ -122,7 +122,7 @@ var _ = must(pages.Parse(`
 <td class="actions">
   <form method="post" action="/admin/invite/withdraw">
     <input type="hidden" name="csrf" value="{{$.Admin.CSRF}}"><input type="hidden" name="link" value="{{.ID}}">
-    <button>Withdraw</button>
+    <button {{button "outline" "sm"}}>Withdraw</button>
   </form>
 </td>
 </tr>{{end}}
@@ -149,8 +149,8 @@ var _ = must(pages.Parse(`
 <p class="muted small">These come from the server's configuration and cannot be changed on this page.</p>
 <form method="post" action="/admin/mail" class="form-grid">
   <input type="hidden" name="csrf" value="{{.Admin.CSRF}}">
-  <label><span>Send a test mail to</span><input name="email" type="email" autocomplete="email" value="{{.Admin.SelfEmail}}" placeholder="you@example.org"></label>
-  <button>Send a test mail</button>
+  <label><span>Send a test mail to</span><input {{input}} name="email" type="email" autocomplete="email" value="{{.Admin.SelfEmail}}" placeholder="you@example.org"></label>
+  <button {{button "outline" "default"}}>Send a test mail</button>
 </form>
 
 <h2 id="audit">Audit log</h2>
@@ -175,22 +175,22 @@ var _ = must(pages.Parse(`
 
 var _ = must(pages.Parse(`
 {{define "adminDelete"}}{{template "head" .}}
-<h1>Delete {{.Admin.DeleteName}}</h1>
-<p class="muted small host">{{.Host}}</p>
-{{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{end}}
+<div {{card "header"}}><h1 {{card "title"}}>Delete {{.Admin.DeleteName}}</h1><p {{card "description" "host"}}>{{.Host}}</p></div>
+<div {{card "content" "body"}}>
+{{template "error" .Error}}
 <p>This deletes the account {{.Admin.DeleteName}} at once, every deck it owns with all their updates and images, and
 ends every sign-in of it. It cannot be undone.</p>
-{{if .Shared}}<div class="notice error" role="alert"><p>These decks of the account are shared with others and are
-deleted for them too:</p><ul>{{range .Shared}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
+{{if .Shared}}<div {{alert "destructive"}}><div {{alertDescription}}><p>These decks of the account are shared with others and are
+deleted for them too:</p><ul>{{range .Shared}}<li>{{.}}</li>{{end}}</ul></div></div>{{end}}
 {{if .HasPassword}}
 <form method="post" action="/admin/delete" class="form-grid">
   <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="user" value="{{.Admin.DeleteID}}">
-  <label>Your password ({{.Name}})<input name="password" type="password" autocomplete="current-password" required autofocus></label>
-  <button class="danger">Delete {{.Admin.DeleteName}}</button>
+  <label>Your password ({{.Name}})<input {{input}} name="password" type="password" autocomplete="current-password" required autofocus></label>
+  <button {{button "destructive" "default"}}>Delete {{.Admin.DeleteName}}</button>
 </form>
 {{else}}
-<p class="notice info" role="status">Your own account signs in through a provider and has no password here. Set one
-on your account page first, or use <code>user delete</code> on the command line.</p>
+<div {{alert "default"}}><div {{alertDescription}}><p>Your own account signs in through a provider and has no password here. Set
+one on your account page first, or use <code>user delete</code> on the command line.</p></div></div>
 {{end}}
 <p class="row small"><a href="/admin">Back to the administration page</a></p>
 {{template "foot" .}}{{end}}

@@ -18,11 +18,11 @@ var _ = must(pages.Parse(`
 {{define "accountNav"}}<p class="small nav"><a href="/account">Account</a><a href="/account/devices">Devices</a><a href="/account/methods">Sign-in methods</a><a href="/account/storage">Storage</a><a href="/account/decks">Shared decks</a></p>{{end}}
 
 {{define "devices"}}{{template "head" .}}
-<h1>Devices and sign-ins</h1>
-<p class="muted small host">{{.Name}} on {{.Host}}</p>
+<div {{card "header"}}><h1 {{card "title"}}>Devices and sign-ins</h1><p {{card "description" "host"}}>{{.Name}} on {{.Host}}</p></div>
+<div {{card "content" "body"}}>
 {{template "accountNav" .}}
-{{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{end}}
-{{if .Info}}<p class="notice info" role="status">{{.Info}}</p>{{end}}
+{{template "error" .Error}}
+{{template "info" .Info}}
 <div class="list">
 {{range .Sessions}}<div class="item">
   <p class="row"><strong>{{if .Current}}This browser{{else if .Name}}{{.Name}}{{else}}Unnamed device{{end}}</strong></p>
@@ -30,7 +30,7 @@ var _ = must(pages.Parse(`
   <form method="post" action="/account/devices/end" class="inline">
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
     <input type="hidden" name="id" value="{{.ID}}">
-    <button class="link">Sign out</button>
+    <button {{button "link" "xs" "inline"}}>Sign out</button>
   </form>
 </div>
 {{else}}<p class="muted small">No sign-ins.</p>{{end}}
@@ -39,11 +39,11 @@ var _ = must(pages.Parse(`
 {{template "foot" .}}{{end}}
 
 {{define "methods"}}{{template "head" .}}
-<h1>Sign-in methods</h1>
-<p class="muted small host">{{.Name}} on {{.Host}}</p>
+<div {{card "header"}}><h1 {{card "title"}}>Sign-in methods</h1><p {{card "description" "host"}}>{{.Name}} on {{.Host}}</p></div>
+<div {{card "content" "body"}}>
 {{template "accountNav" .}}
-{{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{end}}
-{{if .Info}}<p class="notice info" role="status">{{.Info}}</p>{{end}}
+{{template "error" .Error}}
+{{template "info" .Info}}
 <div class="list">
   <div class="item">
     <p class="row"><strong>Password</strong></p>
@@ -51,25 +51,25 @@ var _ = must(pages.Parse(`
     {{else}}<p class="muted small">None: this account signs in through a provider only.</p>
       {{if .Local}}<form method="post" action="/account/methods/password" class="inline">
         <input type="hidden" name="csrf" value="{{.CSRF}}">
-        <button class="link">Set a password</button>
+        <button {{button "link" "xs" "inline"}}>Set a password</button>
       </form>
       {{else}}<p class="muted small">Passwords are switched off on this server.</p>{{end}}
     {{end}}
   </div>
   {{range .Identities}}<div class="item">
-    <p class="row"><strong>{{if .Name}}{{.Name}}{{else}}{{.Issuer}}{{end}}</strong><span class="muted small">{{if .Provider}}linked{{else}}issuer {{.Issuer}}{{end}}</span></p>
+    <p class="row"><strong>{{if .Name}}{{.Name}}{{else}}{{.Issuer}}{{end}}</strong>{{if .Provider}}<span {{badge "secondary"}}>linked</span>{{else}}<span class="muted small">issuer {{.Issuer}}</span>{{end}}</p>
     <form method="post" action="/account/methods/unlink" class="inline">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <input type="hidden" name="id" value="{{.ID}}">
-      <button class="link">Unlink</button>
+      <button {{button "link" "xs" "inline"}}>Unlink</button>
     </form>
   </div>{{end}}
   {{range .NotLinked}}<div class="item">
-    <p class="row"><strong>{{.Name}}</strong><span class="muted small">not linked</span></p>
+    <p class="row"><strong>{{.Name}}</strong><span {{badge "outline"}}>not linked</span></p>
     <form method="post" action="/account/methods/link" class="inline">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <input type="hidden" name="provider" value="{{.ID}}">
-      <button class="link">Link {{.Name}}</button>
+      <button {{button "link" "xs" "inline"}}>Link {{.Name}}</button>
     </form>
   </div>{{end}}
 </div>
@@ -77,10 +77,10 @@ var _ = must(pages.Parse(`
 {{template "foot" .}}{{end}}
 
 {{define "storage"}}{{template "head" .}}
-<h1>Storage</h1>
-<p class="muted small host">{{.Name}} on {{.Host}}</p>
+<div {{card "header"}}><h1 {{card "title"}}>Storage</h1><p {{card "description" "host"}}>{{.Name}} on {{.Host}}</p></div>
+<div {{card "content" "body"}}>
 {{template "accountNav" .}}
-{{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{end}}
+{{template "error" .Error}}
 <p class="row"><strong>{{.Used}} used</strong><span class="muted small">of {{.Quota}}</span></p>
 <div class="list">
 {{range .Sizes}}<div class="item"><p class="row"><span class="docid">{{.ID}}</span><span class="muted small">{{.Size}}</span></p></div>
@@ -90,28 +90,28 @@ var _ = must(pages.Parse(`
 {{template "foot" .}}{{end}}
 
 {{define "decks"}}{{template "head" .}}
-<h1>Shared decks</h1>
-<p class="muted small host">{{.Name}} on {{.Host}}</p>
+<div {{card "header"}}><h1 {{card "title"}}>Shared decks</h1><p {{card "description" "host"}}>{{.Name}} on {{.Host}}</p></div>
+<div {{card "content" "body"}}>
 {{template "accountNav" .}}
-{{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{end}}
-{{if .Info}}<p class="notice info" role="status">{{.Info}}</p>{{end}}
+{{template "error" .Error}}
+{{template "info" .Info}}
 <div class="list">
 {{range $deck := .Decks}}<div class="item">
   <p class="row"><strong class="docid">{{$deck.ID}}</strong><span class="muted small">your role: {{$deck.Role}} · owner: {{$deck.Owner}}</span></p>
   <div class="members">
-  {{range $m := $deck.Members}}<p class="row"><span>{{$m.Name}}{{if $m.Invited}} <span class="hint">invited</span>{{end}}</span><span class="muted small">{{$m.Role}}</span>
+  {{range $m := $deck.Members}}<p class="row"><span>{{$m.Name}}{{if $m.Invited}} <span {{badge "outline"}}>invited</span>{{end}}</span><span {{badge "secondary"}}>{{$m.Role}}</span>
     {{if and $deck.Owned (not $m.Self)}}<form method="post" action="/account/decks/unshare" class="inline">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       <input type="hidden" name="doc" value="{{$deck.ID}}">
       <input type="hidden" name="name" value="{{$m.Name}}">
-      <button class="link">End sharing</button>
+      <button {{button "link" "xs" "inline"}}>End sharing</button>
     </form>{{end}}</p>
   {{end}}
   </div>
   {{if not $deck.Owned}}<form method="post" action="/account/decks/leave" class="inline">
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
     <input type="hidden" name="doc" value="{{$deck.ID}}">
-    <button class="link">Leave this deck</button>
+    <button {{button "link" "xs" "inline"}}>Leave this deck</button>
   </form>{{end}}
 </div>
 {{else}}<p class="muted small">No decks yet: your own and the ones shared with you appear here.</p>{{end}}

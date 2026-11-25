@@ -21,25 +21,25 @@ import (
 
 var _ = must(pages.Parse(`
 {{define "accountDelete"}}{{template "head" .}}
-<h1>Delete your account</h1>
-<p class="muted small host">{{.Name}} on {{.Host}}</p>
-{{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{end}}
+<div {{card "header"}}><h1 {{card "title"}}>Delete your account</h1><p {{card "description" "host"}}>{{.Name}} on {{.Host}}</p></div>
+<div {{card "content" "body"}}>
+{{template "error" .Error}}
 {{if .HasPassword}}
 <p>This deletes the account, every deck it owns with all their updates and images, and ends every sign-in of it, in
 the apps and here. {{if .DeletionWait}}Once the password is right, the account is signed out everywhere and deleted
 for good after {{.DeletionWait}}; until then, sign in on this page again to keep it.{{else}}The account is deleted as
 soon as the password is right.{{end}} Wrong passwords are counted as at sign-in, with a wait after too many.</p>
-{{if .Shared}}<div class="notice error" role="alert"><p>These decks of yours are shared with others and are deleted for
+{{if .Shared}}<div {{alert "destructive"}}><div {{alertDescription}}><p>These decks of yours are shared with others and are deleted for
 them too:</p><ul>{{range .Shared}}<li>{{.}}</li>{{end}}</ul><p>To keep one for them, hand it over to a member with
-write first.</p></div>{{end}}
+write first.</p></div></div>{{end}}
 <form method="post" action="/account/delete" class="form-grid">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <label>Password of {{.Name}}<input name="password" type="password" autocomplete="current-password" required autofocus></label>
-  <button class="danger">Delete the account</button>
+  <label>Password of {{.Name}}<input {{input}} name="password" type="password" autocomplete="current-password" required autofocus></label>
+  <button {{button "destructive" "default"}}>Delete the account</button>
 </form>
 {{else}}
-<p class="notice info" role="status">This account signs in through a provider and has no password here. Set one first,
-in an app or on the account page, to delete the account.</p>
+<div {{alert "default"}}><div {{alertDescription}}><p>This account signs in through a provider and has no password here. Set one first,
+in an app or on the account page, to delete the account.</p></div></div>
 {{end}}
 <p class="muted small">The account password is not the sync password that encrypts the decks.</p>
 {{template "foot" .}}{{end}}
@@ -47,18 +47,18 @@ in an app or on the account page, to delete the account.</p>
 
 var _ = must(pages.Parse(`
 {{define "accountDeleting"}}{{template "head" .}}
-<h1>Your account is to be deleted</h1>
-<p class="muted small host">{{.Name}} on {{.Host}}</p>
-{{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{end}}
+<div {{card "header"}}><h1 {{card "title"}}>Your account is to be deleted</h1><p {{card "description" "host"}}>{{.Name}} on {{.Host}}</p></div>
+<div {{card "content" "body"}}>
+{{template "error" .Error}}
 <p>This account was deleted on its account page or in an app. It is deleted for good, with every deck it owns, on
 {{.DeleteAt}}. Until then it cannot sign in to the apps.</p>
 <form method="post" action="/account/keep" class="row">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <button class="primary">Keep the account</button>
+  <button {{button "default" "default"}}>Keep the account</button>
 </form>
 <form method="post" action="/account/logout" class="row">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <button name="at" value="">Sign out</button>
+  <button {{button "outline" "default"}} name="at" value="">Sign out</button>
 </form>
 {{template "foot" .}}{{end}}
 `))

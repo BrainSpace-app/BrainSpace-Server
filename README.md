@@ -48,9 +48,11 @@ TEST_DATABASE_URL=postgres://brainspace:brainspace@localhost:5432/brainspace?ssl
 
 `docker build -t brainspace-sync .` builds the image.
 
-The sign-in pages look like the app: `internal/server/assets/theme.css` and `icon.svg` are copies of the app's
-files, at the app commit `internal/server/assets/app.json` names. `scripts/update-assets.sh <app-ref>` updates
-them; it needs `gh` with access to the app repository.
+The sign-in pages look like the app: `internal/server/assets/theme.css`, `icon.svg` and the CSS modules of the app's
+shadcn components (button, input, alert, badge, card) are copies of the app's files, at the app commit
+`internal/server/assets/app.json` names. The server scopes the modules' classes as the app's bundler does and serves
+them as `/assets/components.css`. `scripts/update-assets.sh <app-ref>` updates the copies; it needs `gh` with access
+to the app repository.
 
 ## Compatibility
 
