@@ -32,7 +32,7 @@ const APIVersion = 1
 
 // Features names the optional abilities of this server, which /api/v1/info lists. An app uses one only when the
 // server lists it; openapi.yaml says what each one means.
-var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients", "events-ticket", "presence", "account", "sessions", "collab", "write-limits", "login-hint", "oidc-available", "identities", "roles", "transfer-ownership", "backchannel-logout", "account-data", "registration-mode"}
+var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients", "events-ticket", "presence", "account", "sessions", "collab", "write-limits", "login-hint", "oidc-available", "identities", "roles", "transfer-ownership", "backchannel-logout", "account-data", "registration-mode", "display-name", "deletion-delay"}
 
 // WebAppFeature is the ability the web app at /app/ needs, listed in /api/v1/info only while the server serves it.
 const WebAppFeature = "web"
@@ -300,12 +300,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /token", s.limited(s.token))
 	mux.HandleFunc("GET /account", s.limited(s.account))
 	mux.HandleFunc("POST /account/name", s.accountName)
+	mux.HandleFunc("POST /account/display-name", s.accountDisplayName)
 	mux.HandleFunc("POST /account/email", s.limited(s.accountEmail))
 	mux.HandleFunc("POST /account/password", s.limited(s.accountPassword))
 	mux.HandleFunc("POST /account/logout", s.accountLogout)
 	mux.HandleFunc("GET /account/export", s.limited(s.accountExportPage))
 	mux.HandleFunc("GET /account/delete", s.limited(s.accountDeletePage))
 	mux.HandleFunc("POST /account/delete", s.limited(s.accountDelete))
+	mux.HandleFunc("POST /account/keep", s.accountKeep)
 	mux.HandleFunc("GET /account/email/confirm", s.limited(s.confirmEmail))
 	mux.HandleFunc("GET /account/signed-out", s.signedOut)
 	mux.HandleFunc("GET /account/devices", s.limited(s.accountDevices))
@@ -329,6 +331,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/password", s.limited(s.adminPassword))
 	mux.HandleFunc("POST /admin/mail", s.limited(s.adminMail))
 	mux.HandleFunc("POST /admin/approve", s.adminApprove)
+	// they hash or check a password, so they count toward the sign-in routes' limit
+	mux.HandleFunc("POST /admin/users", s.limited(s.adminAddUser))
+	mux.HandleFunc("GET /admin/delete", s.limited(s.adminDeletePage))
+	mux.HandleFunc("POST /admin/delete", s.limited(s.adminDelete))
 	mux.HandleFunc("GET /link", s.limited(s.link))
 	mux.HandleFunc("POST /link/prove", s.limited(s.proveWithPassword))
 	mux.HandleFunc("POST /link/password", s.limited(s.setFirstPassword))
@@ -348,6 +354,7 @@ func (s *Server) Handler() http.Handler {
 	}
 	api("GET /api/v1/me", s.me)
 	api("PUT /api/v1/account/name", s.apiName)
+	api("PUT /api/v1/account/display-name", s.apiDisplayName)
 	api("GET /api/v1/account/storage", s.apiStorage)
 	// it can send a mail, so it counts toward the sign-in routes' limit
 	mux.HandleFunc("PUT /api/v1/account/email", s.limited(s.authenticated(s.apiEmail)))

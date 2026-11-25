@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,15 +31,17 @@ var _ = must(pages.Parse(`
 
 <h2>Users</h2>
 <table class="list users">
-<thead><tr><th>User</th><th>Email</th><th>Role</th><th>Quota</th><th>Used</th><th>State</th><th></th></tr></thead>
+<thead><tr><th>User</th><th>Email</th><th>Role</th><th>Quota</th><th>Used</th><th>Sign-in</th><th>State</th><th></th></tr></thead>
 <tbody>
 {{range .Admin.Users}}<tr>
-<td>{{.Name}}</td>
+<td>{{.Name}}{{if .DisplayName}}<br><span class="muted small">{{.DisplayName}}</span>{{end}}</td>
 <td>{{if .Email}}{{.Email}}{{else}}<span class="muted">—</span>{{end}}</td>
 <td>{{.Role}}</td>
 <td>{{.Quota}}</td>
 <td>{{.Used}}</td>
-<td>{{if .Disabled}}blocked{{else}}<span class="muted">—</span>{{end}}</td>
+<td>{{if .Methods}}{{range $i, $m := .Methods}}{{if $i}}, {{end}}{{$m}}{{end}}{{else}}<span class="muted">no way</span>{{end}}
+  <br><span class="muted small">{{if .LastSignIn}}last {{.LastSignIn}}{{else}}not signed in yet{{end}}</span></td>
+<td>{{if .DeleteAt}}deleted on {{.DeleteAt}}{{else if .Disabled}}blocked{{else}}<span class="muted">—</span>{{end}}</td>
 <td class="actions">
   {{if eq .ID $.Admin.Self}}<span class="muted small">you</span>
   {{else}}<form method="post" action="/admin/{{if .Disabled}}enable{{else}}disable{{end}}">
@@ -53,10 +57,24 @@ var _ = must(pages.Parse(`
     <input type="hidden" name="csrf" value="{{$.Admin.CSRF}}"><input type="hidden" name="user" value="{{.ID}}">
     <button>Mail a reset link</button>
   </form>
+  {{if ne .ID $.Admin.Self}}<form method="get" action="/admin/delete">
+    <input type="hidden" name="user" value="{{.ID}}">
+    <button class="danger">Delete…</button>
+  </form>{{end}}
 </td>
 </tr>{{end}}
 </tbody>
 </table>
+
+<h2>Add an account</h2>
+<form method="post" action="/admin/users" class="form-grid">
+  <input type="hidden" name="csrf" value="{{.Admin.CSRF}}">
+  <label><span>User name <span class="hint">· 2 to 63 letters, digits, dots, dashes or underscores</span></span><input name="username" autocapitalize="none" spellcheck="false" autocomplete="off" required value="{{.Admin.NewName}}"></label>
+  <label><span>Email <span class="hint">· optional, counts as confirmed</span></span><input name="email" type="email" autocomplete="off" value="{{.Admin.NewEmail}}"></label>
+  <label><span>Password <span class="hint">· at least 10 characters{{if .Admin.Mail}}; empty to mail a link to set one{{end}}</span></span><input name="password" type="password" autocomplete="new-password" minlength="10"{{if not .Admin.Mail}} required{{end}}></label>
+  <label class="check"><input type="checkbox" name="admin" value="1"{{if .Admin.NewAdmin}} checked{{end}}> An administrator</label>
+  <button>Add the account</button>
+</form>
 
 {{if .Admin.Pending}}<h2>Waiting for approval</h2>
 <table class="users">
@@ -155,16 +173,43 @@ var _ = must(pages.Parse(`
 {{template "foot" .}}{{end}}
 `))
 
-// adminUser is one row of the user list.
+var _ = must(pages.Parse(`
+{{define "adminDelete"}}{{template "head" .}}
+<h1>Delete {{.Admin.DeleteName}}</h1>
+<p class="muted small host">{{.Host}}</p>
+{{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{end}}
+<p>This deletes the account {{.Admin.DeleteName}} at once, every deck it owns with all their updates and images, and
+ends every sign-in of it. It cannot be undone.</p>
+{{if .Shared}}<div class="notice error" role="alert"><p>These decks of the account are shared with others and are
+deleted for them too:</p><ul>{{range .Shared}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
+{{if .HasPassword}}
+<form method="post" action="/admin/delete" class="form-grid">
+  <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="user" value="{{.Admin.DeleteID}}">
+  <label>Your password ({{.Name}})<input name="password" type="password" autocomplete="current-password" required autofocus></label>
+  <button class="danger">Delete {{.Admin.DeleteName}}</button>
+</form>
+{{else}}
+<p class="notice info" role="status">Your own account signs in through a provider and has no password here. Set one
+on your account page first, or use <code>user delete</code> on the command line.</p>
+{{end}}
+<p class="row small"><a href="/admin">Back to the administration page</a></p>
+{{template "foot" .}}{{end}}
+`))
+
+// adminUser is one row of the user list. Methods are the ways it signs in: a password and the providers.
 type adminUser struct {
-	ID         int64
-	Name       string
-	Email      string
-	Role       string
-	Quota      string
-	QuotaValue string
-	Used       string
-	Disabled   bool
+	ID          int64
+	Name        string
+	DisplayName string
+	Email       string
+	Role        string
+	Quota       string
+	QuotaValue  string
+	Used        string
+	LastSignIn  string
+	Methods     []string
+	DeleteAt    string
+	Disabled    bool
 }
 
 // adminPending is an account that waits for approval.
@@ -193,8 +238,14 @@ type adminPage struct {
 	Links   []adminLink
 	// InviteLinks tells that the registration mode lets invite links make accounts; NewLink is a link just made,
 	// and the Invite… fields fill the form to make one
-	InviteLinks                                                                         bool
-	NewLink, InviteNote, InviteDays, InviteQuota                                        string
+	InviteLinks                                  bool
+	NewLink, InviteNote, InviteDays, InviteQuota string
+	// the form to add an account, filled again when it is refused
+	NewName, NewEmail string
+	NewAdmin          bool
+	// the account the deletion page is for
+	DeleteID                                                                            int64
+	DeleteName                                                                          string
 	CSRF                                                                                string
 	Self                                                                                int64
 	SelfEmail                                                                           string
@@ -233,6 +284,9 @@ var adminNotices = map[string]string{
 	"reject":   "The registration is rejected and the account deleted.",
 	"withdraw": "The invite link is withdrawn.",
 	"invite":   "The invite link is made.",
+	"add":      "The account is added.",
+	"addmail":  "The account is added, and we mailed it a link to set its password. It works for a day.",
+	"delete":   "The account and its decks are deleted.",
 }
 
 // admin shows the administration page. A window without a browser session is sent to sign in first.
@@ -293,6 +347,10 @@ func (s *Server) adminData(r *http.Request, user *store.User, cookie string) (pa
 	if err != nil {
 		return pageData{}, err
 	}
+	identities, err := s.store.AllIdentities(ctx)
+	if err != nil {
+		return pageData{}, err
+	}
 	data := pageData{Title: "Administration", Wide: true, IsAdmin: true,
 		Admin: &adminPage{CSRF: csrfToken(cookie), Self: user.ID, SelfEmail: user.Email, PublicURL: s.cfg.PublicURL,
 			Local: s.cfg.Auth.Local.Enabled, Registration: registrationText(s.cfg.Auth.Local.Registration), Mail: s.cfg.Mail.Enabled(), MailHost: s.cfg.Mail.Host,
@@ -309,7 +367,14 @@ func (s *Server) adminData(r *http.Request, user *store.User, cookie string) (pa
 		if err != nil {
 			return pageData{}, err
 		}
-		row := adminUser{ID: u.ID, Name: u.Name, Email: u.Email, Role: u.Role, Quota: s.quotaLabel(u.Quota), Used: humanBytes(used), Disabled: u.Disabled}
+		row := adminUser{ID: u.ID, Name: u.Name, DisplayName: u.DisplayName, Email: u.Email, Role: u.Role, Quota: s.quotaLabel(u.Quota),
+			Used: humanBytes(used), Methods: s.signInMethods(u, identities[u.ID]), Disabled: u.Disabled}
+		if !u.LastSignIn.IsZero() {
+			row.LastSignIn = adminTime(u.LastSignIn)
+		}
+		if u.Deleting() {
+			row.DeleteAt = adminTime(u.DeleteAt)
+		}
 		switch {
 		case u.Quota == nil:
 			row.QuotaValue = "default"
@@ -368,6 +433,27 @@ func (s *Server) quotaLabel(quota *int64) string {
 }
 
 func adminTime(t time.Time) string { return t.Format("2 Jan 2006 15:04") }
+
+// signInMethods names the ways the account signs in: a password, and the providers of its identities by name, or by
+// their issuer's host when the provider is no longer configured.
+func (s *Server) signInMethods(user *store.User, identities []store.Identity) []string {
+	var out []string
+	if user.PasswordHash != "" {
+		out = append(out, "password")
+	}
+	for _, i := range identities {
+		name := i.Issuer
+		if p := s.providerOf(i.Issuer); p != nil {
+			name = p.config.Name
+		} else if u, err := url.Parse(i.Issuer); err == nil && u.Host != "" {
+			name = u.Host
+		}
+		if !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
 
 // parseQuota reads a quota from a form: a number of megabytes, 0 for no limit, or default (or nothing) for the
 // server's, which is nil.
@@ -655,6 +741,160 @@ func (s *Server) adminReject(w http.ResponseWriter, r *http.Request) {
 	}
 	s.auditInfo(r.Context(), "registration rejected on the administration page; account deleted", "user", target.Name, "by", user.Name)
 	http.Redirect(w, r, "/admin?done=reject", http.StatusSeeOther)
+}
+
+// adminAddUser adds an account, as `user add` does: an address given counts as confirmed. Without a password, the
+// account is mailed a link to set one.
+func (s *Server) adminAddUser(w http.ResponseWriter, r *http.Request) {
+	user, cookie := s.adminForm(w, r)
+	if user == nil {
+		return
+	}
+	ctx := r.Context()
+	name, email := store.CleanName(r.PostFormValue("username")), store.CleanName(r.PostFormValue("email"))
+	password, admin := r.PostFormValue("password"), r.PostFormValue("admin") != ""
+	again := func(problem string) {
+		data, err := s.adminData(r, user, cookie)
+		if err != nil {
+			s.failStore(w, err)
+			return
+		}
+		data.Error = problem
+		data.Admin.NewName, data.Admin.NewEmail, data.Admin.NewAdmin = name, email, admin
+		s.page(w, http.StatusBadRequest, "admin", data)
+	}
+	switch {
+	case !ValidName(name) || strings.Contains(name, "@"):
+		again("A user name has 2 to 63 letters, digits, dots, dashes or underscores.")
+		return
+	case email != "" && !validEmail(email):
+		again("Enter one email address, or none.")
+		return
+	case password == "" && s.mail == nil:
+		again("Give the account a password of at least 10 characters.")
+		return
+	case password == "" && email == "":
+		again("Give the account a password of at least 10 characters, or an email address to mail it a link to set one.")
+		return
+	case password != "" && len(password) < 10:
+		again("The password needs at least 10 characters.")
+		return
+	}
+	hash := ""
+	if password != "" {
+		hash = HashPassword(password)
+	}
+	create := s.store.CreateUser
+	if email != "" {
+		create = s.store.CreateConfirmedUser
+	}
+	created, err := create(ctx, name, email, hash)
+	switch {
+	case errors.Is(err, store.ErrEmailTaken):
+		again("Another account has the address " + email + ".")
+		return
+	case errors.Is(err, store.ErrConflict):
+		again("The user name " + name + " is taken.")
+		return
+	case err != nil:
+		s.failStore(w, err)
+		return
+	}
+	role := store.RoleUser
+	if admin {
+		role = store.RoleAdmin
+		if err := s.store.SetRole(ctx, created.ID, role); err != nil {
+			s.failStore(w, err)
+			return
+		}
+	}
+	s.auditInfo(ctx, "account added on the administration page", "user", created.Name, "by", user.Name, "role", role)
+	if password != "" {
+		http.Redirect(w, r, "/admin?done=add", http.StatusSeeOther)
+		return
+	}
+	s.mailTo(ctx, created, "reset", emailTTL, "Your BrainSpace sync account",
+		"an administrator made you an account on this BrainSpace sync server, with the user name "+created.Name+". Set its password with this link, which works for a day:", "/reset")
+	http.Redirect(w, r, "/admin?done=addmail", http.StatusSeeOther)
+}
+
+// adminDeletePage asks for the administrator's password before deleting an account, and names the shared decks
+// the deletion deletes for others too.
+func (s *Server) adminDeletePage(w http.ResponseWriter, r *http.Request) {
+	user, cookie, ok := s.accountUser(r)
+	if !ok {
+		http.Redirect(w, r, "/account?next=/admin", http.StatusSeeOther)
+		return
+	}
+	if user.Role != store.RoleAdmin {
+		s.adminForbidden(w)
+		return
+	}
+	id, err := strconv.ParseInt(r.URL.Query().Get("user"), 10, 64)
+	var target *store.User
+	if err == nil {
+		target, err = s.store.User(r.Context(), id)
+	}
+	if err != nil {
+		s.adminNoSuchAccount(w)
+		return
+	}
+	s.adminDeleteForm(w, r, http.StatusOK, user, cookie, target, "")
+}
+
+func (s *Server) adminDeleteForm(w http.ResponseWriter, r *http.Request, status int, user *store.User, cookie string, target *store.User, problem string) {
+	if target.ID == user.ID {
+		s.message(w, http.StatusBadRequest, "Your own account", "Delete your own account on your account page.")
+		return
+	}
+	shared, err := s.store.SharedDocs(r.Context(), target.ID)
+	if err != nil {
+		s.failStore(w, err)
+		return
+	}
+	s.page(w, status, "adminDelete", pageData{Title: "Delete " + target.Name, Name: user.Name, Error: problem, IsAdmin: true,
+		CSRF: csrfToken(cookie), HasPassword: user.PasswordHash != "", Shared: shared,
+		Admin: &adminPage{DeleteID: target.ID, DeleteName: target.Name}})
+}
+
+// adminDelete deletes an account at once, as `user delete` does, once the administrator's own password is right.
+func (s *Server) adminDelete(w http.ResponseWriter, r *http.Request) {
+	user, cookie := s.adminForm(w, r)
+	if user == nil {
+		return
+	}
+	target, err := s.adminTarget(r)
+	if err != nil {
+		s.adminNoSuchAccount(w)
+		return
+	}
+	if target.ID == user.ID {
+		s.adminDeleteForm(w, r, http.StatusBadRequest, user, cookie, target, "")
+		return
+	}
+	if user.PasswordHash == "" {
+		s.adminDeleteForm(w, r, http.StatusForbidden, user, cookie, target, "Your account has no password to confirm the deletion with.")
+		return
+	}
+	wait, problem := s.checkDeletePassword(r, user, r.PostFormValue("password"), "deletion of an account on the administration page with a wrong password")
+	switch {
+	case wait > 0:
+		s.adminDeleteForm(w, r, http.StatusTooManyRequests, user, cookie, target, problem)
+		return
+	case problem != "":
+		s.adminDeleteForm(w, r, http.StatusForbidden, user, cookie, target, problem)
+		return
+	}
+	if err := s.deleteTheAccount(r.Context(), target); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			s.adminNoSuchAccount(w)
+			return
+		}
+		s.failStore(w, err)
+		return
+	}
+	s.auditInfo(r.Context(), "account deleted on the administration page", "user", target.Name, "by", user.Name, "address", s.clientIP(r))
+	http.Redirect(w, r, "/admin?done=delete", http.StatusSeeOther)
 }
 
 // adminPassword mails the account a link to set a new password, the same link "Forgot your password?" sends. It goes

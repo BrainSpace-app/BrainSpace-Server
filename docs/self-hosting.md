@@ -323,7 +323,9 @@ An administrator signs in at `<PUBLIC_URL>/account` as usual and opens `<PUBLIC_
 there). A window without a session is sent to sign in first, and an account that is not an administrator gets 403.
 The pages need no JavaScript; every form carries a CSRF token of the browser session.
 
-The user list shows each account's name, email address, role, quota, storage used and whether it is blocked, and can:
+The user list shows each account's name (and display name), email address, role, quota, storage used, how it signs
+in (a password, the providers of its linked identities) and when it last signed in, whether it is blocked or waits
+to be deleted, and can:
 
 - block or unblock an account, like `user disable` and `user enable`: blocking signs the account out on every device
   at once;
@@ -331,6 +333,13 @@ The user list shows each account's name, email address, role, quota, storage use
 - mail the account a link to set a new password, the same link "Forgot your password?" sends, only to an address the
   account has confirmed, so the link cannot go to someone else;
 - send a test mail through the configured mailer, to the address in the form or the administrator's own.
+- delete an account at once, like `user delete`: the page names the decks it deletes for others too and asks for the
+  administrator's own password, counted like a wrong sign-in password (an administrator without a password uses the
+  command line). The administrator's own account is deleted on the account page.
+
+Under the list, "Add an account" adds one like `user add`: a user name, an optional address, which counts as
+confirmed, a password of at least 10 characters and whether it is an administrator. With mail and an address, the
+password can stay empty: the account is mailed a link to set one, which works for a day.
 
 With `registration: approval`, accounts made on the sign-in page are listed under "Waiting for approval", with their
 address, whether it is confirmed, and when they registered, and not in the user list. "Approve" lets the account sign
@@ -422,6 +431,13 @@ out from the laptop. An event stream the lost device holds open closes within 25
 Deleting an account deletes every deck it owns, also for the others it is shared with: their apps are told, and the
 deck is gone for them, as are open invitations to it. `user delete` and the deletion page name those decks first. To
 keep a deck for the others, the owner offers it to a member with `write` beforehand and lets them take it over.
+
+When the owner deletes the account themselves, on the account page or in an app, it waits `ACCOUNT_DELETION_DAYS`
+(in `.env`, default 7, 0 for deleting at once) before it is deleted for good: it is signed out everywhere at once,
+cannot sign in to the apps meanwhile, and a confirmed address gets a mail that says when it goes. Signing in on the
+account page in that time shows the date and a button that keeps the account; the decks stay as they were. The
+server deletes the accounts whose time is up within ten minutes, as it would have at once; `user list` shows the
+waiting ones with their date. `user delete` and the administration page delete at once.
 
 The images of the deleted decks are removed from `media/` right after. A folder that cannot be removed (for example
 because of its permissions) does not stop the deletion: it is noted in the table `media_cleanup` with the number of

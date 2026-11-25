@@ -5,11 +5,14 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/BrainSpace-app/BrainSpace-Server/internal/store"
 )
@@ -39,6 +42,12 @@ var _ = must(pages.Parse(`
   <button>Change user name</button>
 </form>
 <p class="muted small">The decks shared with you stay shared. People who share with you later need the new name.</p>
+
+<form method="post" action="/account/display-name" class="form-grid">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <label><span>Display name <span class="hint">· optional, how you are called besides your user name</span></span><input name="display" autocomplete="name" maxlength="64" value="{{.DisplayName}}"></label>
+  <button>Change display name</button>
+</form>
 
 <form method="post" action="/account/email" class="form-grid">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -130,18 +139,24 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request) {
 		s.page(w, http.StatusOK, "login", pageData{Title: "Sign in", Request: request.ID, ForAccount: true, Next: safeNext(r.URL.Query().Get("next"))})
 		return
 	}
+	if user.Deleting() {
+		s.deletingPage(w, http.StatusOK, user, cookie, "")
+		return
+	}
 	s.accountPage(w, r, http.StatusOK, user, cookie, r.URL.Query().Get("done"), "")
 }
 
 var accountNotices = map[string]string{
 	"name":      "Your user name is changed.",
+	"display":   "Your display name is changed.",
+	"kept":      "Your account is kept. Sign in to the apps again.",
 	"password":  "Your password is changed. Your other devices were signed out.",
 	"email":     "Your email address is changed.",
 	"emailsent": "Check your mail: open the link we sent to the new address to change it. It works for a day.",
 }
 
 func (s *Server) accountPage(w http.ResponseWriter, r *http.Request, status int, user *store.User, cookie, done, problem string) {
-	data := pageData{Title: "Your account", Name: user.Name, Email: user.Email, Confirmed: user.EmailVerified, Error: problem,
+	data := pageData{Title: "Your account", Name: user.Name, DisplayName: user.DisplayName, Email: user.Email, Confirmed: user.EmailVerified, Error: problem,
 		Info: accountNotices[done], CSRF: csrfToken(cookie), HasPassword: user.PasswordHash != "", Wide: true,
 		IsAdmin: user.Role == store.RoleAdmin}
 	if provider, _ := s.browserProvider(r.Context(), cookie); provider != nil {
@@ -201,6 +216,51 @@ func (s *Server) accountName(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Redirect(w, r, "/account", http.StatusSeeOther)
 	}
+}
+
+func (s *Server) accountDisplayName(w http.ResponseWriter, r *http.Request) {
+	user, cookie := s.accountForm(w, r)
+	if user == nil {
+		return
+	}
+	changed, problem, err := s.setDisplayName(r.Context(), user, r.PostFormValue("display"))
+	switch {
+	case err != nil:
+		s.failStore(w, err)
+	case problem != "":
+		s.accountPage(w, r, http.StatusBadRequest, user, cookie, "", problem)
+	case changed:
+		http.Redirect(w, r, "/account?done=display", http.StatusSeeOther)
+	default:
+		http.Redirect(w, r, "/account", http.StatusSeeOther)
+	}
+}
+
+const maxDisplayName = 64
+
+// setDisplayName gives the account another display name, or none for an empty one. It tells whether the name
+// changed, or what is wrong with it.
+func (s *Server) setDisplayName(ctx context.Context, user *store.User, name string) (bool, string, error) {
+	name = strings.Join(strings.Fields(name), " ")
+	switch {
+	case name == user.DisplayName:
+		return false, "", nil
+	case !utf8.ValidString(name) || utf8.RuneCountInString(name) > maxDisplayName:
+		return false, fmt.Sprintf("A display name has at most %d characters.", maxDisplayName), nil
+	case strings.IndexFunc(name, hiddenRune) >= 0:
+		return false, "A display name cannot hold control characters.", nil
+	}
+	if err := s.store.SetDisplayName(ctx, user.ID, name); err != nil {
+		return false, "", err
+	}
+	s.auditInfo(ctx, "display name changed", "user", user.Name)
+	return true, "", nil
+}
+
+// hiddenRune tells a character that does not show but changes how text around it shows: control characters and
+// the marks that change the direction of text.
+func hiddenRune(r rune) bool {
+	return unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)
 }
 
 // rename gives the account another user name. It tells whether the name changed, or what is wrong with it.
@@ -405,6 +465,24 @@ func (s *Server) apiName(w http.ResponseWriter, r *http.Request, user *store.Use
 		return
 	}
 	_, problem, err := s.rename(r.Context(), user, body.Name)
+	switch {
+	case err != nil:
+		s.failStore(w, err)
+	case problem != "":
+		fail(w, http.StatusBadRequest, problem)
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func (s *Server) apiDisplayName(w http.ResponseWriter, r *http.Request, user *store.User) {
+	var body struct {
+		DisplayName string `json:"displayName"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	_, problem, err := s.setDisplayName(r.Context(), user, body.DisplayName)
 	switch {
 	case err != nil:
 		s.failStore(w, err)
