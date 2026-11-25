@@ -49,12 +49,13 @@ in an app or on the account page, to delete the account.</p>
 // names.
 
 type exportAccount struct {
-	Name       string           `json:"name"`
-	Email      string           `json:"email"`
-	Keys       string           `json:"keys"`
-	ExportedAt time.Time        `json:"exportedAt"`
-	Identities []exportIdentity `json:"identities"`
-	Sessions   []exportSession  `json:"sessions"`
+	Name        string           `json:"name"`
+	DisplayName string           `json:"displayName"`
+	Email       string           `json:"email"`
+	Keys        string           `json:"keys"`
+	ExportedAt  time.Time        `json:"exportedAt"`
+	Identities  []exportIdentity `json:"identities"`
+	Sessions    []exportSession  `json:"sessions"`
 }
 
 type exportDoc struct {
@@ -105,7 +106,7 @@ func (s *Server) exportArchive(user *store.User, data *store.AccountData) ([]byt
 		}
 		return &t
 	}
-	account := exportAccount{Name: data.Name, Email: data.Email, Keys: data.Keys, ExportedAt: time.Now().UTC(),
+	account := exportAccount{Name: data.Name, DisplayName: data.DisplayName, Email: data.Email, Keys: data.Keys, ExportedAt: time.Now().UTC(),
 		Identities: []exportIdentity{}, Sessions: []exportSession{}}
 	for _, i := range data.Identities {
 		account.Identities = append(account.Identities, exportIdentity{Issuer: i.Issuer, Subject: i.Subject})

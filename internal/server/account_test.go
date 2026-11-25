@@ -312,3 +312,39 @@ func withProviderConfig(idp *issuer) func(*config.Config) {
 			Scopes: []string{"openid"}, CreateUsers: &yes}}
 	}
 }
+
+func TestTheDisplayName(t *testing.T) {
+	f := start(t, "", nil)
+	f.addUser("ada", "correct horse battery")
+	ada := f.signIn("ada", "correct horse battery")
+	if got := string(ada.expect(200, "GET", "/me", nil)); !strings.Contains(got, `"displayName":""`) {
+		t.Fatalf("/me without a display name: %s", got)
+	}
+	ada.expect(400, "PUT", "/account/display-name", []byte(`{"displayName":"`+strings.Repeat("a", maxDisplayName+1)+`"}`))
+	ada.expect(400, "PUT", "/account/display-name", []byte(`{"displayName":"Ada‮ecalevol"}`))
+	ada.expect(204, "PUT", "/account/display-name", []byte(`{"displayName":"  Ada   Lovelace "}`))
+	if got := string(ada.expect(200, "GET", "/me", nil)); !strings.Contains(got, `"displayName":"Ada Lovelace"`) {
+		t.Fatalf("/me with a display name: %s", got)
+	}
+
+	window, page := f.accountWindow("ada", "correct horse battery")
+	if !strings.Contains(page, `name="display" autocomplete="name" maxlength="64" value="Ada Lovelace"`) {
+		t.Fatalf("the account page does not show the display name:\n%s", page)
+	}
+	csrf := formValue(page, "csrf")
+	if status, _, _ := post(t, window, f.server.URL+"/account/display-name", url.Values{"csrf": {"guessed"}, "display": {"Countess"}}); status != http.StatusForbidden {
+		t.Fatalf("a display name without the CSRF token: %d", status)
+	}
+	if status, page, _ := post(t, window, f.server.URL+"/account/display-name", url.Values{"csrf": {csrf}, "display": {"Ada\x00"}}); status != 400 || !strings.Contains(page, "control characters") {
+		t.Fatalf("a display name with a control character: %d", status)
+	}
+	if status, page, _ := post(t, window, f.server.URL+"/account/display-name", url.Values{"csrf": {csrf}, "display": {"Countess of Lovelace"}}); status != 200 || !strings.Contains(page, "display name is changed") {
+		t.Fatalf("changing the display name: %d", status)
+	}
+	if status, _, _ := post(t, window, f.server.URL+"/account/display-name", url.Values{"csrf": {csrf}, "display": {""}}); status != 200 {
+		t.Fatalf("removing the display name: %d", status)
+	}
+	if u, _ := f.store.UserByName(t.Context(), "ada"); u.DisplayName != "" {
+		t.Fatalf("the removed display name: %q", u.DisplayName)
+	}
+}

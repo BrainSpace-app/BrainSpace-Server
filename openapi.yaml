@@ -252,7 +252,9 @@ paths:
                       token is kept in an HttpOnly, Secure, SameSite=Strict cookie scoped to `/token`, and its event
                       stream opens with an `events-ticket` ticket.
                       `registration-mode`: `auth.registrationMode` says who may create an account.
-                    examples: [[share, events, snapshot-owner, oidc-pkce, logout-all, clients, events-ticket, presence, account, sessions, collab, write-limits, login-hint, oidc-available, identities, roles, transfer-ownership, backchannel-logout, account-data, registration-mode, web]]
+                      `display-name`: `/api/v1/me` has `displayName`, which `PUT /api/v1/account/display-name` and
+                      the account page at `/account` change.
+                    examples: [[share, events, snapshot-owner, oidc-pkce, logout-all, clients, events-ticket, presence, account, sessions, collab, write-limits, login-hint, oidc-available, identities, roles, transfer-ownership, backchannel-logout, account-data, registration-mode, display-name, web]]
                   maxUploadBytes: { type: integer }
                   auth:
                     type: object
@@ -283,6 +285,7 @@ paths:
                 type: object
                 properties:
                   name: { type: string }
+                  displayName: { type: string, description: "A name besides the user name, empty for none; with the feature `display-name`." }
                   email: { type: string }
                   role: { type: string, enum: [user, admin], description: With the feature `roles`. }
                   usedBytes: { type: integer }
@@ -295,6 +298,16 @@ paths:
       responses:
         "204": { description: Changed }
         "400": { description: "Not a valid user name, or another account has it." }
+  /api/v1/account/display-name:
+    put:
+      summary: Change the account's display name (feature `display-name`)
+      description: |
+        A name besides the user name, at most 64 characters; spaces are trimmed and runs of them made one, and an
+        empty name removes it. Control characters and those that change the direction of text are refused.
+      requestBody: { content: { application/json: { schema: { type: object, required: [displayName], properties: { displayName: { type: string } } } } } }
+      responses:
+        "204": { description: Changed }
+        "400": { description: "Too long, or holds control characters." }
   /api/v1/account/email:
     put:
       summary: Change the account's email address (feature `account`)

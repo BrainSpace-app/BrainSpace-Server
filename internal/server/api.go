@@ -61,7 +61,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request, user *store.User) {
 		s.failStore(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"name": user.Name, "email": user.Email, "role": user.Role, "usedBytes": used, "quotaBytes": s.quotaOf(user.Quota)})
+	writeJSON(w, http.StatusOK, map[string]any{"name": user.Name, "displayName": user.DisplayName, "email": user.Email, "role": user.Role, "usedBytes": used, "quotaBytes": s.quotaOf(user.Quota)})
 }
 
 // --- the user's keys ---

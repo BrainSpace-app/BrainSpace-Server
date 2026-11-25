@@ -296,6 +296,7 @@ type pageData struct {
 	Request      string
 	Token        string
 	Name, Email  string
+	DisplayName  string
 	Local        bool
 	Registration bool
 	// Reset tells that the server can send the link to set a new password.

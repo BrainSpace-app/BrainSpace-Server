@@ -2582,12 +2582,13 @@ func (s *Store) SharedDocs(ctx context.Context, userID int64) ([]string, error) 
 // AccountData is everything the server holds for an account. The documents, keys and images in it are encrypted by
 // the apps; the server cannot read them.
 type AccountData struct {
-	Name       string
-	Email      string
-	Keys       string
-	Docs       []DocData
-	Identities []Identity
-	Sessions   []Session
+	Name        string
+	DisplayName string
+	Email       string
+	Keys        string
+	Docs        []DocData
+	Identities  []Identity
+	Sessions    []Session
 }
 
 // DocData is one of the account's documents with everything the server holds of it. PK is the document's key in
@@ -2632,7 +2633,7 @@ func (s *Store) Export(ctx context.Context, userID int64) (*AccountData, error) 
 		return nil, err
 	}
 	// the rows are closed before the documents' own queries: SQLite has one connection
-	out := &AccountData{Name: user.Name, Email: user.Email, Keys: user.Keys, Docs: []DocData{}}
+	out := &AccountData{Name: user.Name, DisplayName: user.DisplayName, Email: user.Email, Keys: user.Keys, Docs: []DocData{}}
 	for _, r := range found {
 		r.doc.PK = r.pk
 		doc := &Doc{PK: r.pk, ID: r.doc.ID}
