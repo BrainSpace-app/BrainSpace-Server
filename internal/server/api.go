@@ -29,6 +29,9 @@ var (
 // maxKeysBytes limits a user's key material and a wrapped document key.
 const maxKeysBytes = 64 << 10
 
+// maxDeckNameBytes limits the name of a deck wrapped for an invited user: a public key, a nonce and a little text.
+const maxDeckNameBytes = 1 << 10
+
 func (s *Server) info(w http.ResponseWriter, _ *http.Request) {
 	type provider struct {
 		ID   string `json:"id"`
@@ -805,11 +808,16 @@ func (s *Server) putMember(w http.ResponseWriter, r *http.Request, user *store.U
 		return
 	}
 	var body struct {
-		Role string    `json:"role"`
-		Keys []wireKey `json:"keys"`
+		Role     string    `json:"role"`
+		Keys     []wireKey `json:"keys"`
+		DeckName *string   `json:"deckName"`
 	}
 	if err := json.Unmarshal(data, &body); err != nil || (body.Role != "read" && body.Role != "write") {
 		fail(w, http.StatusBadRequest, "the role must be read or write")
+		return
+	}
+	deckName, ok := s.deckName(w, body.DeckName)
+	if !ok {
 		return
 	}
 	other := s.shareable(w, r, user)
@@ -845,7 +853,7 @@ func (s *Server) putMember(w http.ResponseWriter, r *http.Request, user *store.U
 		return
 	}
 	if !member && (invited || r.URL.Query().Get("invite") == "1" || s.cfg.InvitationsRequired) {
-		s.invite(w, r, user, doc, other, body.Role, keys, invited)
+		s.invite(w, r, user, doc, other, body.Role, keys, deckName, invited)
 		return
 	}
 	added, err := s.store.Share(r.Context(), doc, other.ID, body.Role, keys)
@@ -910,7 +918,21 @@ func (s *Server) endSharing(ctx context.Context, doc *store.Doc, caller *store.U
 	return nil
 }
 
-func (s *Server) invite(w http.ResponseWriter, r *http.Request, user *store.User, doc *store.Doc, other *store.User, role string, keys []store.DocKey, again bool) {
+// deckName decodes the name of the deck, wrapped for the invited user's public key, from a request's body. nil means
+// the request carries none: an invitation that exists keeps the name it has.
+func (s *Server) deckName(w http.ResponseWriter, name *string) ([]byte, bool) {
+	if name == nil {
+		return nil, true
+	}
+	raw, err := base64.StdEncoding.DecodeString(*name)
+	if err != nil || len(raw) == 0 || len(raw) > maxDeckNameBytes {
+		fail(w, http.StatusBadRequest, "the deck name is not valid")
+		return nil, false
+	}
+	return raw, true
+}
+
+func (s *Server) invite(w http.ResponseWriter, r *http.Request, user *store.User, doc *store.Doc, other *store.User, role string, keys []store.DocKey, deckName []byte, again bool) {
 	limiterKey := strconv.FormatInt(user.ID, 10)
 	counted := s.invites != nil && !again
 	if counted {
@@ -920,7 +942,7 @@ func (s *Server) invite(w http.ResponseWriter, r *http.Request, user *store.User
 			return
 		}
 	}
-	invited, err := s.store.Invite(r.Context(), doc, other.ID, role, keys)
+	invited, err := s.store.Invite(r.Context(), doc, other.ID, role, keys, deckName)
 	if counted && (err != nil || !invited) {
 		s.invites.giveBack(limiterKey, 1)
 	}
@@ -954,10 +976,11 @@ func (s *Server) listInvitations(w http.ResponseWriter, r *http.Request, user *s
 		Owner     string `json:"owner"`
 		Role      string `json:"role"`
 		InvitedAt int64  `json:"invitedAt"`
+		DeckName  string `json:"deckName"`
 	}
 	out := []entry{}
 	for _, i := range invitations {
-		out = append(out, entry{Doc: i.DocID, Owner: i.Owner, Role: i.Role, InvitedAt: i.At})
+		out = append(out, entry{Doc: i.DocID, Owner: i.Owner, Role: i.Role, InvitedAt: i.At, DeckName: base64.StdEncoding.EncodeToString(i.DeckName)})
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -1034,10 +1057,15 @@ func (s *Server) offerOwner(w http.ResponseWriter, r *http.Request, user *store.
 		return
 	}
 	var body struct {
-		Name string `json:"name"`
+		Name     string  `json:"name"`
+		DeckName *string `json:"deckName"`
 	}
 	if err := json.Unmarshal(data, &body); err != nil || !ValidName(store.CleanName(body.Name)) {
 		fail(w, http.StatusBadRequest, "the body must name the new owner")
+		return
+	}
+	deckName, ok := s.deckName(w, body.DeckName)
+	if !ok {
 		return
 	}
 	name := store.CleanName(body.Name)
@@ -1085,7 +1113,7 @@ func (s *Server) offerOwner(w http.ResponseWriter, r *http.Request, user *store.
 			return
 		}
 	}
-	err = s.store.OfferOwner(r.Context(), doc, other.ID)
+	err = s.store.OfferOwner(r.Context(), doc, other.ID, deckName)
 	if counted && err != nil {
 		s.invites.giveBack(limiterKey, 1)
 	}

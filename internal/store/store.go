@@ -388,6 +388,10 @@ ALTER TABLE users ADD COLUMN delete_at BIGINT NOT NULL DEFAULT 0;
 -- when the account last signed in on a device or the account page, 0 for not since this was noted
 ALTER TABLE users ADD COLUMN last_sign_in_at BIGINT NOT NULL DEFAULT 0;
 UPDATE users SET last_sign_in_at = COALESCE((SELECT MAX(s.created_at) FROM sessions s WHERE s.user_id = users.id), 0);
+`, `
+-- the deck's name, wrapped by the inviting app for the invited user's public key: handed out with the invitation,
+-- unreadable for the server
+ALTER TABLE doc_invitations ADD COLUMN deck_name {{blob}};
 `}
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -2216,9 +2220,10 @@ func (s *Store) IsMember(ctx context.Context, doc *Doc, userID int64) (bool, err
 }
 
 // Invite offers the document to a user with a role and stores their copies of its keys, which they get once they
-// accept. Inviting again changes the role and adds keys; for someone who is a member by now it changes their role,
-// and invited is false. ErrConflict when the user has another document of that id, as for Share.
-func (s *Store) Invite(ctx context.Context, doc *Doc, userID int64, role string, keys []DocKey) (invited bool, err error) {
+// accept, and the deck's name wrapped for them. Inviting again changes the role and adds keys; a name that is nil
+// keeps the one stored before. For someone who is a member by now it changes their role, and invited is false.
+// ErrConflict when the user has another document of that id, as for Share.
+func (s *Store) Invite(ctx context.Context, doc *Doc, userID int64, role string, keys []DocKey, deckName []byte) (invited bool, err error) {
 	err = s.tx(ctx, func(tx *sql.Tx) error {
 		var taken int
 		if err := s.row(ctx, tx, `SELECT COUNT(*) FROM doc_members WHERE user_id = ? AND doc_id = ? AND doc_pk <> ?`, userID, doc.ID, doc.PK).Scan(&taken); err != nil {
@@ -2239,8 +2244,8 @@ func (s *Store) Invite(ctx context.Context, doc *Doc, userID int64, role string,
 			return s.putDocKeys(ctx, tx, doc.PK, userID, keys)
 		}
 		invited = true
-		if _, err := s.exec(ctx, tx, `INSERT INTO doc_invitations (doc_pk, user_id, role, created_at) VALUES (?, ?, ?, ?)
-			ON CONFLICT (doc_pk, user_id) DO UPDATE SET role = excluded.role`, doc.PK, userID, role, now()); err != nil {
+		if _, err := s.exec(ctx, tx, `INSERT INTO doc_invitations (doc_pk, user_id, role, deck_name, created_at) VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT (doc_pk, user_id) DO UPDATE SET role = excluded.role, deck_name = COALESCE(excluded.deck_name, doc_invitations.deck_name)`, doc.PK, userID, role, deckName, now()); err != nil {
 			return err
 		}
 		return s.putDocKeys(ctx, tx, doc.PK, userID, keys)
@@ -2257,17 +2262,18 @@ func (s *Store) IsInvited(ctx context.Context, doc *Doc, userID int64) (bool, er
 
 // Invitation is a document offered to a user.
 type Invitation struct {
-	DocPK   int64
-	DocID   string
-	OwnerID int64
-	Owner   string
-	Role    string
-	At      int64
+	DocPK    int64
+	DocID    string
+	OwnerID  int64
+	Owner    string
+	Role     string
+	At       int64
+	DeckName []byte
 }
 
 // Invitations lists what is offered to the user, oldest first.
 func (s *Store) Invitations(ctx context.Context, userID int64) ([]Invitation, error) {
-	rows, err := s.db.QueryContext(ctx, s.q(`SELECT d.pk, d.id, d.owner_id, u.name, i.role, i.created_at FROM doc_invitations i
+	rows, err := s.db.QueryContext(ctx, s.q(`SELECT d.pk, d.id, d.owner_id, u.name, i.role, i.created_at, i.deck_name FROM doc_invitations i
 		JOIN docs d ON d.pk = i.doc_pk JOIN users u ON u.id = d.owner_id WHERE i.user_id = ? AND u.disabled = 0 ORDER BY i.created_at, d.pk`), userID)
 	if err != nil {
 		return nil, err
@@ -2276,7 +2282,7 @@ func (s *Store) Invitations(ctx context.Context, userID int64) ([]Invitation, er
 	out := []Invitation{}
 	for rows.Next() {
 		var i Invitation
-		if err := rows.Scan(&i.DocPK, &i.DocID, &i.OwnerID, &i.Owner, &i.Role, &i.At); err != nil {
+		if err := rows.Scan(&i.DocPK, &i.DocID, &i.OwnerID, &i.Owner, &i.Role, &i.At, &i.DeckName); err != nil {
 			return nil, err
 		}
 		out = append(out, i)
@@ -2287,9 +2293,9 @@ func (s *Store) Invitations(ctx context.Context, userID int64) ([]Invitation, er
 // Invitation finds what the owner offered the user under that document id.
 func (s *Store) Invitation(ctx context.Context, userID int64, owner, docID string) (*Invitation, error) {
 	var i Invitation
-	err := s.row(ctx, s.db, `SELECT d.pk, d.id, d.owner_id, u.name, i.role, i.created_at FROM doc_invitations i
+	err := s.row(ctx, s.db, `SELECT d.pk, d.id, d.owner_id, u.name, i.role, i.created_at, i.deck_name FROM doc_invitations i
 		JOIN docs d ON d.pk = i.doc_pk JOIN users u ON u.id = d.owner_id WHERE i.user_id = ? AND u.name = ? AND d.id = ? AND u.disabled = 0`, userID, CleanName(owner), docID).
-		Scan(&i.DocPK, &i.DocID, &i.OwnerID, &i.Owner, &i.Role, &i.At)
+		Scan(&i.DocPK, &i.DocID, &i.OwnerID, &i.Owner, &i.Role, &i.At, &i.DeckName)
 	if err != nil {
 		return nil, notFound(err)
 	}
@@ -2297,8 +2303,9 @@ func (s *Store) Invitation(ctx context.Context, userID int64, owner, docID strin
 }
 
 // OfferOwner invites a member with write to take over the document as its owner; they become the owner when they
-// accept the invitation. ErrNotFound when they are not a member, ErrConflict when their role is not write.
-func (s *Store) OfferOwner(ctx context.Context, doc *Doc, userID int64) error {
+// accept the invitation, with the deck's name wrapped for them as they were invited. ErrNotFound when they are not
+// a member, ErrConflict when their role is not write.
+func (s *Store) OfferOwner(ctx context.Context, doc *Doc, userID int64, deckName []byte) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		var role string
 		err := s.row(ctx, tx, `SELECT role FROM doc_members WHERE doc_pk = ? AND user_id = ?`, doc.PK, userID).Scan(&role)
@@ -2311,8 +2318,8 @@ func (s *Store) OfferOwner(ctx context.Context, doc *Doc, userID int64) error {
 		if role != "write" {
 			return ErrConflict
 		}
-		_, err = s.exec(ctx, tx, `INSERT INTO doc_invitations (doc_pk, user_id, role, created_at) VALUES (?, ?, 'owner', ?)
-			ON CONFLICT (doc_pk, user_id) DO UPDATE SET role = 'owner', created_at = excluded.created_at`, doc.PK, userID, now())
+		_, err = s.exec(ctx, tx, `INSERT INTO doc_invitations (doc_pk, user_id, role, deck_name, created_at) VALUES (?, ?, 'owner', ?, ?)
+			ON CONFLICT (doc_pk, user_id) DO UPDATE SET role = 'owner', deck_name = COALESCE(excluded.deck_name, doc_invitations.deck_name), created_at = excluded.created_at`, doc.PK, userID, deckName, now())
 		return err
 	})
 }
