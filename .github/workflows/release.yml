@@ -46,6 +46,8 @@ jobs:
         run: |
           version=${TAG#v}
           go install github.com/google/go-licenses/v2@v2.0.1
+          # the self-hosted runner keeps $RUNNER_TEMP between jobs, and go-licenses refuses a path that exists
+          rm -rf "$RUNNER_TEMP/licenses"
           go-licenses save ./... --ignore github.com/BrainSpace-app/BrainSpace-Server --save_path="$RUNNER_TEMP/licenses"
           mkdir dist
           for arch in amd64 arm64; do
