@@ -107,6 +107,42 @@ func TestInvitations(t *testing.T) {
 	}
 }
 
+func TestInvitationDeckName(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			p := collaborators(t, database, nil)
+			ada, bob := p.ada, p.bob
+			wrapped := base64.StdEncoding.EncodeToString([]byte("the deck's name, wrapped for the invited user"))
+			body := []byte(`{"role":"read","deckName":"` + wrapped + `","keys":[{"id":"` + keyID + `","wrapped":"` +
+				base64.StdEncoding.EncodeToString([]byte("key for bob")) + `"}]}`)
+
+			ada.expect(400, "PUT", "/docs/"+deck+"/members/bob?invite=1", []byte(`{"role":"write","deckName":"not base64!","keys":[]}`))
+			ada.expect(202, "PUT", "/docs/"+deck+"/members/bob?invite=1", body)
+			var invitations []map[string]any
+			if err := json.Unmarshal(bob.expect(200, "GET", "/invitations", nil), &invitations); err != nil || len(invitations) != 1 ||
+				invitations[0]["deckName"] != wrapped {
+				t.Fatalf("bob's invitations: %v %v", invitations, err)
+			}
+
+			// inviting again without a name keeps the one stored before, and changes the role
+			ada.expect(202, "PUT", "/docs/"+deck+"/members/bob?invite=1", shareBody("write", keyID))
+			if err := json.Unmarshal(bob.expect(200, "GET", "/invitations", nil), &invitations); err != nil || len(invitations) != 1 ||
+				invitations[0]["deckName"] != wrapped || invitations[0]["role"] != "write" {
+				t.Fatalf("bob's invitations after inviting again: %v %v", invitations, err)
+			}
+
+			// an offer to take the deck over carries a name too, and refuses one that is not valid
+			bob.expect(204, "POST", "/invitations/ada/"+deck+"/accept", nil)
+			ada.expect(400, "POST", "/docs/"+deck+"/owner", []byte(`{"name":"bob","deckName":"not base64!"}`))
+			ada.expect(202, "POST", "/docs/"+deck+"/owner", []byte(`{"name":"bob","deckName":"`+wrapped+`"}`))
+			if err := json.Unmarshal(bob.expect(200, "GET", "/invitations", nil), &invitations); err != nil || len(invitations) != 1 ||
+				invitations[0]["deckName"] != wrapped || invitations[0]["role"] != "owner" {
+				t.Fatalf("bob's invitations with the offer: %v %v", invitations, err)
+			}
+		})
+	}
+}
+
 func TestDecliningAndTakingBack(t *testing.T) {
 	for name, database := range databases(t) {
 		t.Run(name, func(t *testing.T) {
@@ -332,7 +368,7 @@ func TestInvitingSomeoneWhoBecameAMember(t *testing.T) {
 			ada, _ := p.f.store.UserByName(ctx, "ada")
 			bob, _ := p.f.store.UserByName(ctx, "bob")
 			doc, _ := p.f.store.Doc(ctx, ada.ID, deck)
-			invited, err := p.f.store.Invite(ctx, doc, bob.ID, "write", nil)
+			invited, err := p.f.store.Invite(ctx, doc, bob.ID, "write", nil, nil)
 			if err != nil || invited {
 				t.Fatalf("inviting a member: %v %v", invited, err)
 			}

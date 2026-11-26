@@ -256,7 +256,9 @@ paths:
                       the account page at `/account` change.
                       `deletion-delay`: `DELETE /api/v1/account` waits `accountDeletionDays` before the account is
                       deleted for good, during which its owner keeps it on the account page.
-                    examples: [[share, events, snapshot-owner, oidc-pkce, logout-all, clients, events-ticket, presence, account, sessions, collab, write-limits, login-hint, oidc-available, identities, roles, transfer-ownership, backchannel-logout, account-data, registration-mode, display-name, deletion-delay, web]]
+                      `invitation-name`: an invitation may carry the deck's name wrapped for the invited user's
+                      public key, which `GET /api/v1/invitations` hands back.
+                    examples: [[share, events, snapshot-owner, oidc-pkce, logout-all, clients, events-ticket, presence, account, sessions, collab, write-limits, login-hint, oidc-available, identities, roles, transfer-ownership, backchannel-logout, account-data, registration-mode, display-name, deletion-delay, invitation-name, web]]
                   maxUploadBytes: { type: integer }
                   accountDeletionDays:
                     type: integer
@@ -748,6 +750,13 @@ paths:
               properties:
                 role: { enum: [read, write] }
                 keys: { type: array, items: { $ref: "#/components/schemas/WrappedKey" }, description: The document's keys wrapped for that user. }
+                deckName:
+                  type: string
+                  description: |
+                    The deck's name wrapped for that user's public key, as its app wraps a document key, so the
+                    server cannot read it (feature `invitation-name`). It is stored with the invitation and handed
+                    back by `GET /api/v1/invitations`. Only an invitation keeps one; an invitation that exists and
+                    is made again without `deckName` keeps the name it has.
       responses:
         "202": { description: "Invited, also when the user had an invitation already and the request did not ask for one; the body is `{\"state\": \"invited\"}`.", content: { application/json: { schema: { type: object, properties: { state: { enum: [invited] } } } } } }
         "204": { description: Shared, or the role changed }
@@ -781,6 +790,12 @@ paths:
               type: object
               properties:
                 name: { type: string, description: The member who may take over; they must have the role `write`. }
+                deckName:
+                  type: string
+                  description: |
+                    The deck's name wrapped for that member's public key, as `deckName` of an invitation
+                    (feature `invitation-name`). An offer that exists and is made again without it keeps the name it
+                    has.
       responses:
         "202": { description: "Offered; the body is `{\"state\": \"invited\"}` and the member's `event: invitations` fires.", content: { application/json: { schema: { type: object, properties: { state: { enum: [invited] } } } } } }
         "400": { description: The body does not name a user, or names the caller. }
@@ -805,6 +820,7 @@ paths:
                     owner: { type: string }
                     role: { $ref: "#/components/schemas/Role" }
                     invitedAt: { type: integer, description: Milliseconds since 1970. }
+                    deckName: { type: string, description: The deck's name wrapped for the caller's public key (feature `invitation-name`), empty when the inviting app sent none. }
   /api/v1/invitations/{owner}/{doc}/accept:
     parameters:
       - { name: owner, in: path, required: true, schema: { type: string } }
