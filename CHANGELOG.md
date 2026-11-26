@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-11-26)
 
 - Invitations name the deck (feature `invitation-name`): `PUT /api/v1/docs/{doc}/members/{name}` and
   `POST /api/v1/docs/{doc}/owner` take an optional `deckName`, the deck's name wrapped for the invited user's public
