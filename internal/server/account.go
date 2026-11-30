@@ -30,56 +30,63 @@ const (
 
 var _ = must(pages.Parse(`
 {{define "account"}}{{template "head" .}}
-<div {{card "header"}}><h1 {{card "title"}}>Your account</h1><p {{card "description" "host"}}>{{.Name}} on {{.Host}}</p></div>
-<div {{card "content" "body"}}>
-{{template "accountNav" .}}
 {{template "error" .Error}}
 {{template "info" .Info}}
-
-<form method="post" action="/account/name" class="form-grid">
+<section {{card "" "section"}}>
+<div {{card "header" "sectionHeader"}}><h2 {{card "title" "sectionTitle"}}>Profile</h2></div>
+<div {{card "content" "sectionContent"}}>
+<form method="post" action="/account/name" class="setting">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <label><span>User name <span class="hint">· others enter it to share a deck with you</span></span><input {{input}} name="username" autocomplete="nickname" autocapitalize="none" spellcheck="false" required value="{{.Name}}"></label>
-  <button {{button "outline" "default"}}>Change user name</button>
+  <div class="label"><label for="username">User name</label><p class="description">Others enter it to share a deck with you. The decks shared with you stay shared; people who share with you later need the new name.</p></div>
+  <div class="controls"><input id="username" {{input}} name="username" autocomplete="nickname" autocapitalize="none" spellcheck="false" required value="{{.Name}}"><button {{button "outline" "default"}}>Change</button></div>
 </form>
-<p class="muted small">The decks shared with you stay shared. People who share with you later need the new name.</p>
-
-<form method="post" action="/account/display-name" class="form-grid">
+<form method="post" action="/account/display-name" class="setting">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <label><span>Display name <span class="hint">· optional, how you are called besides your user name</span></span><input {{input}} name="display" autocomplete="name" maxlength="64" value="{{.DisplayName}}"></label>
-  <button {{button "outline" "default"}}>Change display name</button>
+  <div class="label"><label for="display">Display name</label><p class="description">Optional: how you are called besides your user name.</p></div>
+  <div class="controls"><input id="display" {{input}} name="display" autocomplete="name" maxlength="64" value="{{.DisplayName}}"><button {{button "outline" "default"}}>Change</button></div>
 </form>
-
-<form method="post" action="/account/email" class="form-grid">
+<form method="post" action="/account/email" class="setting">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <label><span>Email {{if and .Email (not .Confirmed)}} <span {{badge "outline"}}>not confirmed</span>{{end}}</span><input {{input}} name="email" type="email" autocomplete="email" required value="{{.Email}}"></label>
-  {{if .HasPassword}}<label>Current password<input {{input}} name="current" type="password" autocomplete="current-password" required></label>{{end}}
-  <button {{button "outline" "default"}}>Change email</button>
+  <div class="label"><label for="email">Email {{if and .Email (not .Confirmed)}}<span {{badge "outline"}}>not confirmed</span>{{end}}</label><p class="description">A new address is confirmed by a mail to it before it is switched.</p></div>
+  <div class="controls"><input id="email" {{input}} name="email" type="email" autocomplete="email" required value="{{.Email}}">{{if .HasPassword}}<input {{input}} name="current" type="password" autocomplete="current-password" placeholder="Current password" aria-label="Current password" required>{{end}}<button {{button "outline" "default"}}>Change</button></div>
 </form>
-
-<h2>Password</h2>
+</div>
+</section>
+<section {{card "" "section"}}>
+<div {{card "header" "sectionHeader"}}><h2 {{card "title" "sectionTitle"}}>Password</h2></div>
+<div {{card "content" "sectionContent"}}>
 {{if .HasPassword}}
-<form method="post" action="/account/password" class="form-grid">
+<form method="post" action="/account/password" class="setting">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <label>Current password<input {{input}} name="current" type="password" autocomplete="current-password" required></label>
-  <label><span>New password <span class="hint">· at least 10 characters</span></span><input {{input}} name="password" type="password" autocomplete="new-password" required minlength="10"></label>
-  <label>Repeat the new password<input {{input}} name="repeat" type="password" autocomplete="new-password" required minlength="10"></label>
-  <button {{button "outline" "default"}}>Change password</button>
+  <div class="label"><p>Change the password</p><p class="description">Changing it signs out your other devices. Your sync password, which encrypts your decks, stays as it is.</p></div>
+  <div class="controls"><input {{input}} name="current" type="password" autocomplete="current-password" placeholder="Current password" aria-label="Current password" required><input {{input}} name="password" type="password" autocomplete="new-password" placeholder="New password · at least 10 characters" aria-label="New password" required minlength="10"><input {{input}} name="repeat" type="password" autocomplete="new-password" placeholder="Repeat the new password" aria-label="Repeat the new password" required minlength="10"><button {{button "outline" "default"}}>Change</button></div>
 </form>
-<p class="muted small">Changing it signs out your other devices. Your sync password, which encrypts your decks, stays as it is.</p>
-{{else}}
-<p class="muted small">This account signs in through a provider and has no password here.</p>
-{{end}}
-
-<h2>Your data</h2>
-<p class="small"><a href="/account/export">Download everything the server holds for your account</a> — still encrypted, as one zip archive.</p>
-<p class="small"><a href="/account/delete">Delete your account</a> — asks for the account password, and deletes your decks also for those you share them with.</p>
-
-<form method="post" action="/account/logout" class="row">
+{{else}}<p class="muted small note">This account signs in through a provider and has no password here.</p>{{end}}
+</div>
+</section>
+<section {{card "" "section"}}>
+<div {{card "header" "sectionHeader"}}><h2 {{card "title" "sectionTitle"}}>Your data</h2></div>
+<div {{card "content" "sectionContent"}}>
+<div class="setting">
+  <div class="label"><p>Download everything</p><p class="description">Everything the server holds for your account, still encrypted, as one zip archive.</p></div>
+  <div class="controls"><a {{button "outline" "default"}} href="/account/export">Download</a></div>
+</div>
+<div class="setting">
+  <div class="label"><p>Delete the account</p><p class="description">Asks for the account password, and deletes your decks also for those you share them with.</p></div>
+  <div class="controls"><a {{button "destructive" "default"}} href="/account/delete">Delete</a></div>
+</div>
+</div>
+</section>
+<section {{card "" "section"}}>
+<div {{card "header" "sectionHeader"}}><h2 {{card "title" "sectionTitle"}}>This browser</h2></div>
+<div {{card "content" "sectionContent"}}>
+<form method="post" action="/account/logout" class="setting">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <button {{button "outline" "default"}} name="at" value="">Sign out</button>
-  {{if .SignOutAt}}<button {{button "outline" "default"}} name="at" value="provider">Sign out at {{.SignOutAt}} too</button>{{end}}
+  <div class="label"><p>Sign out</p><p class="description">Ends the sign-in of this browser on this server.</p></div>
+  <div class="controls"><button {{button "outline" "default"}} name="at" value="">Sign out</button>{{if .SignOutAt}}<button {{button "outline" "default"}} name="at" value="provider">Sign out at {{.SignOutAt}} too</button>{{end}}</div>
 </form>
-{{if .IsAdmin}}<p class="row small"><a href="/admin">Administration</a></p>{{end}}
+</div>
+</section>
 {{template "foot" .}}{{end}}
 `))
 
@@ -156,8 +163,8 @@ var accountNotices = map[string]string{
 }
 
 func (s *Server) accountPage(w http.ResponseWriter, r *http.Request, status int, user *store.User, cookie, done, problem string) {
-	data := pageData{Title: "Your account", Name: user.Name, DisplayName: user.DisplayName, Email: user.Email, Confirmed: user.EmailVerified, Error: problem,
-		Info: accountNotices[done], CSRF: csrfToken(cookie), HasPassword: user.PasswordHash != "", Wide: true,
+	data := pageData{Title: "Your account", Nav: "account", Name: user.Name, DisplayName: user.DisplayName, Email: user.Email, Confirmed: user.EmailVerified, Error: problem,
+		Info: accountNotices[done], CSRF: csrfToken(cookie), HasPassword: user.PasswordHash != "",
 		IsAdmin: user.Role == store.RoleAdmin}
 	if provider, _ := s.browserProvider(r.Context(), cookie); provider != nil {
 		data.SignOutAt = provider.config.Name
