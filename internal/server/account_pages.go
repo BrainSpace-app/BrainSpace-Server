@@ -15,89 +15,98 @@ import (
 // none needs JavaScript. Each does what the API does for an app, through the same store calls.
 
 var _ = must(pages.Parse(`
-{{define "accountNav"}}<p class="small nav"><a href="/account">Account</a><a href="/account/devices">Devices</a><a href="/account/methods">Sign-in methods</a><a href="/account/storage">Storage</a><a href="/account/decks">Shared decks</a></p>{{end}}
+{{define "accountNav"}}<nav class="sidenav" aria-label="Your account">
+<a href="/account"{{if eq .Nav "account"}} class="on" aria-current="page"{{end}}>Account</a>
+<a href="/account/devices"{{if eq .Nav "devices"}} class="on" aria-current="page"{{end}}>Devices</a>
+<a href="/account/methods"{{if eq .Nav "methods"}} class="on" aria-current="page"{{end}}>Sign-in methods</a>
+<a href="/account/storage"{{if eq .Nav "storage"}} class="on" aria-current="page"{{end}}>Storage</a>
+<a href="/account/decks"{{if eq .Nav "decks"}} class="on" aria-current="page"{{end}}>Shared decks</a>
+{{if .IsAdmin}}<a href="/admin">Administration</a>{{end}}
+</nav>{{end}}
 
 {{define "devices"}}{{template "head" .}}
-<div {{card "header"}}><h1 {{card "title"}}>Devices and sign-ins</h1><p {{card "description" "host"}}>{{.Name}} on {{.Host}}</p></div>
-<div {{card "content" "body"}}>
-{{template "accountNav" .}}
 {{template "error" .Error}}
 {{template "info" .Info}}
-<div class="list">
-{{range .Sessions}}<div class="item">
-  <p class="row"><strong>{{if .Current}}This browser{{else if .Name}}{{.Name}}{{else}}Unnamed device{{end}}</strong></p>
-  <p class="muted small">last used {{.LastUsed}}{{if .Created}} · signed in {{.Created}}{{end}} · ends {{.Ends}}</p>
-  <form method="post" action="/account/devices/end" class="inline">
+<section {{card "" "section"}}>
+<div {{card "header" "sectionHeader"}}><h2 {{card "title" "sectionTitle"}}>Your devices</h2></div>
+<div {{card "content" "sectionContent"}}>
+{{range .Sessions}}<div class="setting">
+  <div class="label"><p>{{if .Current}}This browser{{else if .Name}}{{.Name}}{{else}}Unnamed device{{end}}</p><p class="description">last used {{.LastUsed}}{{if .Created}} · signed in {{.Created}}{{end}} · ends {{.Ends}}</p></div>
+  <form method="post" action="/account/devices/end" class="controls">
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
     <input type="hidden" name="id" value="{{.ID}}">
-    <button {{button "link" "xs" "inline"}}>Sign out</button>
+    <button {{button "outline" "default"}}>Sign out</button>
   </form>
 </div>
-{{else}}<p class="muted small">No sign-ins.</p>{{end}}
+{{else}}<p class="muted small note">No sign-ins.</p>{{end}}
+<p class="muted small note">Signing out ends every token of that sign-in at once, as <code>DELETE /api/v1/sessions/{id}</code> does for an app.</p>
 </div>
-<p class="muted small">Signing out ends every token of that sign-in at once, as <code>DELETE /api/v1/sessions/{id}</code> does for an app.</p>
+</section>
 {{template "foot" .}}{{end}}
 
 {{define "methods"}}{{template "head" .}}
-<div {{card "header"}}><h1 {{card "title"}}>Sign-in methods</h1><p {{card "description" "host"}}>{{.Name}} on {{.Host}}</p></div>
-<div {{card "content" "body"}}>
-{{template "accountNav" .}}
 {{template "error" .Error}}
 {{template "info" .Info}}
-<div class="list">
-  <div class="item">
-    <p class="row"><strong>Password</strong></p>
-    {{if .HasPassword}}<p class="muted small">Set. Change it on the <a href="/account">account page</a>, which signs the other devices out.</p>
-    {{else}}<p class="muted small">None: this account signs in through a provider only.</p>
-      {{if .Local}}<form method="post" action="/account/methods/password" class="inline">
-        <input type="hidden" name="csrf" value="{{.CSRF}}">
-        <button {{button "link" "xs" "inline"}}>Set a password</button>
-      </form>
-      {{else}}<p class="muted small">Passwords are switched off on this server.</p>{{end}}
-    {{end}}
+<section {{card "" "section"}}>
+<div {{card "header" "sectionHeader"}}><h2 {{card "title" "sectionTitle"}}>Ways to sign in</h2></div>
+<div {{card "content" "sectionContent"}}>
+<div class="setting">
+  <div class="label"><p>Password</p>
+    {{if .HasPassword}}<p class="description">Set. Change it on the <a href="/account">account page</a>, which signs the other devices out.</p>
+    {{else}}<p class="description">None: this account signs in through a provider only.{{if not .Local}} Passwords are switched off on this server.{{end}}</p>{{end}}
   </div>
-  {{range .Identities}}<div class="item">
-    <p class="row"><strong>{{if .Name}}{{.Name}}{{else}}{{.Issuer}}{{end}}</strong>{{if .Provider}}<span {{badge "secondary"}}>linked</span>{{else}}<span class="muted small">issuer {{.Issuer}}</span>{{end}}</p>
-    <form method="post" action="/account/methods/unlink" class="inline">
-      <input type="hidden" name="csrf" value="{{$.CSRF}}">
-      <input type="hidden" name="id" value="{{.ID}}">
-      <button {{button "link" "xs" "inline"}}>Unlink</button>
-    </form>
-  </div>{{end}}
-  {{range .NotLinked}}<div class="item">
-    <p class="row"><strong>{{.Name}}</strong><span {{badge "outline"}}>not linked</span></p>
-    <form method="post" action="/account/methods/link" class="inline">
-      <input type="hidden" name="csrf" value="{{$.CSRF}}">
-      <input type="hidden" name="provider" value="{{.ID}}">
-      <button {{button "link" "xs" "inline"}}>Link {{.Name}}</button>
-    </form>
-  </div>{{end}}
+  {{if and (not .HasPassword) .Local}}<form method="post" action="/account/methods/password" class="controls">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button {{button "outline" "default"}}>Set a password</button>
+  </form>{{end}}
 </div>
-<p class="muted small">Linking and unlinking open a page that first asks for the account's password or a sign-in through a provider linked already, so a session taken from a device cannot take a way to sign in away.</p>
+{{range .Identities}}<div class="setting">
+  <div class="label"><p>{{if .Name}}{{.Name}}{{else}}{{.Issuer}}{{end}} {{if .Provider}}<span {{badge "secondary"}}>linked</span>{{end}}</p>{{if not .Provider}}<p class="description">issuer {{.Issuer}}</p>{{end}}</div>
+  <form method="post" action="/account/methods/unlink" class="controls">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <input type="hidden" name="id" value="{{.ID}}">
+    <button {{button "outline" "default"}}>Unlink</button>
+  </form>
+</div>{{end}}
+{{range .NotLinked}}<div class="setting">
+  <div class="label"><p>{{.Name}} <span {{badge "outline"}}>not linked</span></p></div>
+  <form method="post" action="/account/methods/link" class="controls">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <input type="hidden" name="provider" value="{{.ID}}">
+    <button {{button "outline" "default"}}>Link {{.Name}}</button>
+  </form>
+</div>{{end}}
+<p class="muted small note">Linking and unlinking open a page that first asks for the account's password or a sign-in through a provider linked already, so a session taken from a device cannot take a way to sign in away.</p>
+</div>
+</section>
 {{template "foot" .}}{{end}}
 
 {{define "storage"}}{{template "head" .}}
-<div {{card "header"}}><h1 {{card "title"}}>Storage</h1><p {{card "description" "host"}}>{{.Name}} on {{.Host}}</p></div>
-<div {{card "content" "body"}}>
-{{template "accountNav" .}}
 {{template "error" .Error}}
-<p class="row"><strong>{{.Used}} used</strong><span class="muted small">of {{.Quota}}</span></p>
-<div class="list">
-{{range .Sizes}}<div class="item"><p class="row"><span class="docid">{{.ID}}</span><span class="muted small">{{.Size}}</span></p></div>
-{{else}}<p class="muted small">No decks of your own yet.</p>{{end}}
+<section {{card "" "section"}}>
+<div {{card "header" "sectionHeader"}}><h2 {{card "title" "sectionTitle"}}>Your decks</h2></div>
+<div {{card "content" "sectionContent"}}>
+<div class="setting">
+  <div class="label"><p>{{.Used}} used</p><p class="description">of {{.Quota}}</p></div>
 </div>
-<p class="muted small">The server cannot read your decks: it sees ids and sizes only. A deck shared with you counts for its owner, not for you; see <a href="/account/decks">shared decks</a>.</p>
+{{range .Sizes}}<div class="setting">
+  <div class="label"><p class="docid">{{.ID}}</p></div>
+  <div class="controls"><span class="muted small">{{.Size}}</span></div>
+</div>
+{{else}}<p class="muted small note">No decks of your own yet.</p>{{end}}
+<p class="muted small note">The server cannot read your decks: it sees ids and sizes only. A deck shared with you counts for its owner, not for you; see <a href="/account/decks">shared decks</a>.</p>
+</div>
+</section>
 {{template "foot" .}}{{end}}
 
 {{define "decks"}}{{template "head" .}}
-<div {{card "header"}}><h1 {{card "title"}}>Shared decks</h1><p {{card "description" "host"}}>{{.Name}} on {{.Host}}</p></div>
-<div {{card "content" "body"}}>
-{{template "accountNav" .}}
 {{template "error" .Error}}
 {{template "info" .Info}}
-<div class="list">
-{{range $deck := .Decks}}<div class="item">
-  <p class="row"><strong class="docid">{{$deck.ID}}</strong><span class="muted small">your role: {{$deck.Role}} · owner: {{$deck.Owner}}</span></p>
+<section {{card "" "section"}}>
+<div {{card "header" "sectionHeader"}}><h2 {{card "title" "sectionTitle"}}>Shared with you and by you</h2></div>
+<div {{card "content" "sectionContent"}}>
+{{range $deck := .Decks}}<div class="setting">
+  <div class="label"><p class="docid">{{$deck.ID}}</p><p class="description">your role: {{$deck.Role}} · owner: {{$deck.Owner}}</p>
   <div class="members">
   {{range $m := $deck.Members}}<p class="row"><span>{{$m.Name}}{{if $m.Invited}} <span {{badge "outline"}}>invited</span>{{end}}</span><span {{badge "secondary"}}>{{$m.Role}}</span>
     {{if and $deck.Owned (not $m.Self)}}<form method="post" action="/account/decks/unshare" class="inline">
@@ -108,15 +117,17 @@ var _ = must(pages.Parse(`
     </form>{{end}}</p>
   {{end}}
   </div>
-  {{if not $deck.Owned}}<form method="post" action="/account/decks/leave" class="inline">
+  </div>
+  {{if not $deck.Owned}}<form method="post" action="/account/decks/leave" class="controls">
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
     <input type="hidden" name="doc" value="{{$deck.ID}}">
-    <button {{button "link" "xs" "inline"}}>Leave this deck</button>
+    <button {{button "outline" "default"}}>Leave this deck</button>
   </form>{{end}}
 </div>
-{{else}}<p class="muted small">No decks yet: your own and the ones shared with you appear here.</p>{{end}}
+{{else}}<p class="muted small note">No decks yet: your own and the ones shared with you appear here.</p>{{end}}
+<p class="muted small note">Leaving a deck and ending sharing with someone do what <code>DELETE /api/v1/docs/{doc}/members/{name}</code> does for an app.</p>
 </div>
-<p class="muted small">Leaving a deck and ending sharing with someone do what <code>DELETE /api/v1/docs/{doc}/members/{name}</code> does for an app.</p>
+</section>
 {{template "foot" .}}{{end}}
 `))
 
@@ -207,8 +218,8 @@ func (s *Server) devicesPage(w http.ResponseWriter, r *http.Request, status int,
 		rows = append(rows, sessionRow{ID: sessionID(x.ID), Name: x.Name,
 			Created: ago(x.CreatedAt), LastUsed: usedAgo(x.LastUsedAt), Ends: day(x.EndsAt), Current: x.ID == current})
 	}
-	s.page(w, status, "devices", pageData{Title: "Devices and sign-ins", Name: user.Name, CSRF: csrfToken(cookie),
-		Sessions: rows, Info: accountPageNotices[done], Error: problem, Wide: true})
+	s.page(w, status, "devices", pageData{Title: "Devices and sign-ins", Nav: "devices", Name: user.Name, CSRF: csrfToken(cookie),
+		Sessions: rows, Info: accountPageNotices[done], Error: problem, IsAdmin: user.Role == store.RoleAdmin})
 }
 
 // usedAgo writes when a sign-in was last used, "unknown" for one from before the server noted it.
@@ -283,9 +294,9 @@ func (s *Server) methodsPage(w http.ResponseWriter, r *http.Request, status int,
 			offered = append(offered, p)
 		}
 	}
-	s.page(w, status, "methods", pageData{Title: "Sign-in methods", Name: user.Name, CSRF: csrfToken(cookie),
+	s.page(w, status, "methods", pageData{Title: "Sign-in methods", Nav: "methods", Name: user.Name, CSRF: csrfToken(cookie),
 		Identities: rows, NotLinked: offered, HasPassword: user.PasswordHash != "",
-		Info: accountPageNotices[done], Error: problem, Wide: true})
+		Info: accountPageNotices[done], Error: problem, IsAdmin: user.Role == store.RoleAdmin})
 }
 
 func (s *Server) accountMethods(w http.ResponseWriter, r *http.Request) {
@@ -378,8 +389,8 @@ func (s *Server) storagePage(w http.ResponseWriter, r *http.Request, status int,
 	if quota == 0 {
 		quotaText = "no limit"
 	}
-	s.page(w, status, "storage", pageData{Title: "Storage", Name: user.Name, CSRF: csrfToken(cookie),
-		Used: humanBytes(used), Quota: quotaText, Sizes: rows, Error: problem, Wide: true})
+	s.page(w, status, "storage", pageData{Title: "Storage", Nav: "storage", Name: user.Name, CSRF: csrfToken(cookie),
+		Used: humanBytes(used), Quota: quotaText, Sizes: rows, Error: problem, IsAdmin: user.Role == store.RoleAdmin})
 }
 
 func (s *Server) accountStorage(w http.ResponseWriter, r *http.Request) {
@@ -444,8 +455,8 @@ func (s *Server) decksPage(w http.ResponseWriter, r *http.Request, status int, u
 		}
 		rows = append(rows, row)
 	}
-	s.page(w, status, "decks", pageData{Title: "Shared decks", Name: user.Name, CSRF: csrfToken(cookie),
-		Decks: rows, Info: accountPageNotices[done], Error: problem, Wide: true})
+	s.page(w, status, "decks", pageData{Title: "Shared decks", Nav: "decks", Name: user.Name, CSRF: csrfToken(cookie),
+		Decks: rows, Info: accountPageNotices[done], Error: problem, IsAdmin: user.Role == store.RoleAdmin})
 }
 
 func (s *Server) accountDecks(w http.ResponseWriter, r *http.Request) {

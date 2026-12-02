@@ -1,5 +1,6 @@
-/* The layout of the server's own pages: one card under the logo. Colors and type come from theme.css, the controls
-   from the app's shadcn components (components.css); this file only places them, as the app's own CSS modules do. */
+/* The layout of the server's own pages: one card under the logo, or the account site like the app's settings view.
+   Colors and type come from theme.css, the controls from the app's shadcn components (components.css); this file
+   only places them, as the app's own CSS modules do. */
 body { min-height: 100vh; display: grid; place-items: center; padding: 1.6rem; line-height: 1.5; }
 main { width: 100%; max-width: 25rem; }
 main.wide { max-width: 46rem; }
@@ -15,7 +16,6 @@ main.admin { max-width: 66rem; }
 main.wide .body h2 { margin: 1.6rem 0 0.6667rem; }
 .hint { color: var(--muted); font-weight: 400; }
 .row { display: flex; justify-content: space-between; align-items: center; gap: 0.8rem; flex-wrap: wrap; }
-p.nav { display: flex; gap: 1.0667rem; flex-wrap: wrap; }
 .docid { overflow-wrap: anywhere; font-family: ui-monospace, monospace; font-size: 0.82rem; }
 [data-slot='alert-description'] p, [data-slot='alert-description'] ul { margin: 0; }
 [data-slot='alert-description'] ul { padding-left: 1.2rem; }
@@ -34,13 +34,42 @@ main.wide .form-grid > [data-slot='button'] { justify-self: start; }
 .or { display: flex; align-items: center; gap: 0.8rem; color: var(--muted); }
 .or::before, .or::after { content: ''; flex: 1; border-top: 1px solid var(--border); }
 
-/* lists of the account pages, in rows like the app's settings */
-div.list { display: grid; }
-.list .item { display: grid; gap: 0.2667rem; padding: 0.8rem 0; border-bottom: 1px solid var(--border); }
-.list .item:first-child { padding-top: 0; }
-.list .item:last-child { border-bottom: 0; padding-bottom: 0; }
-.list .item p { margin: 0; }
-.list .members { border-top: 1px solid var(--border); margin-top: 0.5333rem; padding-top: 0.5333rem; display: grid; gap: 0.2667rem; }
+/* the account pages, laid out like the app's settings view: the sections in a sidebar, one card per section, and
+   every setting a row of its label and description on the left and its control on the right */
+main.account { max-width: 54rem; }
+.pagehead { display: grid; gap: 0.3rem; margin: 0 0 1.3333rem; }
+.pagehead h1 { font-size: 1.15rem; font-weight: 600; }
+.settings { display: grid; grid-template-columns: 13.125rem minmax(0, 1fr); gap: 1.6rem; align-items: start; }
+.sidenav { display: flex; flex-direction: column; gap: 0.3rem; padding: 0.7rem; border: 1px solid var(--border); border-radius: 0.8rem; background: var(--sidebar-bg); }
+.sidenav a { padding: 0.7rem 0.8rem; border-radius: 0.4rem; color: var(--muted); font-weight: 400; }
+.sidenav a:hover { text-decoration: none; background: var(--accent-soft); }
+.sidenav a.on, .sidenav a.on:hover { background: var(--accent-soft); color: var(--accent); }
+.settingsBody { display: grid; gap: 1.6rem; min-width: 0; }
+.settingsBody > * { min-width: 0; }
+
+/* the app's SettingsSection: a card with a header and rows of settings */
+.card.section { gap: 0; padding: 0; overflow: hidden; }
+.sectionHeader { display: flex; align-items: center; gap: 0.5rem; padding: 1.2rem 1.4rem; border-bottom: 1px solid var(--border); }
+.sectionTitle { margin: 0; font-size: 0.95rem; font-weight: 600; }
+.sectionContent { display: grid; padding-inline: 1.4rem; }
+
+/* the app's SettingRow */
+.setting { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2rem; padding: 1.3rem 0; border-bottom: 1px solid var(--border); }
+.setting .label { display: grid; gap: 0.35rem; font-size: 0.95rem; font-weight: 500; min-width: 0; }
+.setting .label p { margin: 0; }
+.setting .description { margin: 0; color: var(--muted); font-size: 0.88rem; line-height: 1.55; font-weight: 400; }
+.controls { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 0.6rem; min-width: 0; max-width: 23rem; }
+.controls input { flex: 1; min-width: 8rem; }
+.note { margin: 0; padding: 0.9rem 0 0.2rem; }
+.members { border-top: 1px solid var(--border); margin-top: 0.5333rem; padding-top: 0.5333rem; display: grid; gap: 0.2667rem; font-size: 0.88rem; font-weight: 400; }
+.members p { margin: 0; }
+@media (max-width: 40rem) {
+  .settings { grid-template-columns: minmax(0, 1fr); }
+  .sidenav { flex-direction: row; flex-wrap: wrap; }
+  .sidenav a { white-space: nowrap; }
+  .setting { grid-template-columns: minmax(0, 1fr); gap: 0.7rem; }
+  .controls { justify-content: flex-start; }
+}
 
 /* the administration page */
 table.list { width: 100%; border-collapse: collapse; font-size: 0.88rem; }

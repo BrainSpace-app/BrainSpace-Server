@@ -133,12 +133,21 @@ var pages = template.Must(template.New("pages").Funcs(componentFuncs).Parse(`
 <link rel="stylesheet" href="/assets/theme.css?v={{.Look}}">
 <link rel="stylesheet" href="/assets/components.css?v={{.Look}}">
 <link rel="stylesheet" href="/assets/pages.css?v={{.Look}}">
-</head><body><main{{if .Wide}} class="wide{{if .Admin}} admin{{end}}"{{end}}>
+</head><body>
+{{if .Nav}}<main class="account">
 <div class="brand"><img src="/assets/icon.svg?v={{.Look}}" alt=""><span>BrainSpace</span></div>
-<div {{card "" "page"}}>{{end}}
+<header class="pagehead"><h1>{{.Title}}</h1><p class="muted small">{{.Name}} on {{.Host}}</p></header>
+<div class="settings">
+{{template "accountNav" .}}
+<div class="settingsBody">
+{{else}}<main{{if .Wide}} class="wide{{if .Admin}} admin{{end}}"{{end}}>
+<div class="brand"><img src="/assets/icon.svg?v={{.Look}}" alt=""><span>BrainSpace</span></div>
+<div {{card "" "page"}}>{{end}}{{end}}
 
-{{define "foot"}}</div>
+{{define "foot"}}{{if .Nav}}</div>
 </div>
+{{else}}</div>
+</div>{{end}}
 <p class="muted small foot">Your decks are encrypted on your device. This server cannot read them.</p>
 </main></body></html>{{end}}
 
@@ -335,8 +344,11 @@ type pageData struct {
 	ForAccount bool
 	// Next is where to send the window after signing in to the account page, a path on this server
 	Next string
-	// Wide makes the panel wider, for the lists of the account pages under /account and the administration page
+	// Wide makes the panel wider, for the administration page
 	Wide bool
+	// Nav names the section of the account site a page stands for, "" for the pages outside it; it lays the page
+	// out like the app's settings view, with the sidebar of the account site's sections
+	Nav string
 	// the lists the account pages show: the account's sign-ins, its linked identities and the providers not linked
 	// yet, its own decks with their sizes, and its documents with their members
 	Sessions    []sessionRow
