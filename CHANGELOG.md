@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0 (2026-12-02)
+
+- The pages under `/account` are laid out like the app's settings view, without JavaScript: a sidebar lists the
+  sections of the account site (the current one marked, a horizontal list on narrow screens), each page is a card of
+  its own with a header, and every setting a row of its label and description on the left and its control on the
+  right, one column on narrow screens. The account page's stacked forms become rows in a section each: profile,
+  password, your data and this browser. No API, feature or form changes.
+- `modernc.org/sqlite` 1.63.0.
+
 ## 0.2.0 (2026-11-26)
 
 - Invitations name the deck (feature `invitation-name`): `PUT /api/v1/docs/{doc}/members/{name}` and
