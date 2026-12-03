@@ -4,8 +4,8 @@ Please do not report a security problem in a public issue or pull request. Repor
 [Report a vulnerability](https://github.com/BrainSpace-app/BrainSpace-Server/security/advisories/new). Say what is
 affected, how to reproduce it and what it allows.
 
-You get an answer within a few days. A fix goes into a new release, and the advisory is published once the release is
-out.
+BrainSpace is a volunteer open source project, so there is no fixed response time; you get an answer as soon as
+possible. A fix goes into a new release, and the advisory is published once the release is out.
 
 ## Supported versions
 
