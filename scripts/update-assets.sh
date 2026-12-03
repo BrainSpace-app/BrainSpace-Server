@@ -5,7 +5,7 @@
 #   scripts/update-assets.sh <app-ref>   copy the files at a tag, branch or commit of the app, and record it
 #   scripts/update-assets.sh --check     fail when a copy differs from the files at the recorded commit
 #
-# The app repository is private: gh needs a token that can read it (gh auth login, or GH_TOKEN).
+# gh needs to be signed in (gh auth login, or GH_TOKEN).
 set -euo pipefail
 
 assets="$(cd "$(dirname "$0")/../internal/server/assets" && pwd)"
