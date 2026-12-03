@@ -11,7 +11,7 @@ permissions: {}
 jobs:
   title:
     name: PR title
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-latest
     container: debian:trixie-slim
     timeout-minutes: 5
     steps:

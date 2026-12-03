@@ -1,6 +1,6 @@
 # The server's tests on SQLite and Postgres, the licenses of what it is built from, its Docker image, and whether the
-# copies of the app's look are those of the app commit assets/app.json names. Every job runs on the self-hosted runner
-# in a container.
+# copies of the app's look are those of the app commit assets/app.json names. The repository is public, so pull requests
+# from forks run here: every job runs on a runner of GitHub's, never on the self-hosted one.
 name: CI
 
 on:
@@ -19,15 +19,10 @@ permissions:
 jobs:
   server:
     name: sync server
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-latest
     container: debian:trixie-slim
     timeout-minutes: 20
-    # /github/home outlives the job on the self-hosted runner and holds other jobs' files, a broken module cache among
-    # them; the container's own /root goes with the container
-    env:
-      GOPATH: /root/go
-      GOCACHE: /root/.cache/go-build
-    # reached by its name from the job's container; no port on the runner, so parallel runs do not collide
+    # reached by its name from the job's container
     services:
       postgres:
         image: postgres:17
@@ -72,13 +67,11 @@ jobs:
 
   image:
     name: docker image
-    # on the runner itself: a job container's root may not use the runner's Docker. The image and the container get
-    # names of this run and are removed afterwards, as they would stay on the runner otherwise.
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      IMAGE: brainspace-sync:ci-${{ github.run_id }}-${{ github.run_attempt }}
-      NAME: brainspace-sync-ci-${{ github.run_id }}-${{ github.run_attempt }}
+      IMAGE: brainspace-sync:ci
+      NAME: brainspace-sync
     steps:
       - uses: actions/checkout@v7
         with:
@@ -87,7 +80,7 @@ jobs:
       - name: Build
         run: docker build -t "$IMAGE" .
 
-      # the image starts with the built-in database and answers, on a free port of the runner's loopback
+      # the image starts with the built-in database and answers
       - name: Start check
         run: |
           docker run -d --name "$NAME" -p 127.0.0.1::8080 -e PUBLIC_URL=http://localhost:8080 "$IMAGE"
@@ -96,15 +89,9 @@ jobs:
           curl -fsS "$url/api/v1/info" | grep -q brainspace-sync
           docker exec -e PASSWORD=a-long-password "$NAME" brainspace-sync user add ada
 
-      - name: Clean up
-        if: always()
-        run: |
-          docker rm -f "$NAME" || true
-          docker image rm "$IMAGE" || true
-
   assets:
     name: app assets
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-latest
     container: debian:trixie-slim
     timeout-minutes: 5
     env:
