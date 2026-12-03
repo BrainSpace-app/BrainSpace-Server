@@ -94,23 +94,14 @@ jobs:
     runs-on: ubuntu-latest
     container: debian:trixie-slim
     timeout-minutes: 5
-    env:
-      # a token that can read the private app repository; without it (as in pull requests from forks) the check is
-      # skipped
-      APP_REPO_TOKEN: ${{ secrets.APP_REPO_TOKEN }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - name: The copies are the app's files
-        if: env.APP_REPO_TOKEN != ''
         env:
-          GH_TOKEN: ${{ secrets.APP_REPO_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           apt-get update && apt-get install -y --no-install-recommends ca-certificates gh jq
           scripts/update-assets.sh --check
-
-      - name: No token
-        if: env.APP_REPO_TOKEN == ''
-        run: echo "::notice::APP_REPO_TOKEN is not set, so the copies of the app's assets were not checked"
