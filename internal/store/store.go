@@ -2088,22 +2088,20 @@ func (s *Store) AddMedia(ctx context.Context, doc *Doc, id string, size, default
 	return added, err
 }
 
-// DeleteMedia removes an image's note and frees its bytes in the owner's usage; false when it was not there.
-func (s *Store) DeleteMedia(ctx context.Context, doc *Doc, id string) (bool, error) {
-	deleted := false
-	err := s.tx(ctx, func(tx *sql.Tx) error {
+// DeleteMedia removes an image's note and frees its bytes in the owner's usage; one that is not there is no error.
+func (s *Store) DeleteMedia(ctx context.Context, doc *Doc, id string) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
 		var size int64
-		if err := s.row(ctx, tx, `DELETE FROM media WHERE doc_pk = ? AND id = ? RETURNING bytes`, doc.PK, id).Scan(&size); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil
-			}
+		err := s.row(ctx, tx, `DELETE FROM media WHERE doc_pk = ? AND id = ? RETURNING bytes`, doc.PK, id).Scan(&size)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
 			return err
 		}
-		deleted = true
-		_, err := s.exec(ctx, tx, `UPDATE docs SET bytes = bytes - ? WHERE pk = ?`, size, doc.PK)
+		_, err = s.exec(ctx, tx, `UPDATE docs SET bytes = bytes - ? WHERE pk = ?`, size, doc.PK)
 		return err
 	})
-	return deleted, err
 }
 
 // --- keys and sharing ---

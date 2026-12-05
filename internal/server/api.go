@@ -704,7 +704,7 @@ func (s *Server) deleteMedia(w http.ResponseWriter, r *http.Request, user *store
 	path := s.mediaPath(doc, id)
 	// uploads of one image take turns with the delete, so a retry never removes the file an upload is about to note
 	defer s.placing.lock(path)()
-	if _, err := s.store.DeleteMedia(r.Context(), doc, id); err != nil {
+	if err := s.store.DeleteMedia(r.Context(), doc, id); err != nil {
 		s.failStore(w, err)
 		return
 	}
