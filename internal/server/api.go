@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/BrainSpace-app/BrainSpace-Server/internal/store"
 )
@@ -494,6 +496,82 @@ func removeImageFolders(ctx context.Context, st *store.Store, dataDir string, pk
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// staleUpload is how old a temporary upload file is when no upload writes to it any more, even a slow one or one cut
+// off by a crash of the server.
+const staleUpload = 24 * time.Hour
+
+// removeUnlistedImages removes the image files of existing documents that the database does not list, such as one
+// whose deletion was noted but whose file could not be removed then, and the temporary files of old uploads. The
+// folders of deleted documents are left to RemoveLeftImages.
+func (s *Server) removeUnlistedImages(ctx context.Context) error {
+	folders, err := os.ReadDir(filepath.Join(s.cfg.DataDir, "media"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, folder := range folders {
+		pk, err := strconv.ParseInt(folder.Name(), 10, 64)
+		if err != nil || !folder.IsDir() {
+			continue
+		}
+		if err := s.removeUnlistedOf(ctx, &store.Doc{PK: pk}); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (s *Server) removeUnlistedOf(ctx context.Context, doc *store.Doc) error {
+	if exists, err := s.store.DocExists(ctx, doc.PK); err != nil || !exists {
+		return err
+	}
+	files, err := os.ReadDir(mediaDir(s.cfg.DataDir, doc.PK))
+	if err != nil {
+		return ignoreGone(err)
+	}
+	listed, err := s.store.MediaIDs(ctx, doc)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, file := range files {
+		name := file.Name()
+		switch {
+		case mediaPattern.MatchString(name) && !listed[name]:
+			errs = append(errs, s.removeUnlisted(ctx, doc, name))
+		case strings.Contains(name, ".tmp-") && isOlder(file, staleUpload):
+			errs = append(errs, ignoreGone(os.Remove(filepath.Join(mediaDir(s.cfg.DataDir, doc.PK), name))))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// removeUnlisted takes its turn with the uploads and deletions of the image, so it never removes a file an upload has
+// just moved into place and is about to note.
+func (s *Server) removeUnlisted(ctx context.Context, doc *store.Doc, id string) error {
+	path := s.mediaPath(doc, id)
+	defer s.placing.lock(path)()
+	if listed, err := s.hasMedia(ctx, doc, id); err != nil || listed {
+		return err
+	}
+	return ignoreGone(os.Remove(path))
+}
+
+func isOlder(file os.DirEntry, age time.Duration) bool {
+	info, err := file.Info()
+	return err == nil && time.Since(info.ModTime()) > age
+}
+
+func ignoreGone(err error) error {
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // queryMedia tells which of the ids in the body the document has.

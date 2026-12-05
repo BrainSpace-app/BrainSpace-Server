@@ -459,3 +459,54 @@ func TestImagesLeftByADeletionAreNotedAndRemovedLater(t *testing.T) {
 		})
 	}
 }
+
+func TestImageFilesNoDocumentListsAreRemoved(t *testing.T) {
+	for name, database := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, database, nil)
+			ctx := context.Background()
+			f.addUser("ada", "correct horse battery")
+			ada := f.signIn("ada", "correct horse battery")
+			ada.expect(200, "POST", "/docs/"+deck+"/updates", []byte("card"))
+			ada.expect(204, "PUT", "/docs/"+deck+"/media/"+image, []byte("image bytes"))
+			user, _ := f.store.UserByName(ctx, "ada")
+			doc, err := f.store.Doc(ctx, user.ID, deck)
+			if err != nil {
+				t.Fatal(err)
+			}
+			images := mediaDir(f.cfg.DataDir, doc.PK)
+			unlisted := filepath.Join(images, strings.Repeat("cd", 32))
+			staleUpload := filepath.Join(images, image+".tmp-1")
+			runningUpload := filepath.Join(images, image+".tmp-2")
+			otherFile := filepath.Join(images, "notes.txt")
+			deletedDoc := filepath.Join(mediaDir(f.cfg.DataDir, doc.PK+1000), strings.Repeat("ef", 32))
+			for _, path := range []string{unlisted, staleUpload, runningUpload, otherFile, deletedDoc} {
+				if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("left"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			old := time.Now().Add(-25 * time.Hour)
+			if err := os.Chtimes(staleUpload, old, old); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := f.srv.removeUnlistedImages(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range []string{unlisted, staleUpload} {
+				if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("%s is left: %v", filepath.Base(path), err)
+				}
+			}
+			for _, path := range []string{filepath.Join(images, image), runningUpload, otherFile, deletedDoc} {
+				if _, err := os.Stat(path); err != nil {
+					t.Errorf("%s is removed: %v", filepath.Base(path), err)
+				}
+			}
+			ada.expect(200, "GET", "/docs/"+deck+"/media/"+image, nil)
+		})
+	}
+}
