@@ -444,6 +444,10 @@ because of its permissions) does not stop the deletion: it is noted in the table
 tries and the last error, logged as an error, and the server tries again when it starts and every hour, until the
 folder is gone. `SELECT * FROM media_cleanup` shows what is left; the folders are `media/<doc_pk>`.
 
+Every hour, too, the server removes from the folders of existing decks the image files the database does not list,
+such as one whose deletion went through while the file could not be removed, and the temporary files of uploads that
+are more than a day old. A file it cannot remove is logged as an error and tried again an hour later.
+
 The account page at `/account` (sign in on the server's sign-in page) deletes the account too, at `/account/delete`
 after the account's password, and downloads everything the server holds for it at `/account/export`. An app gets
 both through the API (feature `account-data`): `DELETE /api/v1/account` with the account's password in the body

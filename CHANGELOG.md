@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Every hour, and when it starts, the server removes the image files that no existing deck lists in the database,
+  such as one whose deletion went through while the file could not be removed, and the temporary files of uploads
+  that are more than a day old. No API or feature changes.
+
 ## 0.3.0 (2026-12-02)
 
 - The pages under `/account` are laid out like the app's settings view, without JavaScript: a sidebar lists the
