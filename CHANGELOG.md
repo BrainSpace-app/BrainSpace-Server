@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The owner of a deck deletes a stored image (feature `media-delete`): `DELETE /api/v1/docs/{doc}/media/{id}` removes
+  its file and frees its bytes in the owner's storage, so a rekey after removing a member can drop the images sealed
+  under the old key. Members get 403; an image that is not there answers 204, so a retry is safe.
+
 ## 0.3.0 (2026-12-02)
 
 - The pages under `/account` are laid out like the app's settings view, without JavaScript: a sidebar lists the

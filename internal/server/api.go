@@ -684,6 +684,37 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request, path string) (s
 	return file.Name(), size, true
 }
 
+// deleteMedia removes a stored image: its file and its note go together and the owner's usage is freed. Only the
+// owner may, since the rekey that needs it is driven by them. An image that is not there answers 204 as well, so a
+// retry after a crash is safe.
+func (s *Server) deleteMedia(w http.ResponseWriter, r *http.Request, user *store.User) {
+	doc := s.doc(w, r, user, false)
+	if doc == nil {
+		return
+	}
+	if doc.Role != "owner" {
+		fail(w, http.StatusForbidden, "only the owner of a document deletes its images")
+		return
+	}
+	id := r.PathValue("id")
+	if !mediaPattern.MatchString(id) {
+		fail(w, http.StatusBadRequest, "not an image id")
+		return
+	}
+	path := s.mediaPath(doc, id)
+	// uploads of one image take turns with the delete, so a retry never removes the file an upload is about to note
+	defer s.placing.lock(path)()
+	if err := s.store.DeleteMedia(r.Context(), doc, id); err != nil {
+		s.failStore(w, err)
+		return
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		s.failStore(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // --- a document's keys and members ---
 
 type wireKey struct {

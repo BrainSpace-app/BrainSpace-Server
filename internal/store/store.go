@@ -2088,6 +2088,22 @@ func (s *Store) AddMedia(ctx context.Context, doc *Doc, id string, size, default
 	return added, err
 }
 
+// DeleteMedia removes an image's note and frees its bytes in the owner's usage; one that is not there is no error.
+func (s *Store) DeleteMedia(ctx context.Context, doc *Doc, id string) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		var size int64
+		err := s.row(ctx, tx, `DELETE FROM media WHERE doc_pk = ? AND id = ? RETURNING bytes`, doc.PK, id).Scan(&size)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		_, err = s.exec(ctx, tx, `UPDATE docs SET bytes = bytes - ? WHERE pk = ?`, size, doc.PK)
+		return err
+	})
+}
+
 // --- keys and sharing ---
 
 // DocKey is one of a document's keys as wrapped for one member.
