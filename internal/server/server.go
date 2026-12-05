@@ -32,7 +32,7 @@ const APIVersion = 1
 
 // Features names the optional abilities of this server, which /api/v1/info lists. An app uses one only when the
 // server lists it; openapi.yaml says what each one means.
-var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients", "events-ticket", "presence", "account", "sessions", "collab", "write-limits", "login-hint", "oidc-available", "identities", "roles", "transfer-ownership", "backchannel-logout", "account-data", "registration-mode", "display-name", "deletion-delay", "invitation-name"}
+var Features = []string{"share", "events", "snapshot-owner", "oidc-pkce", "logout-all", "clients", "events-ticket", "presence", "account", "sessions", "collab", "write-limits", "login-hint", "oidc-available", "identities", "roles", "transfer-ownership", "backchannel-logout", "account-data", "registration-mode", "display-name", "deletion-delay", "invitation-name", "media-delete"}
 
 // WebAppFeature is the ability the web app at /app/ needs, listed in /api/v1/info only while the server serves it.
 const WebAppFeature = "web"
@@ -385,6 +385,7 @@ func (s *Server) Handler() http.Handler {
 	api("POST /api/v1/docs/{doc}/media/query", s.queryMedia)
 	api("GET /api/v1/docs/{doc}/media/{id}", s.getMedia)
 	upload("PUT /api/v1/docs/{doc}/media/{id}", s.putMedia)
+	api("DELETE /api/v1/docs/{doc}/media/{id}", s.deleteMedia)
 	api("GET /api/v1/docs/{doc}/keys", s.getDocKeys)
 	api("PUT /api/v1/docs/{doc}/keys/{key}", s.putDocKey)
 	api("GET /api/v1/docs/{doc}/members", s.getMembers)

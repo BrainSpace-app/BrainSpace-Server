@@ -258,7 +258,9 @@ paths:
                       deleted for good, during which its owner keeps it on the account page.
                       `invitation-name`: an invitation may carry the deck's name wrapped for the invited user's
                       public key, which `GET /api/v1/invitations` hands back.
-                    examples: [[share, events, snapshot-owner, oidc-pkce, logout-all, clients, events-ticket, presence, account, sessions, collab, write-limits, login-hint, oidc-available, identities, roles, transfer-ownership, backchannel-logout, account-data, registration-mode, display-name, deletion-delay, invitation-name, web]]
+                      `media-delete`: the owner deletes a stored image
+                      (`DELETE /api/v1/docs/{doc}/media/{id}`), releasing its bytes from their usage.
+                    examples: [[share, events, snapshot-owner, oidc-pkce, logout-all, clients, events-ticket, presence, account, sessions, collab, write-limits, login-hint, oidc-available, identities, roles, transfer-ownership, backchannel-logout, account-data, registration-mode, display-name, deletion-delay, invitation-name, media-delete, web]]
                   maxUploadBytes: { type: integer }
                   accountDeletionDays:
                     type: integer
@@ -703,6 +705,18 @@ paths:
         "413": { description: Larger than the server allows for one upload. }
         "429": { $ref: "#/components/responses/TooManyWrites" }
         "507": { description: The storage of the document's owner is full. }
+    delete:
+      summary: Delete a stored image (owner only, feature `media-delete`)
+      description: |
+        The image's file and its note in the document go together, and the bytes leave the owner's usage. Answered
+        with 204 also when the image is not there, so a retry after a crash is safe. The owner needs this to rekey
+        a document whose members were removed: the images stored under the old document key are deleted before the
+        updates are replaced by a snapshot under a new one.
+      responses:
+        "204": { description: "Deleted, or not there" }
+        "400": { description: Not an image id. }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /api/v1/docs/{doc}/keys:
     parameters:
       - { $ref: "#/components/parameters/doc" }
