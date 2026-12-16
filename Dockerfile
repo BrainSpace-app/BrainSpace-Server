@@ -1,7 +1,7 @@
 # BrainSpace's sync server. Build from the repository's root: docker build -t brainspace-sync .
 # The base images are pinned by digest, so a build gets the same ones; to update, look up the new digest of the tag
 # (docker buildx imagetools inspect golang:1.27) and replace it here.
-FROM golang:1.27@sha256:205c7636d74e0ffbe3d007162df7d74f859f5a8c8322dfb9f907977686c126cf AS build
+FROM golang:1.27@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
