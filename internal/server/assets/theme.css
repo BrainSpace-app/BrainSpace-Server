@@ -4,28 +4,49 @@
    can use belongs here; everything about the app's own layout stays in styles.css. */
 :root {
   color-scheme: light dark;
-  --light-bg: #f4f5f9;
+  --light-bg: #f3f4f6;
   --light-surface: #ffffff;
-  --dark-bg: #0d0f14;
-  --dark-surface: #161920;
+  --dark-bg: #0f1117;
+  --dark-surface: #181b22;
   --bg-base: var(--light-bg);
   --surface: var(--light-surface);
-  --surface-2-base: #eef0f6;
-  --text: #171a22;
-  --muted: #697184;
-  --border-base: #e2e5ee;
-  --accent: #5b5bf0;
+  --surface-2-base: #f0f1f4;
+  --text: #111827;
+  --muted: #616876;
+  --border-base: #e5e7eb;
+  --accent: #b84215;
   --accent-text: #ffffff;
-  --new: #2563eb;
-  --learning: #dc2626;
-  --review: #15803d;
-  --again: #e5484d;
-  --hard: #d97706;
-  --good: #16a34a;
-  --easy: #2563eb;
-  --shadow: 0 1px 0.1333rem #1b1f2a0d, 0 0.5333rem 1.8667rem #1b1f2a12;
+  /* away from the text on it, so that hovering never costs contrast */
+  --accent-hover-mix: #000000;
+  --new: #1f5fe0;
+  --learning: #7c3aed;
+  --review: #14773a;
+  --again: #c81e1e;
+  --hard: #a94d08;
+  --good: #14773a;
+  --easy: #1f5fe0;
+  --on-rating: #ffffff;
+  --press-shade: #00000038;
+  --tag-0: #2563eb;
+  --tag-1: #7c3aed;
+  --tag-2: #0d9488;
+  --tag-3: #c2410c;
+  --tag-4: #db2777;
+  --tag-5: #15803d;
+  --gloss: #ffffff4d;
+  --shadow: 0 1px 2px #1118270f, 0 4px 14px #11182712;
   --radius: 0.9333rem;
-  font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --space-plain: var(--bg);
+  --space-sky: #e6f0ff;
+  --space-mint: #e3f6ec;
+  --space-sun: #fff6d6;
+  --space-peach: #ffe9dc;
+  --space-lilac: #efe8ff;
+  --space-ink: #1b1f2a1f;
+  --highlight: #fde04766;
+  --ui-font: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Ubuntu, Cantarell, 'Noto Sans', sans-serif;
+  --display-font: var(--ui-font);
+  font-family: var(--ui-font);
   /* 15px of the browser's 16px; every rem below is relative to it */
   font-size: 93.75%;
   -webkit-font-smoothing: antialiased;
@@ -48,51 +69,75 @@
 :root[data-theme='dark'] { color-scheme: dark; }
 :root[data-density='compact'] { font-size: 87.5%; --gap: 1.2rem; --pad: 1.0667rem; }
 :root { --gap: 2rem; --pad: 1.6rem; --sidebar-w: 17.6rem; }
+:root { --sidebar-col: min(var(--sidebar-w), max(200px, 36vw)); }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
     --bg-base: var(--dark-bg);
     --surface: var(--dark-surface);
-    --surface-2-base: #1f232c;
-    --text: #e9ebf1;
-    --muted: #9099aa;
-    --border-base: #272b36;
-    --accent: #8b8cf8;
-    --accent-text: #0d0f14;
+    --surface-2-base: #222631;
+    --text: #f3f4f6;
+    --muted: #a1a8b5;
+    --border-base: #2a2f3a;
+    --accent: #ff7a45;
+    --accent-text: #171821;
+    --accent-hover-mix: #ffffff;
     --new: #60a5fa;
-    --learning: #f87171;
+    --learning: #a78bfa;
     --review: #4ade80;
-    --again: #f0605f;
+    --again: #f87171;
     --hard: #fbbf24;
     --good: #4ade80;
     --easy: #60a5fa;
-    --shadow: 0 1px 0.1333rem #0006, 0 0.6667rem 2rem #0005;
+    --on-rating: #0b1220;
+    --shadow: 0 1px 2px #0008, 0 6px 20px #0006;
+    --space-plain: var(--bg);
+    --space-sky: #15233a;
+    --space-mint: #142a20;
+    --space-sun: #2e2914;
+    --space-peach: #2f1f17;
+    --space-lilac: #241d38;
+    --space-ink: #ffffff1a;
+    --highlight: #fbbf2440;
   }
 }
 :root[data-theme='dark'] {
   --bg-base: var(--dark-bg);
   --surface: var(--dark-surface);
-  --surface-2-base: #1f232c;
-  --text: #e9ebf1;
-  --muted: #9099aa;
-  --border-base: #272b36;
-  --accent: #8b8cf8;
-  --accent-text: #0d0f14;
+  --surface-2-base: #222631;
+  --text: #f3f4f6;
+  --muted: #a1a8b5;
+  --border-base: #2a2f3a;
+  --accent: #ff7a45;
+  --accent-text: #171821;
+  --accent-hover-mix: #ffffff;
   --new: #60a5fa;
-  --learning: #f87171;
+  --learning: #a78bfa;
   --review: #4ade80;
-  --again: #f0605f;
+  --again: #f87171;
   --hard: #fbbf24;
   --good: #4ade80;
   --easy: #60a5fa;
-  --shadow: 0 1px 0.1333rem #0006, 0 0.6667rem 2rem #0005;
+  --on-rating: #0b1220;
+  --shadow: 0 1px 2px #0008, 0 6px 20px #0006;
+  --space-plain: var(--bg);
+  --space-sky: #15233a;
+  --space-mint: #142a20;
+  --space-sun: #2e2914;
+  --space-peach: #2f1f17;
+  --space-lilac: #241d38;
+  --space-ink: #ffffff1a;
+  --highlight: #fbbf2440;
 }
 /* after the dark theme, which uses dark text on its light accent */
-html:root[data-custom-accent] { --accent-text: #ffffff; }
+html:root[data-custom-accent] { --accent-text: #ffffff; --accent-hover-mix: #000000; }
+html:root[data-custom-accent='dark-text'] { --accent-text: #171821; --accent-hover-mix: #ffffff; }
+html:root[data-custom-accent='black-text'] { --accent-text: #000000; --accent-hover-mix: #ffffff; }
 
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); }
-h1:where(:not(.chat-ui *)) { margin: 0; font-size: 1.6rem; letter-spacing: -0.02em; }
-h2:where(:not(.chat-ui *)) { margin: 0 0 0.6667rem; font-size: 1.05rem; letter-spacing: -0.01em; }
+h1:where(:not(.chat-ui *)), h2:where(:not(.chat-ui *)) { font-family: var(--display-font); }
+h1:where(:not(.chat-ui *)) { margin: 0; font-size: 1.75rem; font-weight: 700; letter-spacing: -0.02em; }
+h2:where(:not(.chat-ui *)) { margin: 0 0 0.6667rem; font-size: 1.1rem; font-weight: 650; letter-spacing: -0.01em; }
 .muted { color: var(--muted); }
 .small { font-size: 0.82rem; }
 ::selection { background: var(--accent-soft); }
@@ -117,7 +162,7 @@ button:where(:not([data-slot])):hover:not(:disabled), a.button:hover { backgroun
 button:where(:not([data-slot])):active:not(:disabled), a.button:active { transform: translateY(1px); }
 button:where(:not([data-slot])):disabled { opacity: 0.45; cursor: default; }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
-button.primary:hover:not(:disabled) { filter: brightness(1.08); background: var(--accent); }
+button.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 92%, var(--accent-hover-mix)); }
 button.danger { color: var(--again); border-color: color-mix(in srgb, var(--again) 55%, var(--border)); }
 button.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--again) 12%, transparent); }
 button.link { border: 0; background: none; padding: 0; text-align: left; }
@@ -137,3 +182,21 @@ input[type='checkbox'] { accent-color: var(--accent); }
 /* surfaces */
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.3333rem; box-shadow: var(--shadow); }
 .panel p { margin: 0 0 0.8rem; }
+
+/* the system's "increase contrast" setting: stronger secondary text and edges */
+@media (prefers-contrast: more) {
+  :root, :root[data-theme='light'] {
+    --muted: #4b5563;
+    --border-base: #7b828f;
+  }
+  :root[data-theme='dark'] {
+    --muted: #d1d5db;
+    --border-base: #737b8c;
+  }
+}
+@media (prefers-contrast: more) and (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --muted: #d1d5db;
+    --border-base: #737b8c;
+  }
+}
