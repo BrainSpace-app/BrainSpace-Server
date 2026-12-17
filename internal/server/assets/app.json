@@ -1,7 +1,7 @@
 {
   "repository": "BrainSpace-app/BrainSpace",
-  "ref": "feat/sync-server",
-  "commit": "02e30d4bae0f739eee350bce1c7d74de121eb2db",
+  "ref": "ux-redesign",
+  "commit": "84edab5df26ec8b283dde76195777b54e40dd493",
   "files": {
     "theme.css": "src/renderer/src/theme.css",
     "icon.svg": "resources/icon.svg",

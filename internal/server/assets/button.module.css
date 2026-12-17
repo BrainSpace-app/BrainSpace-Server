@@ -37,7 +37,7 @@
 
 .variant-destructive {
   background-color: var(--again);
-  color: white;
+  color: var(--on-rating);
   &:hover { background-color: color-mix(in srgb, var(--again) 90%, transparent); }
 }
 
